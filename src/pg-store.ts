@@ -1,0 +1,148 @@
+import { schemaSql, openPgSync, type PgSync } from "./pg-sync.js";
+import { seedDemo } from "./seed.js";
+import { RecordConflict, type DeviceRow, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type JsonRecord, type Membership, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
+
+type Row = { json: unknown };
+
+function read<T>(value: unknown): T {
+  if (typeof value === "string") return JSON.parse(value) as T;
+  return value as T;
+}
+
+export function openPostgres(connectionString: string): Store {
+  const db = openPgSync(connectionString);
+  db.exec(schemaSql());
+  const store = new PostgresStore(db);
+  if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
+  return store;
+}
+
+class PostgresStore implements Store {
+  mode = "postgres" as const;
+  demo = true;
+  constructor(private db: PgSync) {}
+  ping() { this.db.query("SELECT 1"); }
+  tryLease(name: string, holder: string, ttlMs: number, now = Date.now()) {
+    this.db.query("SELECT pg_try_advisory_lock(872341)");
+    this.db.query("DELETE FROM leases WHERE expires_at <= $1", [now]);
+    const current = this.db.query<{ holder: string; expires_at: string | number }>("SELECT holder, expires_at FROM leases WHERE name = $1", [name])[0];
+    if (current && Number(current.expires_at) > now && current.holder !== holder) {
+      this.db.query("SELECT pg_advisory_unlock(872341)");
+      return false;
+    }
+    this.db.query(
+      "INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at",
+      [name, holder, now + ttlMs],
+    );
+    this.db.query("SELECT pg_advisory_unlock(872341)");
+    return true;
+  }
+  releaseLease(name: string, holder: string) {
+    this.db.query("DELETE FROM leases WHERE name = $1 AND holder = $2", [name, holder]);
+  }
+  private rows<T>(sql: string, ...params: unknown[]): T[] {
+    return this.db.query<Row>(sql, params).map((row) => read<T>(row.json));
+  }
+  private one<T>(sql: string, ...params: unknown[]): T | undefined {
+    return this.rows<T>(sql, ...params)[0];
+  }
+  listTenants() { return this.rows<Tenant>("SELECT json FROM tenants ORDER BY id"); }
+  getTenant(id: string) { return this.one<Tenant>("SELECT json FROM tenants WHERE id = $1", id); }
+  insertTenant(row: Tenant) { this.db.query("INSERT INTO tenants (id, json) VALUES ($1, $2::jsonb)", [row.id, JSON.stringify(row)]); }
+  updateTenant(row: Tenant) { this.db.query("UPDATE tenants SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]); }
+  listEndpoints(tenantId: string) { return this.rows<Endpoint>("SELECT json FROM endpoints WHERE tenant_id = $1", tenantId); }
+  getEndpoint(id: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE id = $1", id); }
+  endpointByToken(hash: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE token_hash = $1", hash); }
+  endpointByCert(fingerprint: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE cert_fp = $1", fingerprint); }
+  insertEndpoint(row: Endpoint) {
+    this.db.query("INSERT INTO endpoints (id, tenant_id, token_hash, cert_fp, json) VALUES ($1, $2, $3, $4, $5::jsonb)", [row.id, row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row)]);
+  }
+  updateEndpoint(row: Endpoint) {
+    this.db.query("UPDATE endpoints SET tenant_id = $1, token_hash = $2, cert_fp = $3, json = $4::jsonb WHERE id = $5", [row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row), row.id]);
+  }
+  listPolicies(tenantId: string) { return this.rows<StoredPolicy>("SELECT json FROM policies WHERE tenant_id = $1", tenantId); }
+  getPolicy(id: string) { return this.one<StoredPolicy>("SELECT json FROM policies WHERE id = $1", id); }
+  insertPolicy(row: StoredPolicy) { this.db.query("INSERT INTO policies (id, tenant_id, json) VALUES ($1, $2, $3::jsonb)", [row.id, row.tenantId, JSON.stringify(row)]); }
+  updatePolicy(row: StoredPolicy) { this.db.query("UPDATE policies SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]); }
+  listDevices(tenantId: string) { return this.rows<DeviceRow>("SELECT json FROM devices WHERE tenant_id = $1", tenantId); }
+  upsertDevice(row: DeviceRow) {
+    const existing = this.listDevices(row.tenantId).find((item) => item.endpointId === row.endpointId && item.vendorId === row.vendorId && item.productId === row.productId && item.serial === row.serial);
+    if (existing) {
+      const next = { ...existing, ...row, id: existing.id, encrypted: row.encrypted !== undefined ? row.encrypted : existing.encrypted };
+      this.db.query("UPDATE devices SET json = $1::jsonb WHERE id = $2", [JSON.stringify(next), existing.id]);
+    } else {
+      this.db.query("INSERT INTO devices (id, tenant_id, json) VALUES ($1, $2, $3::jsonb)", [row.id, row.tenantId, JSON.stringify(row)]);
+    }
+  }
+  listEvents(tenantId: string) { return this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 ORDER BY seq", tenantId); }
+  lastEvent(tenantId: string) { return this.one<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1", tenantId); }
+  insertEvent(row: StoredEvent) {
+    this.db.query("INSERT INTO events (tenant_id, endpoint_id, client_event_id, seq, json) VALUES ($1, $2, $3, $4, $5::jsonb)", [row.tenantId, row.endpointId, row.clientEventId, row.seq, JSON.stringify(row)]);
+  }
+  eventByClient(endpointId: string, clientEventId: string) {
+    if (!clientEventId) return undefined;
+    return this.one<StoredEvent>("SELECT json FROM events WHERE endpoint_id = $1 AND client_event_id = $2", endpointId, clientEventId);
+  }
+  insertToken(row: EnrollToken) { this.db.query("INSERT INTO tokens (id, tenant_id, token_hash, json) VALUES ($1, $2, $3, $4::jsonb)", [row.id, row.tenantId, row.tokenHash, JSON.stringify(row)]); }
+  tokenByHash(hash: string) { return this.one<EnrollToken>("SELECT json FROM tokens WHERE token_hash = $1", hash); }
+  listTokens(tenantId: string) { return this.rows<EnrollToken>("SELECT json FROM tokens WHERE tenant_id = $1", tenantId); }
+  markTokenUsed(id: string, at: string) {
+    const row = this.one<EnrollToken>("SELECT json FROM tokens WHERE id = $1", id);
+    if (!row) return;
+    row.usedAt = at;
+    this.db.query("UPDATE tokens SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), id]);
+  }
+  updateToken(row: EnrollToken) {
+    this.db.query("UPDATE tokens SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]);
+  }
+  claimToken(hash: string, at: string) {
+    const rows = this.db.query<{ json: unknown }>("UPDATE tokens SET json = jsonb_set(json, '{usedAt}', to_jsonb($2::text)) WHERE token_hash = $1 AND coalesce(json->>'usedAt', '') = '' RETURNING json", [hash, at]);
+    return rows[0] ? read<EnrollToken>(rows[0].json) : undefined;
+  }
+  listMemberships(memberId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE member_id = $1", memberId); }
+  membership(tenantId: string, memberId: string) { return this.one<Membership>("SELECT json FROM memberships WHERE tenant_id = $1 AND member_id = $2", tenantId, memberId); }
+  insertMembership(row: Membership) {
+    if (this.membership(row.tenantId, row.memberId)) return;
+    this.db.query("INSERT INTO memberships (id, tenant_id, member_id, json) VALUES ($1, $2, $3, $4::jsonb)", [row.id, row.tenantId, row.memberId, JSON.stringify(row)]);
+  }
+  listGrants(tenantId: string) { return this.rows<Grant>("SELECT json FROM grants WHERE tenant_id = $1", tenantId); }
+  getGrant(id: string) { return this.one<Grant>("SELECT json FROM grants WHERE id = $1", id); }
+  insertGrant(row: Grant) {
+    this.db.query("INSERT INTO grants (id, tenant_id, endpoint_id, client_request_id, json) VALUES ($1, $2, $3, $4, $5::jsonb)", [row.id, row.tenantId, row.endpointId, row.clientRequestId, JSON.stringify(row)]);
+  }
+  updateGrant(row: Grant) { this.db.query("UPDATE grants SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]); }
+  consumeApprovalToken(hash: string): Grant | undefined {
+    if (!hash) return undefined;
+    const rows = this.db.query<{ json: unknown }>(
+      `UPDATE grants
+       SET json = jsonb_set(json, '{approvalTokenHash}', '""'::jsonb)
+       WHERE id = (
+         SELECT id FROM grants
+         WHERE json->>'status' = 'pending'
+           AND json->>'approvalTokenHash' = $1
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING json`,
+      [hash],
+    );
+    return rows[0] ? read<Grant>(rows[0].json) : undefined;
+  }
+  grantByClient(endpointId: string, clientRequestId: string) {
+    if (!clientRequestId) return undefined;
+    return this.one<Grant>("SELECT json FROM grants WHERE endpoint_id = $1 AND client_request_id = $2", endpointId, clientRequestId);
+  }
+  getDirectory(tenantId: string) { return this.one<DirectorySnapshot>("SELECT json FROM directories WHERE tenant_id = $1", tenantId); }
+  setDirectory(tenantId: string, snapshot: DirectorySnapshot) {
+    this.db.query("INSERT INTO directories (tenant_id, json) VALUES ($1, $2::jsonb) ON CONFLICT (tenant_id) DO UPDATE SET json = excluded.json", [tenantId, JSON.stringify(snapshot)]);
+  }
+  listRecords(tenantId: string, kind: string) {
+    return this.db.query<{ id: string; tenant_id: string; kind: string; json: unknown }>("SELECT id, tenant_id, kind, json FROM records WHERE tenant_id = $1 AND kind = $2", [tenantId, kind]).map((row) => ({ id: row.id, tenantId: row.tenant_id, kind: row.kind, json: row.json }));
+  }
+  putRecord(row: JsonRecord) {
+    const existing = this.db.query<{ tenant_id: string }>("SELECT tenant_id FROM records WHERE id = $1", [row.id])[0];
+    if (existing && existing.tenant_id !== row.tenantId) throw new RecordConflict();
+    this.db.query("INSERT INTO records (id, tenant_id, kind, json) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, json = excluded.json WHERE records.tenant_id = excluded.tenant_id", [row.id, row.tenantId, row.kind, JSON.stringify(row.json)]);
+  }
+  deleteRecord(id: string) { this.db.query("DELETE FROM records WHERE id = $1", [id]); }
+}

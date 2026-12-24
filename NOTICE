@@ -1,0 +1,19 @@
+PortCrest
+Copyright 2026 Hawkcrest Cyber / Cory Zaner
+
+This product is licensed under the Apache License, Version 2.0.
+See LICENSE for the full terms.
+
+Third-party components
+----------------------
+
+This repository does not vendor ClamAV or YARA. Those programs are invoked
+as separate processes when they are already installed on the endpoint.
+Their licenses remain GPL-2.0 (ClamAV) and BSD-3-Clause (YARA). See
+THIRD_PARTY_NOTICES.
+
+npm packages used by the console are installed from their published
+distributions and are not copied into this source tree. Each package
+keeps its own license.
+
+No other third-party source is bundled in this repository.

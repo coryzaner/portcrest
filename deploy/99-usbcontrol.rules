@@ -1,0 +1,12 @@
+# The agent rewrites this file. Storage starts unauthorized and is released after the signed-in user and the scan.
+ACTION!="add", ACTION!="change", GOTO="usbc_end"
+SUBSYSTEM!="usb", GOTO="usbc_usb_block"
+ATTR{bDeviceClass}=="09", GOTO="usbc_end"
+ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="08", ATTR{authorized}="0"
+ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="06", ATTR{authorized}="0"
+ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="42", ATTR{authorized}="0"
+ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="0a", ATTR{authorized}="0"
+LABEL="usbc_usb_block"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{UDISKS_IGNORE}="1"
+ACTION=="change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{UDISKS_IGNORE}="1"
+LABEL="usbc_end"

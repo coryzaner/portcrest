@@ -1,0 +1,92 @@
+[
+  {
+    "name": "grant cannot bypass encryption",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": {
+      "removable": { "requireEncryption": true, "blockExecution": true, "readOnly": false, "encryptionUnknown": "readOnly" },
+      "storage": { "defaultAccess": "block", "groups": [] }
+    },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [], "riskLevel": "none" },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "class": "storage", "encrypted": false },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [{ "id": "gr1", "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "class": "storage", "expiresAt": "2026-06-01T13:00:00.000Z", "subjectUpn": "a@example.com", "access": "write" }],
+    "want": { "action": "block", "readOnly": false, "reason": "encryption required" }
+  },
+  {
+    "name": "unknown encryption is read-only with a grant",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": { "removable": { "requireEncryption": true, "blockExecution": false, "encryptionUnknown": "readOnly" }, "storage": { "defaultAccess": "block" } },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [] },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "MAYBE", "class": "storage", "encrypted": null },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [{ "id": "gr1", "vendorId": "0b0d", "productId": "5501", "serial": "MAYBE", "expiresAt": "2026-06-01T13:00:00.000Z", "subjectUpn": "a@example.com", "access": "write" }],
+    "want": { "action": "allow", "readOnly": true, "reason": "encryption unknown; write denied" }
+  },
+  {
+    "name": "unknown encryption can block",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": { "removable": { "requireEncryption": true, "encryptionUnknown": "block" }, "storage": { "defaultAccess": "write" } },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [] },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "MAYBE", "class": "storage", "encrypted": null },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [],
+    "want": { "action": "block", "readOnly": false, "reason": "encryption required" }
+  },
+  {
+    "name": "encryption exempt device stays open",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": {
+      "removable": { "requireEncryption": true, "blockExecution": false },
+      "storage": { "defaultAccess": "block" },
+      "exceptions": [{ "id": "ex1", "kind": "device", "access": "allow", "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "owner": "sec", "reason": "lab drive", "encryptionExempt": true, "upn": "", "sid": "", "limitGroupIds": [], "limitUsers": [], "endpointId": "", "hostname": "", "scanExempt": false, "expiresAt": "", "createdAt": "", "expiryNoted": false }]
+    },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [] },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "class": "storage", "encrypted": false },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [],
+    "want": { "action": "allow", "readOnly": false, "reason": "device exception" }
+  },
+  {
+    "name": "high user risk blocks a write",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": { "storage": { "defaultAccess": "write" }, "risk": { "enabled": true, "blockUserRiskAt": "high", "blockNoncompliantDevice": false, "unknownRisk": "allow" } },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [], "riskLevel": "high" },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "OK", "class": "storage", "encrypted": true },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [],
+    "want": { "action": "block", "readOnly": false, "reason": "user risk" }
+  },
+  {
+    "name": "unknown risk is read-only",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": { "storage": { "defaultAccess": "write" }, "risk": { "enabled": true, "blockUserRiskAt": "high", "blockNoncompliantDevice": true, "unknownRisk": "readOnly" } },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [], "riskLevel": "unknown" },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "OK", "class": "storage", "encrypted": true },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [],
+    "want": { "action": "allow", "readOnly": true, "reason": "risk unknown" }
+  },
+  {
+    "name": "noncompliant device blocks",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": { "storage": { "defaultAccess": "write" }, "risk": { "enabled": true, "blockUserRiskAt": "high", "blockNoncompliantDevice": true, "unknownRisk": "allow" } },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": [], "riskLevel": "none" },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "OK", "class": "storage", "encrypted": true },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "noncompliant" },
+    "grants": [],
+    "want": { "action": "block", "readOnly": false, "reason": "device noncompliant" }
+  },
+  {
+    "name": "read-only usb rule caps a group write",
+    "now": "2026-06-01T12:00:00.000Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [{ "id": "g", "groupId": "writers", "access": "write" }] },
+      "usb": { "defaultAction": "block", "rules": [{ "id": "ro", "action": "allow", "vendorId": "0b0d", "productId": "5501", "serial": "RO", "class": "storage", "comment": "", "readOnly": true }] }
+    },
+    "user": { "upn": "a@example.com", "sid": "S-1-5-21-1", "groupIds": ["writers"], "riskLevel": "none" },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "RO", "class": "storage", "encrypted": true },
+    "computer": { "endpointId": "ep", "hostname": "pc", "compliance": "compliant" },
+    "grants": [],
+    "want": { "action": "allow", "readOnly": true, "reason": "group rule" }
+  }
+]

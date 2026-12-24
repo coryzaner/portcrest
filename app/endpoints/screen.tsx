@@ -1,0 +1,66 @@
+import { consoleLock, loadConsole, ready } from "../lib/context";
+import { managementLabel } from "../lib/text";
+import { EndpointsBoard, type EndpointRecord } from "../../components/ops/endpoints-board";
+
+export async function EndpointsScreen({ heading, lede, open }: { heading: string; lede: string; open?: string }) {
+  const ctx = await loadConsole();
+  if (!ready(ctx)) return null;
+  const locked = consoleLock(ctx);
+  if (locked) return <p className="lede">{locked}</p>;
+  const directory = ctx.store.getDirectory(ctx.tenant.id);
+  const names = new Map((directory?.groups || []).map((group) => [group.id, group.name]));
+  const users = directory?.users || [];
+  const devices = ctx.service.devices(ctx.tenant.id);
+  const rows: EndpointRecord[] = ctx.service.endpoints(ctx.tenant.id).map((row) => {
+    const user = users.find((item) => item.upn && row.consoleUser.toLowerCase().includes(item.upn.toLowerCase()));
+    return {
+      id: row.id,
+      hostname: row.hostname,
+      os: row.os,
+      osVersion: row.osVersion,
+      agentVersion: row.agentVersion,
+      latestAgentVersion: row.latestAgentVersion,
+      updateStatus: row.updateStatus,
+      lastSeenAt: row.lastSeenAt,
+      online: row.online,
+      management: managementLabel(row.intune),
+      groups: row.groupIds.map((id) => names.get(id) || "Group").join(", "),
+      sample: row.sample,
+      consoleUser: row.consoleUser,
+      scanner: row.scanner,
+      revoked: row.revoked,
+      appliedPolicyVersion: row.appliedPolicyVersion,
+      appliedPolicyHash: row.appliedPolicyHash,
+      expectedPolicyVersion: row.expectedPolicyVersion,
+      expectedPolicyHash: row.expectedPolicyHash,
+      expectedPolicyId: row.expectedPolicyId,
+      lastSyncAt: row.lastSyncAt,
+      syncRequestedAt: row.syncRequestedAt,
+      syncGeneration: row.syncGeneration,
+      syncStatus: row.syncStatus,
+      state: row.state,
+      stateLabel: row.stateLabel,
+      assignedPolicyVersion: row.assignedPolicyVersion,
+      assignedPolicyHash: row.assignedPolicyHash,
+      risk: user?.riskLevel || "unknown",
+      devices: devices.filter((device) => device.endpointId === row.id).map((device) => ({
+        name: device.name,
+        serial: device.serial,
+        className: device.className,
+        encrypted: device.encrypted === true ? "Encrypted" : device.encrypted === false ? "Not encrypted" : "Unknown",
+        decision: device.lastDecision || "Seen",
+      })),
+    };
+  });
+  return (
+    <EndpointsBoard
+      rows={rows}
+      tenantId={ctx.tenant.id}
+      readOnly={ctx.viewer.role === "auditor"}
+      canRevoke={ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra"}
+      initialOpen={open}
+      heading={heading}
+      lede={lede}
+    />
+  );
+}

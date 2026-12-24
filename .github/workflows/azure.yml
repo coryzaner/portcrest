@@ -1,0 +1,90 @@
+name: Azure
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+      - run: npm ci
+      - run: npm test
+      - run: go test ./...
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: azure
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy the stack
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          POSTGRES_APP_PASSWORD: ${{ secrets.POSTGRES_APP_PASSWORD }}
+          USBC_SESSION_SECRET: ${{ secrets.USBC_SESSION_SECRET }}
+          USBC_AUDIT_KEY: ${{ secrets.USBC_AUDIT_KEY }}
+          USBC_CA_PASSPHRASE: ${{ secrets.USBC_CA_PASSPHRASE }}
+          ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+          ENTRA_CLIENT_SECRET: ${{ secrets.ENTRA_CLIENT_SECRET }}
+          ENTRA_TENANT_ID: ${{ secrets.ENTRA_TENANT_ID }}
+          ENTRA_REDIRECT_URI: ${{ secrets.ENTRA_REDIRECT_URI }}
+          AD_LDAPS_URL: ${{ secrets.AD_LDAPS_URL }}
+          AD_BIND_DN: ${{ secrets.AD_BIND_DN }}
+          AD_BIND_PASSWORD: ${{ secrets.AD_BIND_PASSWORD }}
+          CUSTOMER_NAME: ${{ vars.CUSTOMER_NAME }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          LOCATION: ${{ vars.AZURE_LOCATION }}
+          NETWORK_MODE: ${{ vars.NETWORK_MODE }}
+        run: bash scripts/deploy-azure.sh
+      - name: Build and push the console image
+        id: image
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+        run: |
+          server="$(az acr list --resource-group "$RESOURCE_GROUP" --query "[?starts_with(name, 'usb')].loginServer | [0]" -o tsv)"
+          az acr login --name "${server%%.*}"
+          docker build -t "$server/usb-control:${GITHUB_SHA}" .
+          docker push "$server/usb-control:${GITHUB_SHA}"
+          echo "image=$server/usb-control:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Point the container app at the image
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          POSTGRES_APP_PASSWORD: ${{ secrets.POSTGRES_APP_PASSWORD }}
+          USBC_SESSION_SECRET: ${{ secrets.USBC_SESSION_SECRET }}
+          USBC_AUDIT_KEY: ${{ secrets.USBC_AUDIT_KEY }}
+          USBC_CA_PASSPHRASE: ${{ secrets.USBC_CA_PASSPHRASE }}
+          ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+          ENTRA_CLIENT_SECRET: ${{ secrets.ENTRA_CLIENT_SECRET }}
+          ENTRA_TENANT_ID: ${{ secrets.ENTRA_TENANT_ID }}
+          ENTRA_REDIRECT_URI: ${{ secrets.ENTRA_REDIRECT_URI }}
+          AD_LDAPS_URL: ${{ secrets.AD_LDAPS_URL }}
+          AD_BIND_DN: ${{ secrets.AD_BIND_DN }}
+          AD_BIND_PASSWORD: ${{ secrets.AD_BIND_PASSWORD }}
+          CUSTOMER_NAME: ${{ vars.CUSTOMER_NAME }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          LOCATION: ${{ vars.AZURE_LOCATION }}
+          NETWORK_MODE: ${{ vars.NETWORK_MODE }}
+          CONTAINER_IMAGE: ${{ steps.image.outputs.image }}
+        run: bash scripts/deploy-azure.sh --image "$CONTAINER_IMAGE"

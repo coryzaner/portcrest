@@ -1,0 +1,885 @@
+import { allowAllTenantUsers, resolveViewer, roleAllows, sameOriginWrite, type Viewer } from "./auth.js";
+import { authLimiter, bodyLimit, enrollLimiter, unlockLimiter, type Limiter } from "./limit.js";
+import { publicKey } from "./signing.js";
+import { signCsr } from "./certs.js";
+import { eventsCsv } from "./csv.js";
+import { entraConfigured, finishLogin, sessionValue, startLogin } from "./oidc.js";
+import { buildAdminConsentUrl, parseConsentCallback, readConsentState } from "./entra-consent.js";
+import { SETUP_DOWNLOAD_TTL_MS, parseSetupPayload, setupBinaryCandidates, stampSetupBinary } from "./setup-payload.js";
+import { existsSync, readFileSync } from "node:fs";
+import { evidenceLines } from "./evidence.js";
+import { renderPdf } from "./pdf.js";
+import { loadProduct } from "./product.js";
+import { accessList, Service, ServiceError, type Actor } from "./service.js";
+import { readCookie, setCookie } from "./session.js";
+import { storeFor, storeMode, type Store } from "./store.js";
+import type { DlpSettings, PolicyDocument } from "./types.js";
+import { dlpCsv, unusedCsv, unusedJson, windowDays } from "./wave2.js";
+import { safeFileName } from "./signatures.js";
+
+export type HandleOptions = {
+  clientCertFingerprint?: string;
+  clientIp?: string;
+  limiters?: { enroll?: Limiter; auth?: Limiter; unlock?: Limiter };
+};
+
+const product = loadProduct();
+
+export async function handle(request: Request, options: HandleOptions = {}): Promise<Response> {
+  const url = new URL(request.url);
+  try {
+    if (url.pathname === "/api/health") {
+      const stage = deploymentStage();
+      const mode = storeMode(stage);
+      try {
+        if (mode === "postgres") (await storeFor(stage)).ping();
+        return json({ ok: true, product: product.name, version: product.version, store: mode });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "database";
+        console.error(detail.replace(/postgres(?:ql)?:\/\/[^@\s]+@/gi, "postgres://***@"));
+        return json({ ok: false, error: "database" }, 503);
+      }
+    }
+    if (url.pathname === "/api/v1/auth/entra/start" && request.method === "GET") {
+      if (!admit(options, "auth", options.clientIp || "local")) return json({ error: "Too many sign-in attempts. Wait a minute and try again." }, 429);
+      const started = startLogin();
+      const headers = new Headers({ location: started.url, "cache-control": "private, no-store" });
+      headers.append("set-cookie", setCookie("usbc_oidc", `${started.state}.${started.nonce}`, request, 600));
+      return new Response(null, { status: 302, headers });
+    }
+    if (url.pathname === "/api/v1/auth/entra/callback" && request.method === "GET") {
+      if (!admit(options, "auth", options.clientIp || "local")) return json({ error: "Too many sign-in attempts. Wait a minute and try again." }, 429);
+      const cookie = readCookie(request.headers.get("cookie"), "usbc_oidc");
+      const dot = cookie.indexOf(".");
+      const session = await finishLogin(url.searchParams.get("code") || "", url.searchParams.get("state") || "", dot > 0 ? cookie.slice(0, dot) : "", dot > 0 ? cookie.slice(dot + 1) : "");
+      try {
+        new Service(await storeFor(deploymentStage())).noteSignIn(session.email);
+      } catch {
+        // The sign-in still completes when the audit row cannot be written.
+      }
+      const headers = new Headers({ location: "/", "cache-control": "private, no-store" });
+      headers.append("set-cookie", setCookie("usbc_session", sessionValue(session), request, 12 * 3600));
+      headers.append("set-cookie", setCookie("usbc_oidc", "", request, 0));
+      return new Response(null, { status: 303, headers });
+    }
+    if (url.pathname === "/api/v1/directory/entra/consent" && request.method === "GET") {
+      const viewer = await resolveViewer(request);
+      if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
+      requireRole(viewer, "admin");
+      if (viewer.role !== "admin" && viewer.mode === "entra") return json({ error: "Only an administrator can connect Microsoft Entra." }, 403);
+      const store = await storeFor(viewer.stage);
+      const tenantId = organizationFor(store, viewer, tenantOf(request, url));
+      const tenant = store.getTenant(tenantId);
+      if (!tenant) return json({ error: "That organization was not found." }, 404);
+      try {
+        const started = buildAdminConsentUrl({ orgTenantId: tenant.entraTenantId, orgId: tenant.id, memberId: viewer.memberId, request });
+        const headers = new Headers({ location: started.url, "cache-control": "private, no-store" });
+        headers.append("set-cookie", setCookie("usbc_entra_consent", started.state, request, 600));
+        return new Response(null, { status: 302, headers });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Microsoft Entra is not configured.";
+        return new Response(null, { status: 303, headers: { location: `/directory?consent=error&detail=${encodeURIComponent(message)}`, "cache-control": "private, no-store" } });
+      }
+    }
+    if (url.pathname === "/api/v1/auth/entra/consent/callback" && request.method === "GET") {
+      const viewer = await resolveViewer(request);
+      if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
+      requireRole(viewer, "admin");
+      const fail = (detail: string) => new Response(null, { status: 303, headers: { location: `/directory?consent=error&detail=${encodeURIComponent(detail)}`, "cache-control": "private, no-store" } });
+      try {
+        const parsed = parseConsentCallback(url.searchParams);
+        const cookie = readCookie(request.headers.get("cookie"), "usbc_entra_consent");
+        if (!parsed.state || parsed.state !== cookie) return fail("The consent request did not match this admin session.");
+        const state = readConsentState(parsed.state, viewer.memberId);
+        if (!parsed.ok) return fail(parsed.error);
+        const store = await storeFor(viewer.stage);
+        const service = new Service(store);
+        service.applyEntraConsent(state.orgId, parsed.tenant, toActor(viewer));
+        let synced = false;
+        try {
+          await service.sync(state.orgId, viewer.stage, toActor(viewer));
+          synced = true;
+        } catch {
+          synced = false;
+        }
+        const headers = new Headers({ location: `/directory?consent=ok&synced=${synced ? "1" : "0"}`, "cache-control": "private, no-store" });
+        headers.append("set-cookie", setCookie("usbc_entra_consent", "", request, 0));
+        return new Response(null, { status: 303, headers });
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : "Microsoft Entra consent did not complete.");
+      }
+    }
+    if (url.pathname === "/api/v1/approvals/callback" && request.method === "POST") {
+      const viewer = await resolveViewer(request);
+      if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
+      if (!sameOriginWrite(request)) return json({ error: "This action was refused." }, 403);
+      requireNotAuditor(viewer);
+      const store = await storeFor(viewer.stage);
+      const body = await readJson(request);
+      const result = await new Service(store).approvalCallback(String(body.token || ""), body.action === "deny" ? "deny" : "approve", String(body.comment || ""), toActor(viewer));
+      return json(result);
+    }
+    if (agentGatewayPath(url.pathname)) {
+      return await agent(request, url, options);
+    }
+    return await consoleApi(request, url);
+  } catch (error) {
+    const status = error instanceof ServiceError ? error.status : error instanceof Error && error.name === "ServiceError" && "status" in error ? Number((error as { status: number }).status) : 0;
+    if (status >= 400 && status < 600 && error instanceof Error) return json({ error: error.message }, status);
+    const message = error instanceof Error ? error.message : "Something went wrong.";
+    return json({ error: message }, 400);
+  }
+}
+
+async function consoleApi(request: Request, url: URL): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD" && !sameOriginWrite(request)) {
+    return json({ error: "This action was refused." }, 403);
+  }
+  const viewer = await resolveViewer(request);
+  if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
+  const store = await storeFor(viewer.stage);
+  const service = new Service(store);
+  const actor = toActor(viewer);
+  const tenantIdFor = (requested = "") => organizationFor(store, viewer, requested);
+  if (url.pathname === "/api/v1/auth/entra/logout" && request.method === "POST") {
+    const headers = new Headers({ location: "/", "cache-control": "private, no-store" });
+    headers.append("set-cookie", setCookie("usbc_session", "", request, 0));
+    return new Response(null, { status: 303, headers });
+  }
+  requireRequesterConsole(viewer, request.method, url.pathname);
+  if (url.pathname.startsWith("/api/v1/av/signatures")) return signatureApi(request, url, viewer, service, actor, tenantIdFor);
+  if (request.method === "GET" && url.pathname === "/api/v1/setup/download") {
+    return json({ error: "Download a tokenized setup package with POST." }, 405);
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/tokens") {
+    requireRole(viewer, "admin");
+    return json({ tokens: service.listTokens(tenantIdFor(tenantOf(request, url))) });
+  }
+  if (request.method === "POST" && url.pathname === "/api/v1/setup/download") {
+    if (!sameOriginWrite(request)) return json({ error: "This action was refused." }, 403);
+    if (viewer.role !== "admin") return json({ error: "Only an administrator can download a tokenized setup package." }, 403);
+    const body = await readBody(request);
+    const tenantId = tenantIdFor(String(body.tenantId || tenantOf(request, url)));
+    const binary = setupBinaryCandidates().find((path) => existsSync(path));
+    if (!binary) return json({ error: "Windows setup package has not yet been built on this server." }, 404);
+    const base = readFileSync(binary);
+    if (base.length < 64 || base[0] !== 0x4d || base[1] !== 0x5a) return json({ error: "The setup package on this server is not a Windows executable." }, 500);
+    const created = service.createToken(tenantId, "Setup download", SETUP_DOWNLOAD_TTL_MS, actor);
+    const gatewayHost = (process.env.USBC_GATEWAY_HOST || "").trim();
+    const proto = request.headers.get("x-forwarded-proto") || new URL(request.url).protocol.replace(":", "") || "https";
+    const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
+    const stamped = stampSetupBinary(base, {
+      v: 1,
+      token: created.token,
+      expiresAt: created.expiresAt,
+      gateway: gatewayHost ? `https://${gatewayHost}:8444` : undefined,
+      console: host ? `${proto}://${host}` : undefined,
+    });
+    if (!parseSetupPayload(stamped)?.token) return json({ error: "The setup package could not be prepared." }, 500);
+    return file(stamped, "application/vnd.microsoft.portable-executable", "PortCrest-Setup.exe");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/evidence.csv") {
+    const pack = service.evidence(tenantIdFor(tenantOf(request, url)));
+    return file(eventsCsv(pack.events), "text/csv; charset=utf-8", "usb-control-evidence.csv");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/evidence.pdf") {
+    const pack = service.evidence(tenantIdFor(tenantOf(request, url)));
+    const lines = [
+      pack.tenant,
+      `Generated ${pack.generatedAt}`,
+      pack.chain.intact ? `Log check passed (${pack.chain.checked} rows).` : `Log check failed at row ${pack.chain.brokenAt}: ${pack.chain.reason}`,
+      "",
+      ...pack.events.map((event) => `${event.seq}  ${event.recordedAt}  ${event.type}  ${event.decision}  ${event.deviceName}  ${event.detail}`),
+    ];
+    return file(renderPdf(`${product.name} evidence`, lines), "application/pdf", "usb-control-evidence.pdf");
+  }
+  if (request.method === "GET" && (url.pathname === "/api/v1/evidence/pack.json" || url.pathname === "/api/v1/evidence/pack.pdf")) {
+    requireRole(viewer, "approver");
+    const pack = service.evidencePack(tenantIdFor(tenantOf(request, url)), url.searchParams.get("from") || "", url.searchParams.get("to") || "");
+    if (url.pathname.endsWith(".json")) return json(pack);
+    return file(renderPdf(`${product.name} evidence pack`, evidenceLines(pack)), "application/pdf", "usb-control-evidence-pack.pdf");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/siem/status") {
+    requireRole(viewer, "admin");
+    return json(service.siemStatus(tenantIdFor(tenantOf(request, url))));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/investigations") {
+    requireRole(viewer, "approver");
+    const types = (url.searchParams.get("types") || "").split(",").map((item) => item.trim()).filter(Boolean);
+    const page = service.investigations(tenantIdFor(tenantOf(request, url)), {
+      user: url.searchParams.get("user") || "",
+      device: url.searchParams.get("device") || "",
+      endpoint: url.searchParams.get("endpoint") || "",
+      from: url.searchParams.get("from") || "",
+      to: url.searchParams.get("to") || "",
+      types,
+      q: url.searchParams.get("q") || "",
+      cursor: url.searchParams.get("cursor") || "",
+      limit: Number(url.searchParams.get("limit") || 50),
+    });
+    if (url.searchParams.get("format") === "csv") return file(page.csv, "text/csv; charset=utf-8", "usb-control-investigation.csv");
+    return json(page);
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/executive/summary") {
+    requireRole(viewer, "admin");
+    return json(service.executive(tenantIdFor(tenantOf(request, url)), url.searchParams.get("range") || "30d"));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/approvals/mine") {
+    return json(service.approvalsMine(tenantIdFor(tenantOf(request, url)), actor));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/my-access") {
+    return json(service.myAccess(tenantIdFor(tenantOf(request, url)), actor));
+  }
+  if (request.method === "GET" && ["/api/v1/scans", "/api/v1/insights", "/api/v1/dlp", "/api/v1/purview/labels", "/api/v1/onboarding/preview", "/api/v1/insights/unused.csv", "/api/v1/insights/unused.json", "/api/v1/dlp/events.csv"].includes(url.pathname)) {
+    const packTenant = tenantIdFor(tenantOf(request, url));
+    if (url.pathname === "/api/v1/insights/unused.csv" || url.pathname === "/api/v1/insights/unused.json") {
+      const view = service.insightView(packTenant, windowDays(url.searchParams.get("window")));
+      if (url.pathname.endsWith(".json")) return file(unusedJson(view.unused), "application/json; charset=utf-8", "usb-control-unused.json");
+      return file(unusedCsv(view.unused), "text/csv; charset=utf-8", "usb-control-unused.csv");
+    }
+    if (url.pathname === "/api/v1/dlp/events.csv") return file(dlpCsv(service.dlpView(packTenant).events), "text/csv; charset=utf-8", "usb-control-dlp.csv");
+    if (url.pathname === "/api/v1/scans") return json(service.scanView(packTenant));
+    if (url.pathname === "/api/v1/insights") return json(service.insightView(packTenant, windowDays(url.searchParams.get("window"))));
+    if (url.pathname === "/api/v1/dlp") return json(service.dlpView(packTenant));
+    if (url.pathname === "/api/v1/purview/labels") return json(service.purviewLabels(packTenant));
+    const wizard = url.searchParams.get("wizard") || "entra";
+    if (wizard === "ad") return json(service.onboardingAd(packTenant, { url: url.searchParams.get("url") || "", baseDn: url.searchParams.get("baseDn") || "" }));
+    if (wizard === "users") return json(service.onboardingUsers(packTenant, { source: url.searchParams.get("source") || "", upn: url.searchParams.get("upn") || "", policyId: url.searchParams.get("policyId") || "" }));
+    return json(service.onboardingEntra(packTenant));
+  }
+  if (request.method === "GET" && (url.pathname === "/api/v1/reports.csv" || url.pathname === "/api/v1/reports.pdf" || url.pathname === "/api/v1/usage.csv" || url.pathname === "/api/v1/review.csv")) {
+    const packTenant = tenantIdFor(tenantOf(request, url));
+    const range = { from: url.searchParams.get("from") || "", to: url.searchParams.get("to") || "" };
+    if (url.pathname === "/api/v1/reports.csv") return file(service.dashboard(packTenant, range).csv, "text/csv; charset=utf-8", "usb-control-report.csv");
+    if (url.pathname === "/api/v1/reports.pdf") {
+      const summary = service.dashboard(packTenant, range).summary;
+      const lines = [
+        `Blocked attempts: ${summary.blockedByUser.reduce((sum, row) => sum + row.count, 0)}`,
+        `Scans clean ${summary.scans.clean}, infected ${summary.scans.infected}, failed ${summary.scans.failed}`,
+        `Exceptions ${summary.exceptions}, temporary access ${summary.jit}, policy changes ${summary.policyChanges}`,
+        `Computers enrolled ${summary.coverage.enrolled}, online ${summary.coverage.online}, stale ${summary.coverage.stale}`,
+      ];
+      return file(renderPdf(`${product.name} report`, lines), "application/pdf", "usb-control-report.pdf");
+    }
+    if (url.pathname === "/api/v1/usage.csv") {
+      const report = service.usageReport(packTenant, { from: url.searchParams.get("from") || "", to: url.searchParams.get("to") || "", user: url.searchParams.get("user") || "" });
+      return file(report.csv, "text/csv; charset=utf-8", "usb-control-usage.csv");
+    }
+    const review = service.reviewState(packTenant);
+    const lines = ["person,source,access,decision,reason,reviewer"];
+    for (const campaign of review.campaigns) {
+      for (const item of campaign.items) lines.push([item.person, item.source, item.access, item.decision, item.reason, item.reviewer].map(csvCell).join(","));
+    }
+    return file(lines.join("\n"), "text/csv; charset=utf-8", "usb-control-review.csv");
+  }
+  if (request.method !== "POST") return json({ error: "Not found." }, 404);
+  const body = await readBody(request);
+  const requestedTenant = String(body.tenantId || tenantOf(request, url) || "");
+  const tenantId = url.pathname === "/api/v1/tenants" ? "" : tenantIdFor(requestedTenant);
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users"].includes(url.pathname)) {
+    requireRole(viewer, "admin");
+  }
+  if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer);
+  if (["/api/v1/grants/issue", "/api/v1/reviews/decide", "/api/v1/policy/simulate"].includes(url.pathname)) requireRole(viewer, "approver");
+  switch (url.pathname) {
+    case "/api/v1/tenants": {
+      requireRole(viewer, "admin");
+      const tenant = service.createTenant(String(body.name || ""), actor);
+      return done(request, "/setup", { tenant }, { "set-cookie": setCookie("usbc_tenant", tenant.id, request, 365 * 24 * 3600) });
+    }
+    case "/api/v1/tenants/select": {
+      const chosen = tenantIdFor(requestedTenant);
+      return done(request, "/", { ok: true }, { "set-cookie": setCookie("usbc_tenant", chosen, request, 365 * 24 * 3600) });
+    }
+    case "/api/v1/setup/dismiss": {
+      service.updateTenant(tenantId, { setupDismissed: true });
+      return done(request, "/", { ok: true });
+    }
+    case "/api/v1/tenants/settings": {
+      const tenant = service.updateTenant(tenantId, { name: body.name as string | undefined, entraTenantId: body.entraTenantId as string | undefined, adBaseDn: body.adBaseDn as string | undefined });
+      return done(request, "/directory", { tenant });
+    }
+    case "/api/v1/policies": {
+      const policy = service.createPolicy(tenantId, String(body.name || "Group policy"), actor);
+      return done(request, `/policies/${encodeURIComponent(policy.id)}`, { policy });
+    }
+    case "/api/v1/policies/save": {
+      const policy = service.savePolicy(tenantId, String(body.policyId || ""), {
+        name: typeof body.name === "string" ? body.name : undefined,
+        priority: body.priority !== undefined ? Number(body.priority) : undefined,
+        document: body.document as PolicyDocument | undefined,
+      }, actor);
+      return done(request, "/policy", { policy });
+    }
+    case "/api/v1/policies/template": {
+      const policy = service.applyTemplate(tenantId, String(body.policyId || service.baselinePolicy(tenantId).id), String(body.templateId || ""), actor);
+      return done(request, `/policy?applied=${encodeURIComponent(String(body.templateId || ""))}`, { policy });
+    }
+    case "/api/v1/policies/rules": {
+      const policyId = String(body.policyId || service.baselinePolicy(tenantId).id);
+      const added = service.addRule(tenantId, policyId, {
+        vendorId: String(body.vendorId || ""),
+        productId: String(body.productId || ""),
+        serial: String(body.serial || ""),
+        className: String(body.className || ""),
+        comment: String(body.comment || body.name || ""),
+        action: body.action === "block" ? "block" : "allow",
+      }, actor);
+      return done(request, added.already ? "/policy?added=already" : "/policy?added=1", { policy: added.policy });
+    }
+    case "/api/v1/policies/rules/delete": {
+      const policy = service.deleteRule(tenantId, String(body.policyId || ""), String(body.ruleId || ""), actor);
+      return done(request, "/policy", { policy });
+    }
+    case "/api/v1/policies/archive": {
+      const policy = service.archivePolicy(tenantId, String(body.policyId || ""), actor);
+      return done(request, "/policy", { policy });
+    }
+    case "/api/v1/policy/simulate": {
+      const result = service.simulate(tenantId, {
+        policyId: String(body.policyId || ""),
+        endpointId: String(body.endpointId || ""),
+        at: String(body.at || ""),
+        user: { upn: String((body.user as { upn?: string } | undefined)?.upn || body.upn || ""), sid: String((body.user as { sid?: string } | undefined)?.sid || body.sid || "") },
+        device: {
+          vendorId: String((body.device as { vendorId?: string } | undefined)?.vendorId || body.vendorId || ""),
+          productId: String((body.device as { productId?: string } | undefined)?.productId || body.productId || ""),
+          serial: String((body.device as { serial?: string } | undefined)?.serial || body.serial || ""),
+          class: String((body.device as { class?: string } | undefined)?.class || body.className || "storage"),
+          encrypted: (body.device as { encrypted?: boolean | null } | undefined)?.encrypted,
+        },
+      }, actor);
+      return json(result);
+    }
+    case "/api/v1/tokens": {
+      const created = service.createToken(tenantId, String(body.label || "Enrollment"), 7 * 24 * 3600_000, actor);
+      return json(created);
+    }
+    case "/api/v1/tokens/revoke": {
+      return json(service.revokeToken(tenantId, String(body.tokenId || body.id || ""), actor));
+    }
+    case "/api/v1/directory/sync": {
+      const snapshot = await service.sync(tenantId, viewer.stage, actor);
+      return done(request, "/directory", snapshot);
+    }
+    case "/api/v1/grants/approve": {
+      const grant = await service.approve(tenantId, String(body.grantId || ""), body.minutes ? Number(body.minutes) : undefined, actor, viewer.stage, String(body.comment || ""));
+      return done(request, `/access?issued=${encodeURIComponent(grant.id)}`, { grant });
+    }
+    case "/api/v1/grants/deny": {
+      const grant = await service.deny(tenantId, String(body.grantId || ""), actor, viewer.stage, String(body.comment || ""));
+      return done(request, "/access", { grant });
+    }
+    case "/api/v1/grants/issue": {
+      const grant = await service.issueGrant(tenantId, {
+        endpointId: String(body.endpointId || ""),
+        vendorId: String(body.vendorId || ""),
+        productId: String(body.productId || ""),
+        serial: String(body.serial || ""),
+        className: String(body.className || "storage"),
+        name: String(body.name || ""),
+        reason: String(body.reason || "Allowed from the console"),
+        minutes: body.minutes ? Number(body.minutes) : 30,
+        subjectUpn: String(body.subjectUpn || ""),
+        subjectSid: String(body.subjectSid || ""),
+        access: body.access === "write" ? "write" : "read",
+      }, actor, viewer.stage);
+      return done(request, `/access?issued=${encodeURIComponent(grant.id)}`, { grant });
+    }
+    case "/api/v1/exceptions": {
+      const added = service.addException(tenantId, String(body.policyId || service.baselinePolicy(tenantId).id), {
+        kind: body.kind === "device" || body.kind === "computer" ? body.kind : "user",
+        access: body.access === "read" || body.access === "deny" ? body.access : "allow",
+        upn: String(body.upn || ""),
+        sid: String(body.sid || ""),
+        vendorId: String(body.vendorId || ""),
+        productId: String(body.productId || ""),
+        serial: String(body.serial || ""),
+        endpointId: String(body.endpointId || ""),
+        hostname: String(body.hostname || ""),
+        reason: String(body.reason || ""),
+        owner: String(body.owner || actor.label),
+        expiresAt: String(body.expiresAt || ""),
+        noExpiry: body.noExpiry === "1" || body.noExpiry === true,
+        scanExempt: body.scanExempt === "1" || body.scanExempt === true,
+        encryptionExempt: body.encryptionExempt === "1" || body.encryptionExempt === true,
+        limitUsers: listField(body.limitUsers),
+        limitGroupIds: listField(body.limitGroupIds),
+      }, actor);
+      return done(request, added.already ? "/policy?added=already" : "/policy?added=1", { policy: added.policy });
+    }
+    case "/api/v1/exceptions/delete": {
+      const policy = service.removeException(tenantId, String(body.policyId || ""), String(body.exceptionId || ""), actor);
+      return done(request, "/policy", { policy });
+    }
+    case "/api/v1/reviews/start": {
+      const campaign = service.startReview(tenantId, actor, { name: String(body.name || ""), days: body.days ? Number(body.days) : 90, autoRevoke: String(body.autoRevoke || "0") === "1" });
+      return done(request, "/review", { campaign });
+    }
+    case "/api/v1/reviews/decide": {
+      const campaign = service.decideReview(tenantId, actor, {
+        campaignId: String(body.campaignId || ""),
+        itemId: String(body.itemId || ""),
+        decision: body.decision === "revoked" ? "revoked" : "certified",
+        reason: String(body.reason || ""),
+        denyUser: body.denyUser !== "0",
+      });
+      return done(request, "/review", { campaign });
+    }
+    case "/api/v1/siem/retry": {
+      return json(service.retrySiem(tenantId, actor));
+    }
+    case "/api/v1/siem/test": {
+      return json(await service.testSiem(tenantId, actor));
+    }
+    case "/api/v1/siem/destinations": {
+      const saved = service.saveDestination(tenantId, body, actor);
+      return done(request, "/integrations", { destination: saved });
+    }
+    case "/api/v1/siem/destinations/delete": {
+      const deleted = service.deleteDestination(tenantId, String(body.id || ""), actor);
+      return done(request, "/integrations", { deleted });
+    }
+    case "/api/v1/quick/device": {
+      const result = service.quickDeviceAction(tenantId, {
+        vendorId: String(body.vendorId || ""), productId: String(body.productId || ""), serial: String(body.serial || ""),
+        className: String(body.className || ""), name: String(body.name || ""), action: String(body.action || ""),
+      }, actor);
+      return done(request, "/devices", result);
+    }
+    case "/api/v1/quick/endpoint": {
+      const result = service.quickEndpointAccess(tenantId, String(body.endpointId || ""), String(body.action || ""), actor);
+      return done(request, "/endpoints", result);
+    }
+    case "/api/v1/quick/policy": {
+      const policy = service.quickPolicyAccess(tenantId, String(body.policyId || ""), String(body.action || ""), actor);
+      return done(request, "/policies", { policyId: policy.id });
+    }
+    case "/api/v1/endpoints/policy": {
+      requireNotAuditor(viewer);
+      const assigned = service.assignEndpointPolicy(tenantId, String(body.endpointId || ""), String(body.policyId || ""), actor);
+      return done(request, `/endpoints/${encodeURIComponent(assigned.endpointId)}`, { assigned });
+    }
+    case "/api/v1/endpoints/sync": {
+      requireRole(viewer, "approver");
+      requireNotAuditor(viewer);
+      const sync = service.requestSync(tenantId, String(body.endpointId || ""), actor);
+      return done(request, "/endpoints", { sync });
+    }
+    case "/api/v1/scan-exceptions": {
+      const row = service.addScanException(tenantId, String(body.policyId || service.baselinePolicy(tenantId).id), {
+        kind: body.kind as "serial" | "sha256" | "path" | "user" | "group",
+        serial: String(body.serial || ""), sha256: String(body.sha256 || ""), pathPattern: String(body.pathPattern || ""),
+        upn: String(body.upn || ""), groupId: String(body.groupId || ""), owner: String(body.owner || ""), reason: String(body.reason || ""),
+        expiresAt: String(body.expiresAt || ""),
+      }, actor);
+      return done(request, "/scans", { exception: row });
+    }
+    case "/api/v1/scan-exceptions/delete": {
+      service.removeScanException(tenantId, String(body.policyId || ""), String(body.exceptionId || ""), actor);
+      return done(request, "/scans", { ok: true });
+    }
+    case "/api/v1/insights/revoke": {
+      service.revokeUnused(tenantId, { policyId: String(body.policyId || ""), kind: String(body.kind || ""), name: String(body.name || ""), exceptionId: String(body.exceptionId || "") }, actor);
+      return done(request, "/insights", { ok: true });
+    }
+    case "/api/v1/insights/review": {
+      const campaign = service.reviewUnused(tenantId, actor, String(body.name || ""));
+      return done(request, "/review", { campaign });
+    }
+    case "/api/v1/insights/anomaly": {
+      const row = service.setAnomalyStatus(tenantId, String(body.id || ""), String(body.status || ""), actor);
+      return done(request, "/insights", { anomaly: row });
+    }
+    case "/api/v1/dlp/save": {
+      const policy = service.saveDlp(tenantId, String(body.policyId || ""), body.dlp as DlpSettings, actor);
+      return done(request, "/dlp", { policyId: policy.id });
+    }
+    case "/api/v1/purview/sync": {
+      const snapshot = await service.syncPurview(tenantId, viewer.stage, actor);
+      return done(request, "/dlp", snapshot);
+    }
+    case "/api/v1/purview/labels/custom": {
+      const label = service.addCustomPurviewLabel(tenantId, {
+        id: String(body.id || body.guid || ""),
+        name: String(body.name || ""),
+        description: String(body.description || ""),
+        parentId: String(body.parentId || ""),
+        color: String(body.color || ""),
+        priority: body.priority === undefined ? undefined : Number(body.priority),
+        isActive: body.isActive === undefined ? true : body.isActive === true || body.isActive === "true" || body.isActive === "1",
+      }, actor);
+      return done(request, "/dlp", { label });
+    }
+    case "/api/v1/purview/labels/custom/delete": {
+      const result = service.removeCustomPurviewLabel(tenantId, String(body.id || body.guid || ""), actor);
+      return done(request, "/dlp", result);
+    }
+    case "/api/v1/onboarding/ad": {
+      return json(service.onboardingAd(tenantId, { url: String(body.url || ""), baseDn: String(body.baseDn || ""), bindDn: String(body.bindDn || "") }));
+    }
+    case "/api/v1/onboarding/device": {
+      const result = service.onboardDevice(tenantId, {
+        policyId: String(body.policyId || ""), vendorId: String(body.vendorId || ""), productId: String(body.productId || ""),
+        serial: String(body.serial || ""), className: String(body.className || "storage"), owner: String(body.owner || ""),
+        encryption: body.encryption === true || body.encryption === "1", scanException: body.scanException === true || body.scanException === "1",
+        reason: String(body.reason || ""),
+      }, actor);
+      return done(request, "/onboarding", { result });
+    }
+    case "/api/v1/onboarding/users": {
+      const preview = service.onboardingUsers(tenantId, { source: String(body.source || ""), upn: String(body.upn || ""), policyId: String(body.policyId || ""), approverGroupId: String(body.approverGroupId || "") });
+      return done(request, "/onboarding", { preview });
+    }
+    case "/api/v1/endpoints/revoke": {
+      const revoked = service.revokeEndpoint(tenantId, String(body.endpointId || ""), actor);
+      return done(request, "/devices", { revoked });
+    }
+    default:
+      return json({ error: "Not found." }, 404);
+  }
+}
+
+async function agent(request: Request, url: URL, options: HandleOptions): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return json({ error: "Not found." }, 404);
+  const store = await storeFor(deploymentStage());
+  const service = new Service(store);
+  if (url.pathname === "/api/v1/enroll" && request.method === "POST") {
+    if (!admit(options, "enroll", options.clientIp || "local")) return json({ error: "Too many enrollment attempts. Wait a minute and try again." }, 429);
+    const body = await readJson(request);
+    const header = request.headers.get("authorization") || "";
+    const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+    const enrolled = service.enroll(token, {
+      hostname: String(body.hostname || ""),
+      os: String(body.os || ""),
+      osVersion: String(body.osVersion || ""),
+      agentVersion: String(body.agentVersion || ""),
+      csrPem: String(body.csrPem || ""),
+    });
+    const signed = await signCsr(enrolled.csrPem);
+    enrolled.endpoint.certFingerprint = signed.fingerprint;
+    service.finishEnroll(enrolled.endpoint.id, signed.fingerprint);
+    const policy = service.agentPolicy(enrolled.endpoint);
+    return json({
+      endpointId: enrolled.endpoint.id,
+      token: enrolled.plainToken,
+      signingKey: publicKey(),
+      certPem: signed.certPem,
+      caPem: signed.caPem,
+      policy,
+    });
+  }
+  const endpoint = agentEndpoint(service, store, request, options.clientCertFingerprint);
+  if (request.method === "GET" && (url.pathname === "/api/v1/agent/signatures/active" || url.pathname === "/gateway/v1/signatures/active")) {
+    return signatureDownload(service.agentSignature(endpoint, "active"));
+  }
+  const signatureFile = url.pathname.match(/^\/api\/v1\/agent\/signatures\/([A-Za-z0-9_-]+)$/);
+  if (request.method === "GET" && signatureFile) return signatureDownload(service.agentSignature(endpoint, signatureFile[1]));
+  if (url.pathname === "/api/v1/agent/refresh" && request.method === "POST") return json(service.refreshToken(endpoint));
+  if (url.pathname === "/api/v1/agent/policy" && request.method === "GET") return json(service.agentPolicy(endpoint));
+  const body = request.method === "POST" ? await readJson(request) : {};
+  if (url.pathname === "/api/v1/agent/policy" && request.method === "POST") {
+    const sessions = Array.isArray(body.sessions) ? body.sessions.map((session) => ({
+      upn: String(session?.upn || ""),
+      sid: String(session?.sid || ""),
+      name: String(session?.name || ""),
+      objectId: String(session?.objectId || ""),
+      locked: Boolean(session?.locked),
+      active: session?.active !== false,
+    })) : [];
+    return json(service.agentPolicy(endpoint, sessions));
+  }
+  if (url.pathname === "/api/v1/agent/usage" && request.method === "POST") {
+    return json(service.recordUsage(endpoint, Array.isArray(body.records) ? body.records : []));
+  }
+  if (url.pathname === "/api/v1/agent/events" && request.method === "POST") {
+    return json(service.ingest(endpoint, Array.isArray(body.events) ? body.events : []));
+  }
+  if (url.pathname === "/api/v1/agent/inventory" && request.method === "POST") {
+    return json(service.inventory(endpoint, Array.isArray(body.devices) ? body.devices : []));
+  }
+  if (url.pathname === "/api/v1/agent/heartbeat" && request.method === "POST") {
+    return json(service.heartbeat(endpoint, {
+      agentVersion: String(body.agentVersion || ""),
+      entraDeviceId: String(body.entraDeviceId || ""),
+      adGroups: Array.isArray(body.adGroups) ? body.adGroups.map((item) => String(item)) : undefined,
+      appliedPolicyVersion: body.appliedPolicyVersion === undefined ? undefined : Number(body.appliedPolicyVersion),
+      appliedPolicyHash: body.appliedPolicyHash === undefined ? undefined : String(body.appliedPolicyHash || ""),
+      syncGeneration: body.syncGeneration === undefined ? undefined : Number(body.syncGeneration),
+      signatureSha256: String(body.signatureSha256 || ""),
+      signatureVersion: String(body.signatureVersion || ""),
+      yaraSignatureSha256: String(body.yaraSignatureSha256 || ""),
+      yaraSignatureVersion: String(body.yaraSignatureVersion || ""),
+    }));
+  }
+  if (url.pathname === "/api/v1/agent/access" && request.method === "POST") {
+    return json(service.requestAccess(endpoint, {
+      reason: String(body.reason || ""),
+      minutes: body.minutes ? Number(body.minutes) : undefined,
+      vendorId: String(body.vendorId || ""),
+      productId: String(body.productId || ""),
+      serial: String(body.serial || ""),
+      className: String(body.className || ""),
+      name: String(body.name || ""),
+      clientRequestId: String(body.clientRequestId || ""),
+      subjectUpn: String(body.subjectUpn || ""),
+      subjectSid: String(body.subjectSid || ""),
+      access: body.access === "read" ? "read" : "write",
+    }));
+  }
+  if (url.pathname === "/api/v1/agent/unlock" && request.method === "POST") {
+    const ip = options.clientIp || "local";
+    if (!admit(options, "unlock", `${ip}:${endpoint.id}`)) return json({ error: "Too many unlock attempts. Wait a minute and try again." }, 429);
+    return json(service.reportUnlock(endpoint, body as { code?: string; vendorId?: string; productId?: string; serial?: string; className?: string }));
+  }
+  return json({ error: "Not found." }, 404);
+}
+
+function agentEndpoint(service: Service, store: Store, request: Request, fingerprint?: string) {
+  if (!fingerprint) throw new ServiceError(401, "A client certificate is required.");
+  const endpoint = store.endpointByCert(fingerprint);
+  if (!endpoint || endpoint.revokedAt) throw new ServiceError(401, "Unauthorized");
+  const header = request.headers.get("authorization") || "";
+  const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+  const path = new URL(request.url).pathname;
+  if (path === "/api/v1/agent/refresh") return endpoint;
+  service.assertAgentCredential(endpoint, token);
+  return endpoint;
+}
+
+export function agentGatewayPath(pathname: string): boolean {
+  return pathname.startsWith("/api/v1/agent") || pathname === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/");
+}
+
+async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
+  if (request.method === "GET" && url.pathname === "/api/v1/av/signatures") {
+    return json(service.signatureView(tenantIdFor(tenantOf(request, url))));
+  }
+  if (request.method === "DELETE") {
+    const match = url.pathname.match(/^\/api\/v1\/av\/signatures\/([A-Za-z0-9_-]+)$/);
+    if (!match) return json({ error: "Not found." }, 404);
+    requireRole(viewer, "admin");
+    requireNotAuditor(viewer);
+    return json(service.deleteSignature(tenantIdFor(tenantOf(request, url)), match[1], actor));
+  }
+  if (request.method !== "POST") return json({ error: "Not found." }, 404);
+  requireRole(viewer, "admin");
+  requireNotAuditor(viewer);
+  if (url.pathname === "/api/v1/av/signatures/upload") {
+    const upload = await readSignatureUpload(request);
+    const saved = service.importSignature(tenantIdFor(upload.tenantId || tenantOf(request, url)), upload, actor);
+    return json({ signature: saved });
+  }
+  const body = await readBody(request);
+  const tenantId = tenantIdFor(String(body.tenantId || tenantOf(request, url) || ""));
+  if (url.pathname === "/api/v1/av/signatures/fetch") {
+    const saved = await service.fetchSignature(tenantId, { url: String(body.url || ""), sha256: String(body.sha256 || ""), engine: String(body.engine || ""), version: String(body.version || "") }, actor);
+    return json({ signature: saved });
+  }
+  if (url.pathname === "/api/v1/av/signatures/sync") {
+    const saved = await service.syncSignaturesOnline(tenantId, { engine: String(body.engine || "clamav") }, actor);
+    return json({ signature: saved, settings: service.signatureSettings(tenantId) });
+  }
+  if (url.pathname === "/api/v1/av/signatures/settings") {
+    return json(service.saveSignatureSettings(tenantId, { autoSync: body.autoSync === true }, actor));
+  }
+  const activate = url.pathname.match(/^\/api\/v1\/av\/signatures\/([A-Za-z0-9_-]+)\/activate$/);
+  if (activate) return json(service.activateSignature(tenantId, activate[1], actor));
+  return json({ error: "Not found." }, 404);
+}
+
+async function readSignatureUpload(request: Request): Promise<{ tenantId: string; filename: string; bytes: Buffer; sha256: string; engine: string; version: string }> {
+  const type = request.headers.get("content-type") || "";
+  const capped = await readRequestBytes(request, bodyLimit(new URL(request.url).pathname));
+  if (type.includes("application/json")) {
+    const body = parseJsonBody(capped);
+    const bytes = Buffer.from(String(body.contentBase64 || ""), "base64");
+    if (!String(body.contentBase64 || "").trim()) throw new ServiceError(400, "Choose a signature bundle file.");
+    return { tenantId: String(body.tenantId || ""), filename: String(body.filename || ""), bytes, sha256: String(body.sha256 || ""), engine: String(body.engine || ""), version: String(body.version || "") };
+  }
+  const replay = new Request(request.url, { method: request.method, headers: request.headers, body: new Uint8Array(capped) });
+  const form = await replay.formData();
+  const file = form.get("file") || form.get("bundle");
+  if (!(file instanceof File)) throw new ServiceError(400, "Choose a signature bundle file.");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  let filename = "";
+  try {
+    filename = safeFileName(file.name || String(form.get("filename") || ""));
+  } catch (error) {
+    throw new ServiceError(400, error instanceof Error ? error.message : "That signature file name is not allowed.");
+  }
+  return {
+    tenantId: String(form.get("tenantId") || ""),
+    filename,
+    bytes,
+    sha256: String(form.get("sha256") || ""),
+    engine: String(form.get("engine") || ""),
+    version: String(form.get("version") || ""),
+  };
+}
+
+function signatureDownload(payload: { record: { fileName: string; sha256: string; version: string; publishedAt: string }; bytes: Buffer }): Response {
+  const filename = payload.record.fileName.replace(/[^A-Za-z0-9._-]/g, "") || "bundle.bin";
+  return new Response(new Uint8Array(payload.bytes), {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename="${filename}"`,
+      "content-length": String(payload.bytes.length),
+      "x-usbc-sha256": payload.record.sha256,
+      "x-usbc-signature-version": payload.record.version,
+      "x-usbc-published-at": payload.record.publishedAt,
+      "cache-control": "private, no-store",
+    },
+  });
+}
+
+function deploymentStage(): "preview" | "production" {
+  if (process.env.USBC_STAGE === "preview" || process.env.VERCEL_ENV === "preview") return "preview";
+  if (process.env.USBC_STAGE === "production" || process.env.DATABASE_URL || process.env.PGHOST || process.env.DATA_DIR) return "production";
+  return "preview";
+}
+
+function tenantOf(request: Request, url: URL): string {
+  return url.searchParams.get("tenant") || readCookie(request.headers.get("cookie"), "usbc_tenant");
+}
+
+function toActor(viewer: Viewer): Actor {
+  return { label: viewer.label, kind: viewer.kind, memberId: viewer.memberId, email: viewer.email, sid: viewer.sid, stage: viewer.stage, role: viewer.role };
+}
+
+function requireRole(viewer: Viewer, need: "admin" | "approver") {
+  if (roleAllows(viewer.role, need)) return;
+  throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+}
+
+function requireNotAuditor(viewer: Viewer) {
+  if (viewer.role === "auditor" || viewer.role === "requester") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+}
+
+function requireRequesterConsole(viewer: Viewer, method: string, pathname: string) {
+  if (viewer.role !== "requester") return;
+  const verb = method.toUpperCase();
+  if (verb === "GET" && pathname === "/api/v1/my-access") return;
+  if (verb === "POST" && pathname === "/api/v1/tenants/select") return;
+  throw new ServiceError(403, "Your account can only view and follow its own USB access requests.");
+}
+
+export function organizationFor(store: Store, viewer: Viewer, requested: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (viewer.mode === "entra" && allowAllTenantUsers(env) && viewer.tid) {
+    const matches = store.listTenants().filter((tenant) => tenant.entraTenantId && tenant.entraTenantId === viewer.tid);
+    if (matches.length === 1 && !store.membership(matches[0].id, viewer.memberId)) {
+      const role = viewer.role === "admin" || viewer.role === "approver" || viewer.role === "auditor" || viewer.role === "manager" || viewer.role === "requester" ? viewer.role : "requester";
+      store.insertMembership({
+        id: `mem_${matches[0].id}_${viewer.memberId}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80),
+        tenantId: matches[0].id,
+        memberId: viewer.memberId,
+        role,
+      });
+    }
+  }
+  const rows = store.listMemberships(viewer.memberId);
+  if (rows.length === 0) throw new ServiceError(404, "No organization is set up yet.");
+  if (requested && rows.some((row) => row.tenantId === requested)) return requested;
+  if (requested) throw new ServiceError(403, "You are not a member of that organization.");
+  return rows[0].tenantId;
+}
+
+function admit(options: HandleOptions, kind: "enroll" | "auth" | "unlock", key: string): boolean {
+  const limiter = options.limiters?.[kind] || (kind === "enroll" ? enrollLimiter : kind === "auth" ? authLimiter : unlockLimiter);
+  return limiter.allow(key);
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown>> {
+  const type = request.headers.get("content-type") || "";
+  if (type.includes("application/json")) return readJson(request);
+  const form = await request.formData();
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of form.entries()) if (typeof value === "string") out[key] = value;
+  return out;
+}
+
+export async function readRequestBytes(request: Request, cap: number): Promise<Buffer> {
+  const reader = request.body?.getReader();
+  if (!reader) {
+    const bytes = Buffer.from(await request.arrayBuffer());
+    if (bytes.length > cap) throw new ServiceError(413, "That upload is too large.");
+    return bytes;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    total += step.value.byteLength;
+    if (total > cap) {
+      await reader.cancel();
+      throw new ServiceError(413, "That upload is too large.");
+    }
+    chunks.push(Buffer.from(step.value));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const bytes = await readRequestBytes(request, bodyLimit(new URL(request.url).pathname));
+  return parseJsonBody(bytes);
+}
+
+function parseJsonBody(bytes: Buffer): Record<string, unknown> {
+  const text = bytes.toString("utf8");
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { events: parsed };
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new ServiceError(400, "The request was not valid JSON.");
+  }
+}
+
+function listField(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
+  if (typeof value === "string" && value.trim()) return value.split(",").map((item) => item.trim()).filter(Boolean);
+  return [];
+}
+
+function csvCell(value: string): string {
+  const text = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function wantsJson(request: Request): boolean {
+  const type = request.headers.get("content-type") || "";
+  const accept = request.headers.get("accept") || "";
+  return type.includes("application/json") || accept.includes("application/json");
+}
+
+function done(request: Request, path: string, payload: unknown, extra?: Record<string, string>): Response {
+  if (wantsJson(request)) return json(payload, 200, extra);
+  const headers = new Headers({ location: path, "cache-control": "private, no-store" });
+  if (extra) for (const [key, value] of Object.entries(extra)) headers.append(key, value);
+  return new Response(null, { status: 303, headers });
+}
+
+function json(body: unknown, status = 200, extra?: Record<string, string>): Response {
+  const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" });
+  if (extra) for (const [key, value] of Object.entries(extra)) headers.append(key, value);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function file(body: string | Buffer, type: string, filename: string): Response {
+  const bytes = typeof body === "string" ? Buffer.from(body) : body;
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      "content-type": type,
+      "content-disposition": `attachment; filename="${filename}"`,
+      "cache-control": "private, no-store",
+    },
+  });
+}
+
+export function consoleExtras(store: Store, tenantId: string) {
+  return { grants: tenantId ? accessList(store, tenantId) : [], entraConfigured: entraConfigured() };
+}

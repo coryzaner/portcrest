@@ -1,0 +1,2440 @@
+import { timingSafeEqual } from "node:crypto";
+import { decideStorage } from "./access.js";
+import { buildEvidencePack } from "./evidence.js";
+import { executiveSummary } from "./executive.js";
+import { investigate, investigationCsv } from "./investigations.js";
+import { slackBlocks, teamsCard } from "./notify.js";
+import { effectiveAccess } from "./posture.js";
+import { allowedTenants, type ConsoleRole } from "./auth.js";
+import { GENESIS, seal, verifyChain, type ChainBody, type VerifyResult } from "./chain.js";
+import { matchingGroupIds, adMode } from "./ad.js";
+import { graphMode, memberOfGroup, syncDirectory, type GraphMode } from "./graph.js";
+import {
+  PURVIEW_GRAPH_PERMISSION,
+  fetchPurviewLabels,
+  mergePurviewLabels,
+  normalizeCustomLabel,
+  purviewMode,
+  samplePurviewLabels,
+  unconfiguredPurviewSnapshot,
+  type PurviewLabel,
+  type PurviewSnapshot,
+} from "./purview.js";
+import { groupsForIdentity, resolveIdentity } from "./identity.js";
+import { isSampleDirectory } from "./seed.js";
+import { minutesFromNow, newId, newToken, nowIso, sha256 } from "./ids.js";
+import { adChecklist, devicePreview, entraChecklist, userPreview } from "./onboarding.js";
+import { canonicalId, completePolicy, emptyPolicy, resolvePolicy, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
+import { reportCsv, summarize } from "./reports.js";
+import { peopleWithAccess, planRevocation, reviewClock, type Campaign, type ReviewDraft } from "./review.js";
+import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationKind, liveSiemTransport, publicDestination, siemEnabled, toSiem, type PublicSiemDestination, type SiemDestination, type SiemJob, type SiemTransport } from "./siem.js";
+import { RecordConflict, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
+import type { AccessException, Device, DlpSettings, PolicyDocument } from "./types.js";
+import { issueToken, verifyToken } from "./unlock.js";
+import { loadProduct } from "./product.js";
+import { publicKeyRaw, signCanonical } from "./signing.js";
+import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
+import { DateRangeError } from "./date-range.js";
+import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
+import { policyFingerprint, syncStatus } from "./sync.js";
+import { filterUsage, topUsers, usageCsv, type UsageRow } from "./usage.js";
+import { dlpCsv, dlpEvents, insights, sanitizeSensitiveDetail, scanBoard, type ScanException } from "./wave2.js";
+import {
+  SignatureError, CLAMAV_FALLBACK_URLS, agentNotices, allowInsecureSignatureHttp, downloadSignature, downloadWithFreshclam, engineOf, extensionAllowed, fileNameFromUrl,
+  freshclamBinary, isDemoOrganization, listSignatureRecords, officialSignatureUrl, readBundleFile, removeBundleFile, safeFileName, sha256Buffer, signatureBoard,
+  signatureMaxBytes, simulatedBundle, validateSignatureUrl, verifyChecksum, writeBundleFile, SIGNATURE_KIND,
+  type SignatureEngine, type SignatureRecord, type SignatureSource, type SignatureTransport,
+} from "./signatures.js";
+
+export class ServiceError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export type Actor = { label: string; kind: "person" | "key"; memberId: string; email?: string; upn?: string; sid?: string; stage: "preview" | "production"; role?: ConsoleRole };
+
+type ExceptionInput = {
+  kind?: "user" | "device" | "computer";
+  access?: "allow" | "read" | "deny";
+  upn?: string;
+  sid?: string;
+  vendorId?: string;
+  productId?: string;
+  serial?: string;
+  limitGroupIds?: string[];
+  limitUsers?: string[];
+  endpointId?: string;
+  hostname?: string;
+  scanExempt?: boolean;
+  encryptionExempt?: boolean;
+  owner?: string;
+  reason?: string;
+  expiresAt?: string;
+  noExpiry?: boolean;
+};
+
+const AGENT_TOKEN_MS = 12 * 3600 * 1000;
+
+const clip = (value: string, max: number) => (value || "").trim().slice(0, max);
+
+export class Service {
+  constructor(private store: Store) {}
+
+  requireTenant(id: string): Tenant {
+    const tenant = this.store.getTenant(id);
+    if (!tenant) throw new ServiceError(404, "That organization was not found.");
+    return tenant;
+  }
+
+  createTenant(name: string, actor: Actor): Tenant {
+    const clean = clip(name, 80);
+    if (!clean) throw new ServiceError(400, "Give the organization a name.");
+    if (this.store.listTenants().length >= 100) throw new ServiceError(400, "This server already has 100 organizations.");
+    const tenant: Tenant = { id: newId("ten"), name: clean, createdAt: nowIso(), entraTenantId: "", adBaseDn: "", setupDismissed: false };
+    this.store.insertTenant(tenant);
+    const document = emptyPolicy();
+    this.store.insertPolicy({
+      id: newId("pol"), tenantId: tenant.id, name: "Office baseline", priority: 100, version: 1, updatedAt: nowIso(), document,
+    });
+    if (actor.memberId) this.store.insertMembership({ id: newId("mem"), tenantId: tenant.id, memberId: actor.memberId, role: "admin" });
+    this.audit(tenant.id, "", "policy.updated", "allow", actor.label, "Created the office baseline", {}, deviceBlank());
+    return tenant;
+  }
+
+  updateTenant(id: string, patch: { name?: string; entraTenantId?: string; adBaseDn?: string; setupDismissed?: boolean }) {
+    const tenant = this.requireTenant(id);
+    if (patch.name !== undefined) {
+      const name = clip(patch.name, 80);
+      if (!name) throw new ServiceError(400, "Give the organization a name.");
+      tenant.name = name;
+    }
+    if (patch.entraTenantId !== undefined) {
+      const value = clip(patch.entraTenantId, 80);
+      if (value === "organizations" || (value && !allowedTenants().has(value) && !isSampleDirectory(value) && !(allowedTenants().size === 0 && /^[0-9a-fA-F-]{36}$/.test(value)))) {
+        throw new ServiceError(400, "Directory sync can only use a Microsoft tenant configured for this server.");
+      }
+      if (value && !/^[0-9a-zA-Z-]{1,80}$/.test(value)) {
+        throw new ServiceError(400, "The Microsoft tenant ID should be the directory ID from the Entra admin center.");
+      }
+      tenant.entraTenantId = value;
+    }
+    if (patch.adBaseDn !== undefined) {
+      const value = clip(patch.adBaseDn, 200);
+      if (value && (!/^[A-Za-z0-9=, \-_.]+$/.test(value) || !/(^|,)(DC|OU|CN)=/i.test(value))) {
+        throw new ServiceError(400, "The Active Directory base DN looks like DC=corp,DC=example.");
+      }
+      tenant.adBaseDn = value;
+    }
+    if (patch.setupDismissed !== undefined) tenant.setupDismissed = patch.setupDismissed;
+    this.store.updateTenant(tenant);
+    return tenant;
+  }
+
+  applyEntraConsent(tenantId: string, entraTenantId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const value = clip(entraTenantId, 80);
+    if (!/^[0-9a-fA-F-]{36}$/.test(value)) throw new ServiceError(400, "Microsoft did not return a directory ID.");
+    if (allowedTenants().size > 0 && !allowedTenants().has(value) && !isSampleDirectory(value)) {
+      throw new ServiceError(400, "That Microsoft directory is not on this server's allowlist.");
+    }
+    const tenant = this.updateTenant(tenantId, { entraTenantId: value });
+    this.audit(tenantId, "", "directory.entra_consented", "allow", actor.label, `Saved Entra directory ${value} after admin consent`, {}, deviceBlank());
+    return tenant;
+  }
+
+  home(tenantId: string, stage: "preview" | "production" = process.env.USBC_STAGE === "production" ? "production" : "preview") {
+    const tenant = this.requireTenant(tenantId);
+    const endpoints = this.store.listEndpoints(tenantId);
+    const devices = this.store.listDevices(tenantId);
+    const grants = this.store.listGrants(tenantId);
+    const events = this.store.listEvents(tenantId);
+    const chain = this.chainStatus(events);
+    const onlineCutoff = Date.now() - 15 * 60_000;
+    const tokens = this.store.listTokens(tenantId);
+    const realComputer = endpoints.some((row) => !row.sample);
+    const directory = this.directoryStatus(tenantId, stage);
+    const stateCounts = this.endpointStateCounts(tenantId);
+    return {
+      tenant: publicTenant(tenant),
+      setupDismissed: tenant.setupDismissed,
+      directory,
+      endpointStates: stateCounts,
+      checklist: [
+        { id: "policy", label: "Choose what happens when someone plugs in a USB drive", done: this.store.listPolicies(tenantId).length > 0, href: "/policy" },
+        { id: "computer", label: "Create an enrollment token and install the agent", done: tokens.length > 0 || realComputer, href: "/setup" },
+        { id: "directory", label: "Connect Entra or Active Directory if you want rules by group", done: directoryChecklistDone(directory), href: "/directory" },
+      ],
+      counts: {
+        computers: endpoints.length,
+        online: endpoints.filter((row) => Date.parse(row.lastSeenAt) >= onlineCutoff).length,
+        devices: devices.length,
+        blocked: devices.filter((row) => row.lastDecision === "block").length,
+        waiting: grants.filter((row) => row.status === "pending").length,
+      },
+      chain,
+      recent: events.slice(-8).reverse().map(publicEvent),
+    };
+  }
+
+  endpoints(tenantId: string) {
+    this.requireTenant(tenantId);
+    const onlineCutoff = Date.now() - 15 * 60_000;
+    const latestAgentVersion = loadProduct().version;
+    return this.store.listEndpoints(tenantId).map((row) => {
+      const expected = this.expectedPolicy(row);
+      return {
+        id: row.id,
+        hostname: row.hostname,
+        os: row.os,
+        osVersion: row.osVersion,
+        agentVersion: row.agentVersion,
+        latestAgentVersion,
+        updateStatus: row.agentVersion === latestAgentVersion ? "Current" as const : "Update available" as const,
+        lastSeenAt: row.lastSeenAt,
+        online: Date.parse(row.lastSeenAt) >= onlineCutoff,
+        intune: row.intune,
+        management: row.intune === "compliant" || row.intune === "noncompliant" ? "intune" as const : "agent" as const,
+        groupIds: row.groupIds,
+        sample: row.sample,
+        entraDeviceId: row.entraDeviceId,
+        consoleUser: row.consoleUser || "",
+        scanner: row.scanner || "",
+        revoked: Boolean(row.revokedAt),
+        appliedPolicyVersion: row.appliedPolicyVersion || 0,
+        appliedPolicyHash: row.appliedPolicyHash || "",
+        expectedPolicyVersion: expected.version,
+        expectedPolicyHash: expected.hash,
+        expectedPolicyId: expected.policyId,
+        assignedPolicyId: row.assignedPolicyId || expected.policyId,
+        assignedPolicyVersion: expected.version,
+        assignedPolicyHash: expected.hash,
+        lastSyncAt: row.lastSyncAt || "",
+        syncRequestedAt: row.syncRequestedAt || "",
+        syncGeneration: row.syncGeneration || 0,
+        applyError: row.applyError || "",
+        state: endpointState({ ...row, assignedPolicyVersion: expected.version, assignedPolicyHash: expected.hash }, expected.hash),
+        stateLabel: endpointStateLabel(endpointState({ ...row, assignedPolicyVersion: expected.version, assignedPolicyHash: expected.hash }, expected.hash), row),
+        syncStatus: syncStatus(row, expected.hash),
+      };
+    }).sort((a, b) => a.hostname.localeCompare(b.hostname));
+  }
+
+  devices(tenantId: string) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    return this.store.listDevices(tenantId).map((row) => ({ ...row, hostname: names.get(row.endpointId) || "Unknown computer" }));
+  }
+
+  policies(tenantId: string) {
+    this.requireTenant(tenantId);
+    return {
+      policies: this.store.listPolicies(tenantId).sort((a, b) => a.priority - b.priority),
+      templates: templates().map(({ id, name, plain }) => ({ id, name, plain })),
+    };
+  }
+
+  savePolicy(tenantId: string, policyId: string, input: { name?: string; document?: PolicyDocument; priority?: number }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    if (input.name !== undefined) policy.name = clip(input.name, 80) || policy.name;
+    if (input.priority !== undefined) policy.priority = Math.max(1, Math.min(1000, Math.round(input.priority)));
+    const beforeExceptions = completePolicy(policy.document).exceptions;
+    if (input.document) {
+      const document = completePolicy(input.document);
+      const problem = validateDocument(document);
+      if (problem) throw new ServiceError(400, problem);
+      const previous = policy.document.jit.approverGroupId || "";
+      const next = document.jit.approverGroupId || "";
+      if (previous !== next && actor.role === "approver") throw new ServiceError(403, "Only an administrator can change the approvers group.");
+      if (actor.role === "approver") {
+        const priorExempt = new Set(beforeExceptions.filter((item) => item.encryptionExempt).map((item) => item.id));
+        if (document.exceptions.some((item) => item.encryptionExempt && !priorExempt.has(item.id))) {
+          throw new ServiceError(403, "Only an administrator can exempt a drive from encryption.");
+        }
+      }
+      policy.document = document;
+    }
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Updated ${policy.name}`, {}, deviceBlank());
+    if (input.document) this.noteExceptionChanges(tenantId, beforeExceptions, policy.document.exceptions, actor.label);
+    return policy;
+  }
+
+  applyTemplate(tenantId: string, policyId: string, templateId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const template = templateById(templateId);
+    if (!template) throw new ServiceError(404, "That template was not found.");
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const current = completePolicy(policy.document);
+    const document = completePolicy(template.document);
+    document.usb.rules = current.usb.rules;
+    document.scope = current.scope;
+    document.jit = current.jit;
+    document.exceptions = current.exceptions;
+    document.storage.groups = current.storage.groups;
+    document.catalog = current.catalog;
+    document.scan = current.scan;
+    document.scanExceptions = current.scanExceptions;
+    document.dlp = current.dlp;
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Applied the template “${template.name}” to ${policy.name}`, {}, deviceBlank());
+    return policy;
+  }
+
+  addRule(tenantId: string, policyId: string, input: { vendorId?: string; productId?: string; serial?: string; className?: string; comment?: string; action?: "allow" | "block" }, actor: Actor): { policy: StoredPolicy; already: boolean } {
+    this.assertNotAuditor(actor);
+    const className = clip(input.className || "", 32).toLowerCase();
+    if (className === "storage" || className === "volume") return this.addException(tenantId, policyId, { kind: "device", access: "allow", vendorId: input.vendorId, productId: input.productId, serial: input.serial, reason: input.comment || "Drive exception", owner: actor.label }, actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const rule = {
+      id: newId("rule"),
+      action: input.action || "allow" as const,
+      vendorId: clip(input.vendorId || "", 8),
+      productId: clip(input.productId || "", 8),
+      serial: clip(input.serial || "", 128),
+      class: clip(input.className || "", 32).toLowerCase(),
+      comment: clip(input.comment || "", 120),
+    };
+    if (policy.document.usb.rules.some((existing) => ruleCovers(existing, rule))) {
+      return { policy, already: true };
+    }
+    const document = completePolicy({ ...policy.document, usb: { ...policy.document.usb, rules: [...policy.document.usb.rules, rule] } });
+    const problem = validateDocument(document);
+    if (problem) throw new ServiceError(400, problem);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Added ${rule.comment || "a device"} to ${policy.name}`, { ruleId: rule.id }, {
+      vendorId: rule.vendorId, productId: rule.productId, serial: rule.serial, class: rule.class, name: rule.comment,
+    });
+    return { policy, already: false };
+  }
+
+  deleteRule(tenantId: string, policyId: string, ruleId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    policy.document = { ...policy.document, usb: { ...policy.document.usb, rules: policy.document.usb.rules.filter((rule) => rule.id !== ruleId) } };
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.updated", "allow", actor.label, "Removed a device from the policy", { ruleId }, deviceBlank());
+    return policy;
+  }
+
+  quickDeviceAction(tenantId: string, input: { vendorId?: string; productId?: string; serial?: string; className?: string; name?: string; action?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const action = this.requireQuickAction(input.action);
+    const className = String(input.className || "storage").toLowerCase();
+    const policyId = this.baselinePolicy(tenantId).id;
+    if (className === "storage" || className === "volume") {
+      const policy = this.ownedPolicy(tenantId, policyId);
+      const document = completePolicy(policy.document);
+      const vendor = String(input.vendorId || "");
+      const product = String(input.productId || "");
+      const serial = String(input.serial || "");
+      const existing = document.exceptions.find((item) => item.kind === "device" && item.vendorId.toLowerCase() === vendor.toLowerCase() && item.productId.toLowerCase() === product.toLowerCase() && item.serial === serial);
+      const access = action === "block" ? "deny" : "allow";
+      if (existing) {
+        existing.access = access;
+        existing.reason = action === "block" ? "Blocked from the console" : "Allowed from the console";
+        return { action, already: false, policyId: this.savePolicy(tenantId, policyId, { document }, actor).id };
+      }
+      const added = this.addException(tenantId, policyId, {
+        kind: "device", access, vendorId: vendor, productId: product, serial,
+        reason: String(input.name || (action === "block" ? "Blocked from the console" : "Allowed from the console")),
+        owner: actor.label,
+      }, actor);
+      return { action, already: added.already, policyId: added.policy.id };
+    }
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    const vendor = String(input.vendorId || "");
+    const product = String(input.productId || "");
+    const serial = String(input.serial || "");
+    document.usb.rules = document.usb.rules.filter((rule) => !samePeripheral(rule, { vendorId: vendor, productId: product, serial, className }));
+    const saved = this.savePolicy(tenantId, policyId, { document }, actor);
+    const added = this.addRule(tenantId, saved.id, {
+      vendorId: vendor,
+      productId: product,
+      serial,
+      className,
+      comment: String(input.name || (action === "block" ? "Blocked from the console" : "Allowed from the console")),
+      action,
+    }, actor);
+    return { action, already: added.already, policyId: added.policy.id };
+  }
+
+  quickPolicyAccess(tenantId: string, policyId: string, action: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const wanted = this.requireQuickAction(action);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    document.storage.defaultAccess = wanted === "block" ? "block" : "write";
+    return this.savePolicy(tenantId, policyId, { document }, actor);
+  }
+
+  quickEndpointAccess(tenantId: string, endpointId: string, action: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const wanted = this.requireQuickAction(action) === "block" ? "block" : "write";
+    const name = wanted === "block" ? "Block USB storage" : "Allow USB storage";
+    let policy = this.store.listPolicies(tenantId).find((row) => isAssignedOnlyQuickPolicy(row, name, wanted));
+    if (!policy) {
+      policy = this.createPolicy(tenantId, name, actor);
+      const document = completePolicy(policy.document);
+      document.scope = { kind: "groups", groupIds: [ASSIGNED_ONLY_GROUP] };
+      document.storage.defaultAccess = wanted;
+      policy = this.savePolicy(tenantId, policy.id, { document, priority: wanted === "block" ? 20 : 80 }, actor);
+    }
+    return this.assignEndpointPolicy(tenantId, endpointId, policy.id, actor);
+  }
+
+  private requireQuickAction(action: string | undefined): "allow" | "block" {
+    if (action === "allow" || action === "block") return action;
+    throw new ServiceError(400, "Choose Allow or Block.");
+  }
+
+  createPolicy(tenantId: string, name: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    if (this.store.listPolicies(tenantId).length >= 30) throw new ServiceError(400, "This organization already has 30 policies.");
+    const document = emptyPolicy();
+    document.scope = { kind: "groups", groupIds: [] };
+    const row: StoredPolicy = {
+      id: newId("pol"), tenantId, name: clip(name, 80) || "Group policy", priority: 10, version: 1, updatedAt: nowIso(), document,
+    };
+    this.store.insertPolicy(row);
+    this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Created ${row.name}`, {}, deviceBlank());
+    return row;
+  }
+
+  baselinePolicy(tenantId: string): StoredPolicy {
+    const policies = this.store.listPolicies(tenantId);
+    const broad = policies.filter((item) => item.document.scope.kind === "all");
+    const pool = broad.length ? broad : policies;
+    const chosen = [...pool].sort((a, b) => b.priority - a.priority)[0];
+    if (!chosen) throw new ServiceError(404, "Create a policy first.");
+    return chosen;
+  }
+
+  createToken(tenantId: string, label: string, ttlMs = 7 * 24 * 3600_000, actor?: Actor) {
+    this.requireTenant(tenantId);
+    const raw = newToken("usbc_enroll");
+    const ttl = Math.max(15 * 60_000, Math.min(ttlMs, 7 * 24 * 3600_000));
+    const row: EnrollToken = {
+      id: newId("tok"), tenantId, tokenHash: sha256(raw), label: clip(label, 80) || "Enrollment",
+      createdAt: nowIso(), expiresAt: new Date(Date.now() + ttl).toISOString(), usedAt: "",
+      createdBy: actor?.label || "", revokedAt: "",
+    };
+    this.store.insertToken(row);
+    if (actor) this.audit(tenantId, "", "token.created", "allow", actor.label, `Created enrollment token ${row.label} lasting ${Math.round(ttl / 3600_000)} hours`, {}, deviceBlank());
+    return { token: raw, expiresAt: row.expiresAt, label: row.label, id: row.id, ttlMs: ttl };
+  }
+
+  listTokens(tenantId: string) {
+    this.requireTenant(tenantId);
+    return this.store.listTokens(tenantId).map((row) => ({
+      id: row.id, label: row.label, createdAt: row.createdAt, expiresAt: row.expiresAt, usedAt: row.usedAt, createdBy: row.createdBy || "", revokedAt: row.revokedAt || "",
+      unused: !row.usedAt && !row.revokedAt && Date.parse(row.expiresAt) > Date.now(),
+    }));
+  }
+
+  revokeToken(tenantId: string, tokenId: string, actor: Actor) {
+    this.assertAdmin(actor);
+    const row = this.store.listTokens(tenantId).find((item) => item.id === tokenId);
+    if (!row) throw new ServiceError(404, "That enrollment token was not found.");
+    if (row.usedAt) throw new ServiceError(400, "That enrollment token was already used.");
+    row.revokedAt = nowIso();
+    this.store.updateToken(row);
+    this.audit(tenantId, "", "token.revoked", "block", actor.label, `Revoked unused enrollment token ${row.label}`, {}, deviceBlank());
+    return { id: row.id, revokedAt: row.revokedAt };
+  }
+
+  directoryStatus(tenantId: string, stage: "preview" | "production") {
+    const tenant = this.requireTenant(tenantId);
+    const last = this.store.listRecords(tenantId, "directory-sync")[0]?.json as { error?: string } | undefined;
+    return computeDirectoryStatus({ tenant, snapshot: this.store.getDirectory(tenantId), stage, lastError: last?.error || "" });
+  }
+
+  endpointStateCounts(tenantId: string) {
+    const counts = emptyStateCounts();
+    for (const row of this.endpoints(tenantId)) {
+      if (row.revoked) continue;
+      counts[row.state] += 1;
+    }
+    return counts;
+  }
+
+  noteUnconfiguredSyncCorrection(tenantId: string) {
+    this.requireTenant(tenantId);
+    const events = this.store.listEvents(tenantId);
+    if (events.some((event) => event.type === "directory.sync_corrected")) return;
+    const prior = events.filter((event) => event.type === "directory.synced" && !/connector=/.test(event.detail));
+    this.audit(tenantId, "", "directory.sync_corrected", "audit", "system", `Noted ${prior.length} earlier directory.synced rows written without a configured connector. Original rows were left in place so the hash chain still verifies.`, {}, deviceBlank());
+  }
+
+  async sync(tenantId: string, stage: "preview" | "production", actor: Actor) {
+    const tenant = this.requireTenant(tenantId);
+    if (!directoryConfigured(tenant) && directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "") !== "sample") {
+      throw new ServiceError(400, "No directory connector is configured.");
+    }
+    const mode: GraphMode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "");
+    if (!directoryConfigured(tenant) && mode !== "sample") {
+      throw new ServiceError(400, "No directory connector is configured.");
+    }
+    if (!directoryConfigured(tenant)) {
+      throw new ServiceError(400, "No directory connector is configured.");
+    }
+    const started = Date.now();
+    let snapshot: DirectorySnapshot;
+    try {
+      snapshot = await syncDirectory(tenant.entraTenantId, mode, tenant.adBaseDn || "");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Microsoft Graph could not be reached.";
+      this.store.putRecord({ id: `dirsync_${tenantId}`, tenantId, kind: "directory-sync", json: { error: message, at: nowIso() } });
+      this.audit(tenantId, "", "directory.sync_failed", "block", actor.label, `connector=${mode} result=failed durationMs=${Date.now() - started} error=${message}`, {}, deviceBlank());
+      throw new ServiceError(502, message);
+    }
+    const previous = this.store.getDirectory(tenantId);
+    this.store.setDirectory(tenantId, snapshot);
+    this.applyDirectory(tenantId, snapshot);
+    this.store.putRecord({ id: `dirsync_${tenantId}`, tenantId, kind: "directory-sync", json: { error: "", at: nowIso(), counts: countsOf(snapshot) } });
+    const durationMs = Date.now() - started;
+    const counts = countsOf(snapshot);
+    const changed = !previous || previous.syncedAt !== snapshot.syncedAt && countsOf(previous).groups !== counts.groups;
+    const connector = mode === "sample" ? "sample" : (tenant.entraTenantId && tenant.adBaseDn ? "entra+ad" : tenant.adBaseDn ? "ad" : "entra");
+    const detail = `connector=${connector} result=ok groups=${counts.groups} users=${counts.users} devices=${counts.devices} durationMs=${durationMs}`;
+    if (actor.label !== "system" || changed) {
+      this.audit(tenantId, "", "directory.synced", "allow", actor.label, mode === "sample" ? `Refreshed the sample directory ${detail}` : `Synced directory ${detail}`, {}, deviceBlank());
+    } else {
+      this.maybeDailySyncSummary(tenantId, detail);
+    }
+    return { ...snapshot, mode, connector, durationMs, counts };
+  }
+
+  directory(tenantId: string, stage: "preview" | "production") {
+    const tenant = this.requireTenant(tenantId);
+    const snapshot = this.store.getDirectory(tenantId);
+    const mode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "");
+    return { tenant: publicTenant(tenant), snapshot: snapshot || null, mode, status: this.directoryStatus(tenantId, stage) };
+  }
+
+  async approve(tenantId: string, grantId: string, minutes: number | undefined, actor: Actor, stage: "preview" | "production", comment = "") {
+    const grant = this.ownedGrant(tenantId, grantId);
+    if (grant.status !== "pending") throw new ServiceError(400, "That request is no longer waiting.");
+    this.assertNotAuditor(actor);
+    const route = grant.approvalRoute || "security";
+    if (route === "manager") {
+      this.rejectSelfApproval(tenantId, grant, actor);
+      if (!this.isManager(actor, grant)) throw new ServiceError(403, "Only this person's manager can approve this request.");
+      if (grant.approvalPolicy === "manager-then-security") {
+        grant.approvalRoute = "security";
+        grant.decisionComment = clip(comment, 300);
+        grant.approvalTokenHash = "";
+        this.store.updateGrant(grant);
+        this.audit(tenantId, grant.endpointId, "jit.approved", "allow", actor.label, "Manager approved. Waiting for a security approver.", { grantId: grant.id }, grantDevice(grant));
+        return publicGrant(grant);
+      }
+    } else {
+      this.assertNotSelf(actor, grant.subjectUpn || "", grant.subjectSid || "");
+      this.rejectSelfApproval(tenantId, grant, actor);
+      await this.assertApprover(tenantId, grant.endpointId, actor, stage);
+    }
+    grant.decisionComment = clip(comment, 300);
+    const policy = this.policyForEndpoint(grant.endpointId);
+    if (policy && policy.document.jit.enabled === false) throw new ServiceError(400, "Temporary access is turned off for this computer.");
+    const max = policy?.document.jit.maxMinutes || 240;
+    const chosen = Math.min(Math.max(minutes || grant.minutes || 120, 15), max);
+    this.assertStorageGrant(grant);
+    return this.activate(grant, chosen, actor.label);
+  }
+
+  async deny(tenantId: string, grantId: string, actor: Actor, stage: "preview" | "production", comment = "") {
+    const grant = this.ownedGrant(tenantId, grantId);
+    if (grant.status !== "pending") throw new ServiceError(400, "That request is no longer waiting.");
+    this.assertNotAuditor(actor);
+    this.rejectSelfApproval(tenantId, grant, actor);
+    if ((grant.approvalRoute || "security") === "manager") {
+      if (!this.isManager(actor, grant)) throw new ServiceError(403, "Only this person's manager can deny this request.");
+    } else {
+      await this.assertApprover(tenantId, grant.endpointId, actor, stage);
+    }
+    grant.decisionComment = clip(comment, 300);
+    grant.status = "denied";
+    grant.decidedAt = nowIso();
+    grant.approver = actor.label;
+    this.store.updateGrant(grant);
+    this.audit(tenantId, grant.endpointId, "jit.denied", "block", actor.label, grant.reason, { grantId: grant.id }, grantDevice(grant));
+    return publicGrant(grant);
+  }
+
+  async issueGrant(tenantId: string, input: { endpointId: string; vendorId: string; productId: string; serial?: string; className?: string; name?: string; reason?: string; minutes?: number; subjectUpn?: string; subjectSid?: string; access?: "read" | "write" }, actor: Actor, stage: "preview" | "production") {
+    const endpoint = this.ownedEndpoint(tenantId, input.endpointId);
+    this.assertNotAuditor(actor);
+    this.assertNotSelf(actor, input.subjectUpn || "", input.subjectSid || "");
+    await this.assertApprover(tenantId, endpoint.id, actor, stage);
+    const policy = this.policyForEndpoint(endpoint.id);
+    if (policy && policy.document.jit.enabled === false) throw new ServiceError(400, "Temporary access is turned off for this computer.");
+    const max = policy?.document.jit.maxMinutes || 240;
+    const minutes = Math.min(Math.max(input.minutes || 30, 15), max);
+    const className = clip(input.className || "storage", 32).toLowerCase();
+    const subjectUpn = clip(input.subjectUpn || "", 180);
+    const subjectSid = clip(input.subjectSid || "", 180);
+    const reason = clip(input.reason || "", 300);
+    if (reason.length < 3) throw new ServiceError(400, "Add a short reason so an admin knows why this is needed.");
+    if (className !== "storage" && className !== "volume") throw new ServiceError(400, "Timed access is only for removable storage. Use Allow or Block for peripherals.");
+    if (!clip(input.serial || "", 128)) throw new ServiceError(400, "Temporary storage access needs a stable device serial. Vendor and product IDs alone are not enough.");
+    if ((className === "storage" || className === "volume") && !subjectUpn && !subjectSid) throw new ServiceError(400, "Temporary USB storage access needs the person it is for.");
+    this.rejectSelfApproval(tenantId, { subjectUpn, subjectSid, requestedBy: subjectUpn } as Grant, actor);
+    const grant: Grant = {
+      id: newId("gr"), tenantId, endpointId: endpoint.id,
+      vendorId: norm(input.vendorId), productId: norm(input.productId), serial: clip(input.serial || "", 128),
+      className, deviceName: clip(input.name || "USB device", 120),
+      reason, minutes, status: "pending",
+      requestedAt: nowIso(), decidedAt: "", expiresAt: "", approver: "", code: "", clientRequestId: "", expiryAudited: false,
+      subjectUpn, subjectSid, access: input.access === "write" ? "write" : "read",
+    };
+    this.assertStorageGrant(grant);
+    this.store.insertGrant(grant);
+    return this.activate(grant, minutes, actor.label);
+  }
+
+  events(tenantId: string) {
+    this.requireTenant(tenantId);
+    const events = this.store.listEvents(tenantId);
+    return { events: events.map(publicEvent), chain: this.chainStatus(events) };
+  }
+
+  verify(tenantId: string): VerifyResult {
+    this.requireTenant(tenantId);
+    return verifyChain(this.store.listEvents(tenantId));
+  }
+
+  evidence(tenantId: string) {
+    const tenant = this.requireTenant(tenantId);
+    const events = this.store.listEvents(tenantId);
+    return { tenant: tenant.name, generatedAt: nowIso(), chain: verifyChain(events), events };
+  }
+
+  enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string }) {
+    const hash = sha256(rawToken);
+    const existing = this.store.tokenByHash(hash);
+    if (!existing || existing.usedAt || existing.revokedAt || Date.parse(existing.expiresAt) < Date.now()) throw new ServiceError(401, "That enrollment token is not valid.");
+    const token = this.store.claimToken(hash, nowIso());
+    if (!token) throw new ServiceError(401, "That enrollment token is not valid.");
+    const plainToken = newToken("usbc_ep");
+    const endpoint: Endpoint = {
+      id: newId("ep"), tenantId: token.tenantId, hostname: clip(meta.hostname, 120) || "computer",
+      os: clip(meta.os, 40), osVersion: clip(meta.osVersion, 80), agentVersion: clip(meta.agentVersion, 40),
+      tokenHash: sha256(plainToken), certFingerprint: "", unlockKey: "",
+      lastSeenAt: nowIso(), createdAt: nowIso(), entraDeviceId: "", groupIds: [], reportedAdGroups: [], intune: "not_enrolled", sample: false,
+      tokenExpiresAt: new Date(Date.now() + AGENT_TOKEN_MS).toISOString(), revokedAt: "",
+    };
+    this.store.insertEndpoint(endpoint);
+    this.audit(token.tenantId, endpoint.id, "endpoint.enrolled", "allow", endpoint.hostname, `${endpoint.hostname} enrolled`, {}, deviceBlank());
+    return { endpoint, plainToken, csrPem: meta.csrPem };
+  }
+
+  finishEnroll(endpointId: string, fingerprint: string) {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) throw new ServiceError(404, "That computer was not found.");
+    endpoint.certFingerprint = fingerprint;
+    this.store.updateEndpoint(endpoint);
+  }
+
+  agentFromToken(raw: string): Endpoint {
+    const endpoint = this.store.endpointByToken(sha256(raw || ""));
+    this.assertAgentCredential(endpoint, raw);
+    return endpoint;
+  }
+
+  assertAgentCredential(endpoint: Endpoint | undefined, raw: string): asserts endpoint is Endpoint {
+    if (!endpoint || endpoint.revokedAt || !raw || endpoint.tokenHash !== sha256(raw)) throw new ServiceError(401, "Unauthorized");
+    if (!endpoint.tokenExpiresAt || Date.parse(endpoint.tokenExpiresAt) <= Date.now()) throw new ServiceError(401, "Unauthorized");
+  }
+
+  refreshToken(endpoint: Endpoint): { token: string; expiresAt: string } {
+    if (endpoint.revokedAt) throw new ServiceError(401, "Unauthorized");
+    const plain = newToken("usbc_ep");
+    endpoint.tokenHash = sha256(plain);
+    endpoint.tokenExpiresAt = new Date(Date.now() + AGENT_TOKEN_MS).toISOString();
+    this.store.updateEndpoint(endpoint);
+    this.audit(endpoint.tenantId, endpoint.id, "endpoint.token", "allow", endpoint.hostname, "Agent token rotated", {}, deviceBlank());
+    return { token: plain, expiresAt: endpoint.tokenExpiresAt };
+  }
+
+  requestSync(tenantId: string, endpointId: string, actor: Actor) {
+    this.assertSyncRole(actor);
+    this.requireTenant(tenantId);
+    const targets = endpointId
+      ? [this.ownedEndpoint(tenantId, endpointId)]
+      : this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt);
+    if (endpointId && targets[0]?.revokedAt) throw new ServiceError(409, "That computer was revoked.");
+    const now = nowIso();
+    for (const endpoint of targets) {
+      endpoint.syncRequestedAt = now;
+      endpoint.syncGeneration = (endpoint.syncGeneration || 0) + 1;
+      this.store.updateEndpoint(endpoint);
+      this.audit(tenantId, endpoint.id, "endpoint.sync_requested", "audit", actor.label, `Policy sync requested for ${endpoint.hostname}`, {}, deviceBlank());
+    }
+    return { requested: targets.length, syncRequestedAt: now, endpointIds: targets.map((row) => row.id) };
+  }
+
+  revokeEndpoint(tenantId: string, endpointId: string, actor: Actor) {
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    endpoint.revokedAt = nowIso();
+    endpoint.tokenHash = "";
+    endpoint.tokenExpiresAt = "";
+    this.store.updateEndpoint(endpoint);
+    this.audit(tenantId, endpointId, "endpoint.revoked", "block", actor.label, `${endpoint.hostname} was revoked`, {}, deviceBlank());
+    return { id: endpoint.id, revokedAt: endpoint.revokedAt };
+  }
+
+  agentFromCert(fingerprint: string): Endpoint {
+    const endpoint = this.store.endpointByCert(fingerprint);
+    if (!endpoint) throw new ServiceError(401, "Unauthorized");
+    return endpoint;
+  }
+
+  agentPolicy(endpoint: Endpoint, sessions: { upn?: string; sid?: string; name?: string; objectId?: string; locked?: boolean; active?: boolean }[] = []) {
+    this.touch(endpoint);
+    this.expireGrants(endpoint.tenantId);
+    this.expireExceptions(endpoint.tenantId);
+    const directory = this.store.getDirectory(endpoint.tenantId);
+    const subjects = (sessions || []).slice(0, 16).map((session) => {
+      const locked = Boolean(session.locked) || session.active === false;
+      const logon = clip(session.upn || session.name || "", 180);
+      if (locked) {
+        return { upn: clip(session.upn || "", 180), sid: clip(session.sid || "", 180), name: clip(session.name || "", 120), objectId: "", groupIds: [] as string[], locked: true, unresolved: false, logon };
+      }
+      const identity = resolveIdentity(directory, { upn: session.upn, sid: session.sid, name: session.name, objectId: session.objectId });
+      if (!identity) {
+        return { upn: logon, sid: clip(session.sid || "", 180), name: clip(session.name || session.upn || "", 120), objectId: "", groupIds: [] as string[], locked: false, unresolved: true, logon };
+      }
+      return {
+        upn: identity.upn, sid: identity.sid, name: clip(identity.name, 120), objectId: identity.objectId,
+        groupIds: identity.groupIds, locked: false, unresolved: false, logon,
+        riskLevel: identity.riskLevel || "",
+      };
+    });
+    endpoint.consoleUser = subjects.filter((session) => !session.locked && (session.upn || session.sid)).map((session) => session.upn || session.sid).join(", ");
+    this.store.updateEndpoint(endpoint);
+    const grants = this.store.listGrants(endpoint.tenantId).filter((grant) => grant.endpointId === endpoint.id && grant.status === "approved" && Date.parse(grant.expiresAt) > Date.now()).map((grant) => ({
+      id: grant.id, vendorId: grant.vendorId, productId: grant.productId, serial: grant.serial, class: grant.className, expiresAt: grant.expiresAt,
+      subjectUpn: grant.subjectUpn || "", subjectSid: grant.subjectSid || "", access: grant.access || "write",
+    }));
+    const expected = this.expectedPolicy(endpoint);
+    const notice = agentNotices(listSignatureRecords(this.store, endpoint.tenantId));
+    const snapshot = {
+      version: expected.version, policyId: expected.policyId, policyHash: expected.hash, syncGeneration: endpoint.syncGeneration || 0,
+      policy: expected.document, grants, subjects, compliance: endpoint.intune || "",
+      signatures: notice.signatures, yaraSignatures: notice.yaraSignatures,
+    };
+    return { ...snapshot, ...signCanonical(snapshot) };
+  }
+
+  ingest(endpoint: Endpoint, events: IncomingEvent[]) {
+    this.touch(endpoint);
+    const accepted = [];
+    for (const event of events.slice(0, 100)) {
+      const clientEventId = clip(event.clientEventId || "", 80);
+      const existing = this.store.eventByClient(endpoint.id, clientEventId);
+      if (existing) {
+        accepted.push({ clientEventId, seq: existing.seq, hash: existing.hash });
+        continue;
+      }
+      const device: Device = event.device || { vendorId: "", productId: "", serial: "", class: "" };
+      const eventType = clip(event.type || "device.blocked", 60);
+      const detail = clip(sanitizeSensitiveDetail(eventType, event.detail || ""), 4000);
+      const stored = this.audit(endpoint.tenantId, endpoint.id, eventType, clip(event.decision || "", 20), endpoint.hostname, detail, { ruleId: clip(event.ruleId || "", 80) }, {
+        vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128),
+        class: clip(device.class || "", 32).toLowerCase(), name: clip(device.name || "", 120),
+      }, clip(event.observedAt || nowIso(), 40), clientEventId, "agent");
+      if (device.vendorId || device.productId) {
+        this.store.upsertDevice({
+          id: newId("dev"), tenantId: endpoint.tenantId, endpointId: endpoint.id,
+          vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128),
+          className: clip(device.class || "", 32).toLowerCase(), name: clip(device.name || "", 120),
+          lastDecision: clip(event.decision || "", 20), lastSeenAt: nowIso(),
+        });
+      }
+      accepted.push({ clientEventId, seq: stored.seq, hash: stored.hash });
+    }
+    return { accepted };
+  }
+
+  inventory(endpoint: Endpoint, devices: Device[]) {
+    this.touch(endpoint);
+    for (const device of devices.slice(0, 200)) {
+      this.store.upsertDevice({
+        id: newId("dev"), tenantId: endpoint.tenantId, endpointId: endpoint.id,
+        vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128),
+        className: clip(device.class || "", 32).toLowerCase(), name: clip(device.name || "", 120),
+        lastDecision: "", lastSeenAt: nowIso(),
+        encrypted: Object.prototype.hasOwnProperty.call(device, "encrypted") ? device.encrypted : undefined,
+      });
+    }
+    return { stored: Math.min(devices.length, 200) };
+  }
+
+  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; entraDeviceId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
+    endpoint.lastSeenAt = nowIso();
+    if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
+    if (Array.isArray(info.adGroups)) {
+      endpoint.reportedAdGroups = info.adGroups.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
+    }
+    if (info.applyError) endpoint.applyError = clip(info.applyError, 300);
+    else if (info.appliedPolicyHash) endpoint.applyError = "";
+    const hash = clip(info.appliedPolicyHash || "", 64);
+    if (hash) {
+      const expected = this.expectedPolicy(endpoint).hash;
+      if (!/^[a-f0-9]{64}$/.test(hash) || hash !== expected) {
+        this.store.updateEndpoint(endpoint);
+        throw new ServiceError(400, "The agent policy acknowledgement hash does not match the signed policy.");
+      }
+      endpoint.appliedPolicyHash = hash;
+      if (Number.isFinite(info.appliedPolicyVersion)) endpoint.appliedPolicyVersion = Math.max(0, Math.round(Number(info.appliedPolicyVersion)));
+      if (Number.isFinite(info.syncGeneration)) endpoint.appliedSyncGeneration = Math.max(0, Math.round(Number(info.syncGeneration)));
+      endpoint.lastSyncAt = nowIso();
+    }
+    const signatureSha = (info.signatureSha256 || "").trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(signatureSha)) {
+      endpoint.appliedSignatureSha256 = signatureSha;
+      endpoint.appliedSignatureVersion = clip(info.signatureVersion || "", 80);
+      endpoint.appliedSignatureAt = nowIso();
+    }
+    const yaraSha = (info.yaraSignatureSha256 || "").trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(yaraSha)) {
+      endpoint.appliedYaraSha256 = yaraSha;
+      endpoint.appliedYaraVersion = clip(info.yaraSignatureVersion || "", 80);
+    }
+    this.store.updateEndpoint(endpoint);
+    return { ok: true, syncGeneration: endpoint.syncGeneration || 0 };
+  }
+
+  requestAccess(endpoint: Endpoint, input: { vendorId?: string; productId?: string; serial?: string; className?: string; name?: string; reason?: string; minutes?: number; clientRequestId?: string; subjectUpn?: string; subjectSid?: string; access?: "read" | "write" }) {
+    const clientRequestId = clip(input.clientRequestId || "", 80);
+    const existing = this.store.grantByClient(endpoint.id, clientRequestId);
+    if (existing) return publicGrant(existing);
+    const reason = clip(input.reason || "", 300);
+    if (reason.length < 3) throw new ServiceError(400, "Add a short reason so an admin knows why this is needed.");
+    const policy = this.policyForEndpoint(endpoint.id);
+    if (policy && policy.document.jit.enabled === false) throw new ServiceError(400, "Temporary access is turned off for this computer.");
+    const max = policy?.document.jit.maxMinutes || 240;
+    const className = clip(input.className || "storage", 32).toLowerCase();
+    const subjectUpn = clip(input.subjectUpn || "", 180);
+    const subjectSid = clip(input.subjectSid || "", 180);
+    if ((className === "storage" || className === "volume") && !subjectUpn && !subjectSid) throw new ServiceError(400, "Temporary USB storage access needs the person it is for.");
+    const grant: Grant = {
+      id: newId("gr"), tenantId: endpoint.tenantId, endpointId: endpoint.id,
+      vendorId: norm(input.vendorId || ""), productId: norm(input.productId || ""), serial: clip(input.serial || "", 128),
+      className, deviceName: clip(input.name || "USB device", 120),
+      reason, minutes: Math.min(Math.max(input.minutes || 60, 15), max), status: "pending",
+      requestedAt: nowIso(), decidedAt: "", expiresAt: "", approver: "", code: "", clientRequestId, expiryAudited: false,
+      subjectUpn, subjectSid, access: input.access === "read" ? "read" : "write",
+      requestedBy: subjectUpn || endpoint.consoleUser || "",
+    };
+    this.routeGrant(endpoint.tenantId, grant, policy?.document);
+    this.queueApprovalNotice(grant, endpoint.hostname);
+    this.store.insertGrant(grant);
+    this.audit(endpoint.tenantId, endpoint.id, "jit.requested", "pending", subjectUpn || endpoint.hostname, reason, { grantId: grant.id }, grantDevice(grant));
+    this.audit(endpoint.tenantId, endpoint.id, "jit.routed", "pending", grant.managerUpn || "security", grant.routeNote || grant.approvalRoute || "security", { grantId: grant.id }, grantDevice(grant));
+    return publicGrant(grant);
+  }
+
+  reportUnlock(endpoint: Endpoint, input: { code?: string; vendorId?: string; productId?: string; serial?: string; className?: string }) {
+    if (unlockLimited(endpoint.id)) throw new ServiceError(429, "Too many unlock attempts. Wait a few minutes and try again.");
+    const checked = verifyToken(publicKeyRaw(), {
+      endpointId: endpoint.id,
+      vendorId: input.vendorId || "",
+      productId: input.productId || "",
+      serial: input.serial || "",
+      className: input.className || "storage",
+    }, input.code || "", Math.floor(Date.now() / 1000));
+    if (!checked.ok) {
+      noteUnlockFailure(endpoint.id);
+      throw new ServiceError(400, checked.reason);
+    }
+    if (!rememberNonce(endpoint.id, checked.nonce)) {
+      noteUnlockFailure(endpoint.id);
+      throw new ServiceError(400, "That code was already used.");
+    }
+    for (const grant of this.store.listGrants(endpoint.tenantId)) {
+      if (grant.endpointId === endpoint.id && grant.code) {
+        grant.code = "";
+        this.store.updateGrant(grant);
+      }
+    }
+    this.audit(endpoint.tenantId, endpoint.id, "jit.unlocked", "allow", endpoint.hostname, "Offline unlock code used", {}, {
+      vendorId: norm(input.vendorId || ""), productId: norm(input.productId || ""), serial: clip(input.serial || "", 128),
+      class: clip(input.className || "storage", 32), name: "",
+    });
+    return { ok: true, expiresAt: new Date(checked.exp * 1000).toISOString() };
+  }
+
+  private async activate(grant: Grant, minutes: number, actor: string) {
+    const endpoint = this.store.getEndpoint(grant.endpointId);
+    if (!endpoint) throw new ServiceError(404, "That computer was not found.");
+    const expiryUnix = Math.floor(Date.now() / 1000) + minutes * 60;
+    grant.status = "approved";
+    grant.minutes = minutes;
+    grant.decidedAt = nowIso();
+    grant.expiresAt = new Date(expiryUnix * 1000).toISOString();
+    grant.approver = actor;
+    grant.code = issueToken({
+      endpointId: endpoint.id, subjectUpn: grant.subjectUpn || "", subjectSid: grant.subjectSid || "",
+      vendorId: grant.vendorId, productId: grant.productId, serial: grant.serial, className: grant.className, exp: expiryUnix,
+    });
+    this.store.updateGrant(grant);
+    this.audit(grant.tenantId, grant.endpointId, "jit.approved", "allow", actor, `Approved for ${minutes} minutes`, { grantId: grant.id }, grantDevice(grant));
+    return { ...publicGrant(grant), code: grant.code };
+  }
+
+  private assertNotAuditor(actor: Actor) {
+    if (actor.role === "auditor" || actor.role === "requester") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+  }
+
+  private assertAdmin(actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change Purview labels.");
+  }
+
+  private assertSyncRole(actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role !== "admin" && actor.role !== "approver") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+  }
+
+  private expectedPolicy(endpoint: Endpoint) {
+    const policy = this.policyForEndpoint(endpoint.id);
+    const document = completePolicy(policy?.document || emptyPolicy());
+    const version = policy?.version || 1;
+    const policyId = policy?.id || "";
+    const syncGeneration = endpoint.syncGeneration || 0;
+    return { version, policyId, document, hash: policyFingerprint({ policyId, version, syncGeneration, document }) };
+  }
+
+  private assertNotSelf(actor: Actor, upn: string, sid: string) {
+    const subjectUpn = upn.trim().toLowerCase();
+    const subjectSid = sid.trim().toLowerCase();
+    const own = [actor.email, actor.upn, actor.memberId, actor.sid].map((value) => (value || "").trim().toLowerCase()).filter(Boolean);
+    if ((subjectUpn && own.includes(subjectUpn)) || (subjectSid && own.includes(subjectSid))) {
+      throw new ServiceError(403, "You cannot approve access for your own account.");
+    }
+  }
+
+  private async assertApprover(tenantId: string, endpointId: string, actor: Actor, stage: "preview" | "production") {
+    const policy = this.policyForEndpoint(endpointId);
+    const groupId = policy?.document.jit.approverGroupId || "";
+    if (!groupId) throw new ServiceError(403, "Set an approvers group before temporary access can be approved.");
+    const tenant = this.requireTenant(tenantId);
+    const mode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "");
+    if (!actor.memberId && !actor.email) {
+      throw new ServiceError(403, "Sign in to approve this. Only the approvers group can allow temporary access.");
+    }
+    const allowed = await memberOfGroup(tenant.entraTenantId, groupId, actor.memberId, mode, tenant.adBaseDn || "", actor.email);
+    if (!allowed) throw new ServiceError(403, "Only people in the approvers group can allow temporary access.");
+  }
+
+  private policyForEndpoint(endpointId: string): StoredPolicy | undefined {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return undefined;
+    if (endpoint.assignedPolicyId) {
+      const assigned = this.store.getPolicy(endpoint.assignedPolicyId);
+      if (assigned && assigned.tenantId === endpoint.tenantId && !assigned.archived) return assigned;
+    }
+    return resolvePolicy(this.store.listPolicies(endpoint.tenantId), { groupIds: endpoint.groupIds, intune: endpoint.intune });
+  }
+
+  assignEndpointPolicy(tenantId: string, endpointId: string, policyId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    if (endpoint.revokedAt) throw new ServiceError(409, "That computer was revoked.");
+    const wanted = policyId.trim();
+    if (wanted) {
+      const policy = this.ownedPolicy(tenantId, wanted);
+      if (policy.archived) throw new ServiceError(400, "That policy is archived.");
+      endpoint.assignedPolicyId = policy.id;
+    } else {
+      endpoint.assignedPolicyId = "";
+    }
+    endpoint.syncRequestedAt = nowIso();
+    endpoint.syncGeneration = (endpoint.syncGeneration || 0) + 1;
+    this.store.updateEndpoint(endpoint);
+    const label = wanted ? this.store.getPolicy(wanted)?.name || wanted : "automatic scope";
+    this.audit(tenantId, endpoint.id, "endpoint.policy_assigned", "allow", actor.label, `Assigned ${label} to ${endpoint.hostname}`, {}, deviceBlank());
+    return { endpointId: endpoint.id, assignedPolicyId: endpoint.assignedPolicyId || "", expectedPolicyId: this.expectedPolicy(endpoint).policyId };
+  }
+
+  addException(tenantId: string, policyId: string, input: ExceptionInput, actor: Actor): { policy: StoredPolicy; already: boolean } {
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    const row = this.exceptionFrom(input, actor);
+    if (row.kind === "device") {
+      const vendor = norm(row.vendorId);
+      const product = norm(row.productId);
+      const existing = document.exceptions.find((item) => item.kind === "device" && norm(item.vendorId) === vendor && norm(item.productId) === product && item.serial === row.serial);
+      if (existing) return { policy, already: true };
+    }
+    document.exceptions.push(row);
+    const problem = validateDocument(document);
+    if (problem) throw new ServiceError(400, problem);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, row.endpointId, "exception.created", row.access === "deny" ? "block" : "allow", actor.label, `${row.kind} exception: ${row.reason}`, { ruleId: row.id }, exceptionDevice(row));
+    if (row.scanExempt) this.audit(tenantId, row.endpointId, "exception.scan_exempt", "allow", actor.label, `Scan exempt: ${row.reason}`, { ruleId: row.id }, exceptionDevice(row));
+    return { policy, already: false };
+  }
+
+  removeException(tenantId: string, policyId: string, exceptionId: string, actor: Actor) {
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    const removed = document.exceptions.find((item) => item.id === exceptionId);
+    document.exceptions = document.exceptions.filter((item) => item.id !== exceptionId);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    if (removed) this.audit(tenantId, removed.endpointId, "exception.removed", "block", actor.label, `Removed ${removed.kind} exception: ${removed.reason}`, { ruleId: removed.id }, exceptionDevice(removed));
+    return policy;
+  }
+
+  recordUsage(endpoint: Endpoint, records: { observedAt?: string; vendorId?: string; productId?: string; serial?: string; bytes?: number; access?: string }[]) {
+    const user = endpoint.consoleUser || "unknown";
+    let stored = 0;
+    for (const row of (records || []).slice(0, 50)) {
+      const item: UsageRow = {
+        id: newId("use"),
+        at: clip(row.observedAt || nowIso(), 40),
+        user,
+        computer: endpoint.hostname,
+        vendorId: norm(row.vendorId || ""),
+        productId: norm(row.productId || ""),
+        serial: clip(row.serial || "", 128),
+        bytes: Math.max(0, Math.min(Number(row.bytes) || 0, Number.MAX_SAFE_INTEGER)),
+        access: row.access === "write" ? "write" : "read",
+      };
+      this.store.putRecord({ id: item.id, tenantId: endpoint.tenantId, kind: "usage", json: item });
+      this.audit(endpoint.tenantId, endpoint.id, "storage.used", item.access, user, JSON.stringify({ user, computer: endpoint.hostname, bytes: item.bytes, access: item.access }), {}, {
+        vendorId: item.vendorId, productId: item.productId, serial: item.serial, class: "storage", name: "",
+      });
+      stored += 1;
+    }
+    return { stored };
+  }
+
+  usageReport(tenantId: string, query: { from?: string; to?: string; user?: string } = {}) {
+    this.requireTenant(tenantId);
+    const rows = this.store.listRecords(tenantId, "usage").map((row) => row.json as UsageRow);
+    const filtered = filterUsage(rows, query);
+    return { rows: filtered, top: topUsers(filtered), csv: usageCsv(filtered) };
+  }
+
+  scheduleUsage(tenantId: string, actor: Actor, query: { from?: string; to?: string; user?: string }) {
+    const report = this.usageReport(tenantId, query);
+    const row = { id: newId("sch"), from: query.from || "", to: query.to || "", user: query.user || "", csv: report.csv, createdAt: nowIso(), owner: actor.label, nextAt: query.to || nowIso() };
+    this.store.putRecord({ id: row.id, tenantId, kind: "usage-schedule", json: row });
+    return row;
+  }
+
+  dashboard(tenantId: string, query: { from?: string; to?: string } = {}) {
+    this.requireTenant(tenantId);
+    let events = this.store.listEvents(tenantId);
+    if (query.from || query.to) {
+      try {
+        events = investigate(events, { from: query.from, to: query.to, limit: 200 }).events as StoredEvent[];
+        const all = investigate(this.store.listEvents(tenantId), { from: query.from, to: query.to, limit: 200 });
+        const ids = new Set<number>();
+        let cursor = "";
+        for (;;) {
+          const page = investigate(this.store.listEvents(tenantId), { from: query.from, to: query.to, limit: 200, cursor });
+          for (const event of page.events) ids.add(event.seq);
+          if (!page.next) break;
+          cursor = page.next;
+        }
+        events = this.store.listEvents(tenantId).filter((event) => ids.has(event.seq));
+        void all;
+      } catch (error) {
+        if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
+        throw error;
+      }
+    }
+    const endpoints = this.store.listEndpoints(tenantId);
+    const names = new Map(endpoints.map((row) => [row.id, row.hostname]));
+    const summary = summarize(events, endpoints, names);
+    return { summary, csv: reportCsv(summary) };
+  }
+
+  noteSignIn(email: string) {
+    const upn = clip(email || "", 180);
+    if (!upn) return;
+    for (const tenant of this.store.listTenants()) {
+      const directory = this.store.getDirectory(tenant.id);
+      const known = (directory?.users || []).some((user) => user.upn.toLowerCase() === upn.toLowerCase());
+      if (!known && groupsForIdentity(directory, { upn }).length === 0) continue;
+      this.audit(tenant.id, "", "admin.signin", "allow", upn, `Signed in ${upn}`, {}, deviceBlank());
+    }
+  }
+
+  reviewState(tenantId: string) {
+    this.requireTenant(tenantId);
+    const campaigns = this.campaigns(tenantId).map((campaign) => this.tickCampaign(tenantId, campaign));
+    return { campaigns, precedence: "Explicit deny wins, then an exception that allows access, then a group rule, then the default." };
+  }
+
+  startReview(tenantId: string, actor: Actor, input: { name?: string; days?: number; autoRevoke?: boolean } = {}) {
+    this.requireTenant(tenantId);
+    const open = this.campaigns(tenantId).find((campaign) => campaign.status === "open");
+    if (open) return this.tickCampaign(tenantId, open);
+    const now = Date.now();
+    const days = Math.min(Math.max(input.days || 90, 1), 365);
+    const items = this.reviewItems(tenantId, now);
+    const campaign: Campaign = {
+      id: newId("rev"),
+      name: clip(input.name || "Quarterly USB access review", 80),
+      startedAt: new Date(now).toISOString(),
+      dueAt: new Date(now + days * 86400000).toISOString(),
+      status: "open",
+      autoRevoke: input.autoRevoke === true,
+      remindedAt: "",
+      items,
+    };
+    this.store.putRecord({ id: campaign.id, tenantId, kind: "review", json: campaign });
+    this.audit(tenantId, "", "access.review.started", "allow", actor.label, `${campaign.name} covers ${items.length} grants`, {}, deviceBlank());
+    return campaign;
+  }
+
+  decideReview(tenantId: string, actor: Actor, input: { campaignId: string; itemId: string; decision: "certified" | "revoked"; reason: string; denyUser?: boolean }) {
+    const campaign = this.campaigns(tenantId).find((item) => item.id === input.campaignId);
+    if (!campaign || campaign.status !== "open") throw new ServiceError(404, "That review was not found.");
+    const item = campaign.items.find((row) => row.id === input.itemId);
+    if (!item || item.decision !== "pending") throw new ServiceError(400, "That person is no longer waiting.");
+    const reason = clip(input.reason || "", 300);
+    if (reason.length < 3) throw new ServiceError(400, "Add a short reason.");
+    this.applyReview(tenantId, actor, campaign, item, input.decision, reason, input.denyUser !== false);
+    if (!campaign.items.some((row) => row.decision === "pending")) campaign.status = "closed";
+    this.store.putRecord({ id: campaign.id, tenantId, kind: "review", json: campaign });
+    return campaign;
+  }
+
+  private ownedPolicy(tenantId: string, policyId: string) {
+    this.requireTenant(tenantId);
+    const policy = this.store.getPolicy(policyId);
+    if (!policy || policy.tenantId !== tenantId) throw new ServiceError(404, "That policy was not found.");
+    return policy;
+  }
+
+  private ownedGrant(tenantId: string, grantId: string) {
+    this.requireTenant(tenantId);
+    const grant = this.store.getGrant(grantId);
+    if (!grant || grant.tenantId !== tenantId) throw new ServiceError(404, "That request was not found.");
+    return grant;
+  }
+
+  private ownedEndpoint(tenantId: string, endpointId: string) {
+    this.requireTenant(tenantId);
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint || endpoint.tenantId !== tenantId) throw new ServiceError(404, "That computer was not found.");
+    return endpoint;
+  }
+
+  private applyDirectory(tenantId: string, snapshot: DirectorySnapshot) {
+    for (const endpoint of this.store.listEndpoints(tenantId)) {
+      const pinned = endpoint.entraDeviceId
+        ? snapshot.intuneDevices.find((device) => device.entraDeviceId === endpoint.entraDeviceId)
+        : undefined;
+      const match = pinned || snapshot.intuneDevices.find((device) => !endpoint.entraDeviceId && device.name.toLowerCase() === endpoint.hostname.toLowerCase());
+      if (match) {
+        endpoint.intune = match.compliance;
+        if (!endpoint.entraDeviceId && match.entraDeviceId) endpoint.entraDeviceId = match.entraDeviceId;
+      } else if (!endpoint.sample) {
+        endpoint.intune = "not_enrolled";
+      }
+      endpoint.groupIds = matchingGroupIds(snapshot.groups, endpoint);
+      this.store.updateEndpoint(endpoint);
+    }
+  }
+
+  private maybeDailySyncSummary(tenantId: string, detail: string) {
+    const day = nowIso().slice(0, 10);
+    const id = `dirsum_${tenantId}_${day}`;
+    if (this.store.listRecords(tenantId, "directory-sync-summary").some((row) => row.id === id)) return;
+    this.store.putRecord({ id, tenantId, kind: "directory-sync-summary", json: { day, detail } });
+    this.audit(tenantId, "", "directory.sync_summary", "audit", "system", `Daily directory sync summary ${detail}`, {}, deviceBlank());
+  }
+
+  private expireGrants(tenantId: string) {
+    for (const grant of this.store.listGrants(tenantId)) {
+      if (grant.status === "approved" && grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now() && !grant.expiryAudited) {
+        grant.status = "expired";
+        grant.expiryAudited = true;
+        grant.code = "";
+        this.store.updateGrant(grant);
+        this.audit(tenantId, grant.endpointId, "jit.expired", "block", "system", "Temporary access ended", { grantId: grant.id }, grantDevice(grant));
+      }
+    }
+  }
+
+  private expireExceptions(tenantId: string) {
+    for (const policy of this.store.listPolicies(tenantId)) {
+      const document = completePolicy(policy.document);
+      let changed = false;
+      for (const item of document.exceptions) {
+        if (!item.expiresAt || item.expiryNoted || Date.parse(item.expiresAt) > Date.now()) continue;
+        item.expiryNoted = true;
+        changed = true;
+        this.audit(tenantId, item.endpointId, "exception.expired", "block", item.owner || "policy", `${item.kind} exception ended: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+      }
+      if (changed) {
+        policy.document = document;
+        this.store.updatePolicy(policy);
+      }
+    }
+  }
+
+  private noteExceptionChanges(tenantId: string, before: AccessException[], after: AccessException[], actor: string) {
+    const previous = new Map(before.map((item) => [item.id, item]));
+    const next = new Map(after.map((item) => [item.id, item]));
+    for (const item of after) {
+      const prior = previous.get(item.id);
+      if (!prior) {
+        this.audit(tenantId, item.endpointId, "exception.created", item.access === "deny" ? "block" : "allow", actor, `${item.kind} exception: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+        if (item.scanExempt) this.audit(tenantId, item.endpointId, "exception.scan_exempt", "allow", actor, `Scan exempt: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+        continue;
+      }
+      if (JSON.stringify(prior) !== JSON.stringify(item)) {
+        this.audit(tenantId, item.endpointId, "exception.updated", item.access === "deny" ? "block" : "allow", actor, `${item.kind} exception: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+        if (item.scanExempt && !prior.scanExempt) this.audit(tenantId, item.endpointId, "exception.scan_exempt", "allow", actor, `Scan exempt: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+      }
+    }
+    for (const item of before) {
+      if (!next.has(item.id)) this.audit(tenantId, item.endpointId, "exception.removed", "block", actor, `Removed ${item.kind} exception: ${item.reason}`, { ruleId: item.id }, exceptionDevice(item));
+    }
+  }
+
+  private exceptionFrom(input: ExceptionInput, actor: Actor): AccessException {
+    const kind = input.kind === "device" || input.kind === "computer" ? input.kind : "user";
+    const access = input.access === "read" || input.access === "deny" ? input.access : "allow";
+    return {
+      id: newId("ex"),
+      kind,
+      access,
+      upn: clip(input.upn || "", 180),
+      sid: clip(input.sid || "", 180),
+      vendorId: norm(input.vendorId || ""),
+      productId: norm(input.productId || ""),
+      serial: clip(input.serial || "", 64),
+      limitGroupIds: (input.limitGroupIds || []).map((id) => clip(id, 80)).filter(Boolean).slice(0, 20),
+      limitUsers: (input.limitUsers || []).map((id) => clip(id, 180)).filter(Boolean).slice(0, 20),
+      endpointId: clip(input.endpointId || "", 80),
+      hostname: clip(input.hostname || "", 120),
+      scanExempt: Boolean(input.scanExempt) && kind === "device",
+      encryptionExempt: Boolean(input.encryptionExempt) && kind === "device" && actor.role !== "approver",
+      owner: clip(input.owner || actor.label, 120),
+      reason: clip(input.reason || "", 300),
+      expiresAt: input.noExpiry ? "" : (input.expiresAt && Number.isFinite(Date.parse(input.expiresAt)) ? input.expiresAt : new Date(Date.now() + 90 * 86400000).toISOString()),
+      createdAt: nowIso(),
+      expiryNoted: false,
+    };
+  }
+
+  private assertStorageGrant(grant: Grant) {
+    if (grant.className !== "storage" && grant.className !== "volume") return;
+    if (!grant.subjectUpn && !grant.subjectSid) throw new ServiceError(400, "Temporary USB storage access needs the person it is for.");
+    const endpoint = this.store.getEndpoint(grant.endpointId);
+    const policy = this.policyForEndpoint(grant.endpointId);
+    const directory = this.store.getDirectory(grant.tenantId);
+    const identity = resolveIdentity(directory, { upn: grant.subjectUpn, sid: grant.subjectSid });
+    const decision = decideStorage({
+      policy: completePolicy(policy?.document || emptyPolicy()),
+      user: identity
+        ? { upn: identity.upn, sid: identity.sid, groupIds: identity.groupIds }
+        : { upn: grant.subjectUpn || "", sid: grant.subjectSid || "", groupIds: [], unresolved: true },
+      device: { vendorId: grant.vendorId, productId: grant.productId, serial: grant.serial },
+      computer: { endpointId: grant.endpointId, hostname: endpoint?.hostname || "" },
+      grants: [],
+      now: Date.now(),
+    });
+    if (decision.tier === "deny") throw new ServiceError(400, "An explicit deny already covers this person. Temporary access cannot override it.");
+  }
+
+  private campaigns(tenantId: string): Campaign[] {
+    return this.store.listRecords(tenantId, "review").map((row) => row.json as Campaign);
+  }
+
+  private reviewItems(tenantId: string, now: number): ReviewDraft[] {
+    const directory = this.store.getDirectory(tenantId);
+    const users = (directory?.users || []).map((user) => ({ ...user, groupIds: groupsForIdentity(directory, user) }));
+    return peopleWithAccess({
+      users,
+      groups: directory?.groups || [],
+      policies: this.store.listPolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, document: completePolicy(policy.document) })),
+      grants: this.store.listGrants(tenantId),
+      now,
+    });
+  }
+
+  private tickCampaign(tenantId: string, campaign: Campaign): Campaign {
+    const clock = reviewClock(campaign, Date.now());
+    let changed = false;
+    if (clock.remind) {
+      campaign.remindedAt = nowIso();
+      changed = true;
+      this.audit(tenantId, "", "access.review.reminder", "audit", "system", `${campaign.name} is still open`, {}, deviceBlank());
+    }
+    for (const id of clock.revokeIds) {
+      const item = campaign.items.find((row) => row.id === id);
+      if (!item) continue;
+      this.applyReview(tenantId, { label: "system", kind: "key", memberId: "", stage: "production" }, campaign, item, "revoked", "No response", true);
+      changed = true;
+    }
+    if (!campaign.items.some((row) => row.decision === "pending")) {
+      campaign.status = "closed";
+      changed = true;
+    }
+    if (changed) this.store.putRecord({ id: campaign.id, tenantId, kind: "review", json: campaign });
+    return campaign;
+  }
+
+  private applyReview(tenantId: string, actor: Actor, campaign: Campaign, item: ReviewDraft, decision: "certified" | "revoked", reason: string, denyUser: boolean) {
+    item.decision = decision;
+    item.reason = reason;
+    item.reviewer = actor.label;
+    if (decision === "certified") {
+      this.audit(tenantId, "", "access.review.certified", "allow", actor.label, `${item.person}: ${reason}`, { ruleId: item.sourceId }, deviceBlank());
+      return;
+    }
+    const plan = planRevocation(item, denyUser);
+    for (const policy of this.store.listPolicies(tenantId)) {
+      const document = completePolicy(policy.document);
+      let changed = false;
+      if (plan.removeExceptionIds.includes(item.sourceId) || (item.policyId && item.policyId !== policy.id)) {
+        const next = document.exceptions.filter((exception) => !(plan.removeExceptionIds.includes(exception.id) && (!item.policyId || policy.id === item.policyId)));
+        if (next.length !== document.exceptions.length) {
+          document.exceptions = next;
+          changed = true;
+        }
+      }
+      if (plan.stripUser && policy.id === item.policyId) {
+        document.exceptions = document.exceptions.flatMap((exception) => {
+          if (exception.id !== plan.stripUser?.exceptionId) return [exception];
+          changed = true;
+          const limitUsers = exception.limitUsers.filter((value) => value.toLowerCase() !== plan.stripUser?.upn.toLowerCase());
+          if (limitUsers.length === 0 && exception.limitGroupIds.length === 0) return [];
+          return [{ ...exception, limitUsers }];
+        });
+      }
+      if (changed) {
+        policy.document = document;
+        policy.version += 1;
+        policy.updatedAt = nowIso();
+        this.store.updatePolicy(policy);
+      }
+    }
+    for (const grantId of plan.expireGrantIds) {
+      const grant = this.store.getGrant(grantId);
+      if (!grant || grant.tenantId !== tenantId) continue;
+      grant.status = "expired";
+      grant.expiresAt = nowIso();
+      grant.expiryAudited = true;
+      grant.code = "";
+      this.store.updateGrant(grant);
+    }
+    if (plan.deny) {
+      const policy = this.store.listPolicies(tenantId).find((row) => row.id === item.policyId) || this.baselinePolicy(tenantId);
+      this.addException(tenantId, policy.id, { kind: "user", access: "deny", upn: plan.deny.upn, sid: plan.deny.sid, reason, owner: actor.label }, actor);
+    }
+    const owner = item.groupOwner ? ` Group owner: ${item.groupOwner}.` : "";
+    this.audit(tenantId, "", "access.review.revoked", "block", actor.label, `${item.person}: ${reason}.${owner}`, { ruleId: item.sourceId, grantId: item.source === "jit" ? item.sourceId : "" }, deviceBlank());
+  }
+
+  private touch(endpoint: Endpoint) {
+    endpoint.lastSeenAt = nowIso();
+    this.store.updateEndpoint(endpoint);
+  }
+
+  private audit(tenantId: string, endpointId: string, type: string, decision: string, actor: string, detail: string, ids: { ruleId?: string; grantId?: string }, device: { vendorId: string; productId: string; serial: string; class: string; name: string }, observedAt = nowIso(), clientEventId = "", source: "agent" | "server" = "server"): StoredEvent {
+    const last = this.store.lastEvent(tenantId);
+    const body: ChainBody = {
+      seq: last ? last.seq + 1 : 1,
+      recordedAt: nowIso(),
+      observedAt,
+      tenantId,
+      endpointId,
+      type,
+      decision,
+      ruleId: ids.ruleId || "",
+      detail,
+      actor,
+      vendorId: device.vendorId,
+      productId: device.productId,
+      serial: device.serial,
+      class: device.class,
+      deviceName: device.name,
+      grantId: ids.grantId || "",
+      source,
+    };
+    const sealed = seal(last?.hash || GENESIS, body);
+    const stored = { ...sealed, clientEventId };
+    this.store.insertEvent(stored);
+    if (siemEnabled() || this.enabledDestinations(tenantId).length > 0) {
+      this.store.putRecord({
+        id: newId("siem"), tenantId, kind: "siem",
+        json: { attempt: 0, state: "retry", nextAt: nowIso(), event: toSiem(stored) } satisfies SiemJob,
+      });
+      void this.flushSiem().catch(() => undefined);
+    }
+    return stored;
+  }
+
+  /** Sends queued SIEM rows whose backoff has elapsed. Nothing is dialed unless a destination is configured. */
+  async flushSiem(options: { env?: NodeJS.ProcessEnv; transport?: SiemTransport; now?: number } = {}): Promise<{ sent: number; dead: number }> {
+    const env = options.env || process.env;
+    const transport = options.transport || liveSiemTransport(env);
+    const now = options.now ?? Date.now();
+    let sent = 0;
+    let dead = 0;
+    for (const tenant of this.store.listTenants()) {
+      const destinations = this.enabledDestinations(tenant.id);
+      if (!siemEnabled(env) && destinations.length === 0) continue;
+      for (const row of this.store.listRecords(tenant.id, "siem")) {
+        const job = row.json as SiemJob;
+        if (!job || job.state === "sent" || job.state === "dead") continue;
+        if (Date.parse(job.nextAt) > now) continue;
+        let ok = true;
+        if (siemEnabled(env)) ok = await deliverSiem(job.event, env, transport);
+        for (const destination of destinations) {
+          const delivered = await deliverDestination(job.event, destination, this.destinationTransport(destination, transport));
+          this.rememberDestinationResult(destination, delivered);
+          if (!delivered) ok = false;
+        }
+        if (!siemEnabled(env) && destinations.length === 0) ok = false;
+        const attempt = (job.attempt || 0) + 1;
+        const state = deliveryState(attempt, ok);
+        const next: SiemJob = { attempt, state, nextAt: new Date(now + backoffMs(attempt)).toISOString(), event: job.event };
+        this.store.putRecord({ id: row.id, tenantId: row.tenantId, kind: row.kind, json: next });
+        if (state === "sent") sent += 1;
+        if (state === "dead") dead += 1;
+      }
+    }
+    return { sent, dead };
+  }
+
+  archivePolicy(tenantId: string, policyId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const live = this.store.listPolicies(tenantId).filter((item) => !item.archived && item.document.scope.kind === "all");
+    if (policy.document.scope.kind === "all" && live.length <= 1 && live.some((item) => item.id === policy.id)) {
+      throw new ServiceError(400, "The baseline policy stays in place. Add another policy before archiving this one.");
+    }
+    policy.archived = true;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.archived", "allow", actor.label, `Archived ${policy.name}`, {}, deviceBlank());
+    return policy;
+  }
+
+  simulate(tenantId: string, input: { policyId?: string; user?: { upn?: string; sid?: string }; device?: Device; endpointId?: string; at?: string }, actor: Actor) {
+    this.requireTenant(tenantId);
+    const endpoint = input.endpointId ? this.ownedEndpoint(tenantId, input.endpointId) : this.store.listEndpoints(tenantId)[0];
+    const policy = input.policyId ? this.ownedPolicy(tenantId, input.policyId) : (endpoint ? this.policyForEndpoint(endpoint.id) : this.store.listPolicies(tenantId)[0]);
+    if (!policy) throw new ServiceError(404, "That policy was not found.");
+    const document = completePolicy(policy.document);
+    const directory = this.store.getDirectory(tenantId);
+    const identity = resolveIdentity(directory, { upn: input.user?.upn, sid: input.user?.sid });
+    const device = input.device || { vendorId: "", productId: "", serial: "", class: "storage" };
+    const at = input.at && Number.isFinite(Date.parse(input.at)) ? Date.parse(input.at) : Date.now();
+    const grants = this.store.listGrants(tenantId).filter((grant) => grant.status === "approved" && (!endpoint || grant.endpointId === endpoint.id)).map((grant) => ({
+      id: grant.id, upn: grant.subjectUpn, sid: grant.subjectSid, vendorId: grant.vendorId, productId: grant.productId,
+      serial: grant.serial, class: grant.className, access: grant.access, expiresAt: grant.expiresAt,
+    }));
+    const result = effectiveAccess({
+      policy: document,
+      user: identity
+        ? { upn: identity.upn, sid: identity.sid, groupIds: identity.groupIds, riskLevel: identity.riskLevel, objectId: identity.objectId }
+        : { upn: input.user?.upn || "", sid: input.user?.sid || "", groupIds: [], unresolved: true, riskLevel: "unknown" },
+      device,
+      computer: { endpointId: endpoint?.id || "", hostname: endpoint?.hostname || "", compliance: endpoint?.intune || "unknown" },
+      grants,
+      now: at,
+    });
+    this.audit(tenantId, endpoint?.id || "", "policy.simulated", result.decision.action, actor.label, result.decision.reason, { ruleId: result.winningRuleId }, {
+      vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128), class: clip(device.class || "", 32), name: device.name || "",
+    });
+    return result;
+  }
+
+  evidencePack(tenantId: string, from = "", to = "") {
+    const tenant = this.requireTenant(tenantId);
+    const events = this.store.listEvents(tenantId);
+    const policies = this.store.listPolicies(tenantId);
+    const grants = this.store.listGrants(tenantId);
+    const reviews = this.campaigns(tenantId);
+    return buildEvidencePack({
+      product: "USB Control", tenant: tenant.name, generatedAt: nowIso(), from, to, events, policies, grants, reviews,
+    });
+  }
+
+  investigations(tenantId: string, query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number }) {
+    this.requireTenant(tenantId);
+    try {
+      const page = investigate(this.store.listEvents(tenantId), query);
+      return { ...page, events: page.events.map(publicEvent), csv: investigationCsv(page.events) };
+    } catch (error) {
+      if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
+      throw error;
+    }
+  }
+
+  executive(tenantId: string, range = "30d", now = Date.now()) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    const policies = this.store.listPolicies(tenantId);
+    return executiveSummary({
+      now,
+      range,
+      exceptions: policies.flatMap((policy) => policy.document.exceptions || []),
+      grants: this.store.listGrants(tenantId),
+      events: this.store.listEvents(tenantId),
+      reviews: this.campaigns(tenantId),
+      endpointNames: names,
+    });
+  }
+
+  siemStatus(tenantId: string) {
+    this.requireTenant(tenantId);
+    const jobs = this.store.listRecords(tenantId, "siem").map((row) => ({ id: row.id, ...(row.json as { attempt?: number; state?: string; nextAt?: string; event?: { type?: string; eventTime?: string } }) }));
+    const count = (state: string) => jobs.filter((job) => job.state === state).length;
+    const last = jobs.filter((job) => job.state === "sent").map((job) => job.nextAt || "").sort().at(-1) || "";
+    return {
+      pending: count("retry"),
+      retrying: jobs.filter((job) => job.state === "retry" && (job.attempt || 0) > 0).length,
+      dead: count("dead"),
+      sent: count("sent"),
+      lastSuccess: last,
+      deadLetters: jobs.filter((job) => job.state === "dead").slice(0, 50).map((job) => ({ id: job.id, attempt: job.attempt || 0, type: job.event?.type || "", at: job.event?.eventTime || "" })),
+      destinations: this.listDestinations(tenantId),
+    };
+  }
+
+  listDestinations(tenantId: string): PublicSiemDestination[] {
+    this.requireTenant(tenantId);
+    return this.store.listRecords(tenantId, "siem-destination").map((row) => publicDestination(row.json as SiemDestination));
+  }
+
+  saveDestination(tenantId: string, input: Record<string, unknown>, actor: Actor): PublicSiemDestination {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const id = String(input.id || "") || newId("dest");
+    const existing = this.store.listRecords(tenantId, "siem-destination").find((row) => row.id === id)?.json as SiemDestination | undefined;
+    const kind = destinationKind(String(input.kind || existing?.kind || "webhook"));
+    const name = clip(String(input.name || existing?.name || "SIEM destination"), 80) || "SIEM destination";
+    const url = String(input.url || existing?.url || "").trim();
+    const host = String(input.host || existing?.host || "").trim();
+    const port = Math.max(1, Math.min(65535, Number(input.port || existing?.port || 6514) || 6514));
+    const incomingToken = String(input.token || "");
+    const token = !incomingToken || incomingToken === "••••••••" ? (existing?.token || "") : incomingToken;
+    if (kind === "syslog") {
+      this.assertSafeSyslogHost(host);
+    } else {
+      try {
+        validateSignatureUrl(url);
+      } catch (error) {
+        throw new ServiceError(400, error instanceof Error ? error.message : "Enter a valid HTTPS destination URL.");
+      }
+    }
+    if (kind === "sentinel" && (!String(input.sentinelRuleId || existing?.sentinelRuleId || "").trim() || !String(input.sentinelStream || existing?.sentinelStream || "").trim())) {
+      throw new ServiceError(400, "Sentinel needs a data collection rule ID and a stream name.");
+    }
+    const row: SiemDestination = {
+      id, tenantId, name, kind, enabled: input.enabled === undefined ? existing?.enabled !== false : input.enabled === true || input.enabled === "true" || input.enabled === "1",
+      url, token, host, port,
+      sentinelRuleId: String(input.sentinelRuleId || existing?.sentinelRuleId || ""),
+      sentinelStream: String(input.sentinelStream || existing?.sentinelStream || "Custom-USBControl_CL"),
+      useManagedIdentity: input.useManagedIdentity === true || input.useManagedIdentity === "true" || existing?.useManagedIdentity === true,
+      lastError: existing?.lastError || "", lastSuccessAt: existing?.lastSuccessAt || "", updatedAt: nowIso(),
+    };
+    this.store.putRecord({ id, tenantId, kind: "siem-destination", json: row });
+    this.audit(tenantId, "", "siem.destination_saved", "allow", actor.label, `Saved SIEM destination ${name}`, {}, deviceBlank());
+    return publicDestination(row);
+  }
+
+  deleteDestination(tenantId: string, id: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const existing = this.store.listRecords(tenantId, "siem-destination").find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That destination was not found.");
+    this.store.deleteRecord(id);
+    this.audit(tenantId, "", "siem.destination_deleted", "allow", actor.label, "Deleted a SIEM destination", {}, deviceBlank());
+    return { id };
+  }
+
+  private enabledDestinations(tenantId: string): SiemDestination[] {
+    return this.store.listRecords(tenantId, "siem-destination").map((row) => row.json as SiemDestination).filter((row) => row.enabled);
+  }
+
+  private destinationTransport(_destination: SiemDestination, transport: SiemTransport): SiemTransport {
+    return transport;
+  }
+
+  private rememberDestinationResult(destination: SiemDestination, ok: boolean) {
+    const next = { ...destination, lastError: ok ? "" : "Delivery failed", lastSuccessAt: ok ? nowIso() : destination.lastSuccessAt, updatedAt: nowIso() };
+    this.store.putRecord({ id: destination.id, tenantId: destination.tenantId, kind: "siem-destination", json: next });
+  }
+
+  private assertSafeSyslogHost(host: string) {
+    const value = host.trim().toLowerCase();
+    if (!value || value === "localhost" || value.endsWith(".localhost") || value === "metadata.google.internal") {
+      throw new ServiceError(400, "That syslog host is not allowed.");
+    }
+    try {
+      validateSignatureUrl(`https://${value.includes(":") ? `[${value}]` : value}/`);
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "That syslog host is not allowed.");
+    }
+  }
+
+  retrySiem(tenantId: string, actor: Actor) {
+    this.requireTenant(tenantId);
+    let replayed = 0;
+    for (const row of this.store.listRecords(tenantId, "siem")) {
+      const job = row.json as { state?: string; event?: unknown };
+      if (job.state !== "dead") continue;
+      this.store.putRecord({ id: row.id, tenantId, kind: "siem", json: { ...job, state: "retry", attempt: 0, nextAt: nowIso() } });
+      replayed += 1;
+    }
+    this.audit(tenantId, "", "siem.retry", "allow", actor.label, `Replayed ${replayed} dead letters`, {}, deviceBlank());
+    return { replayed };
+  }
+
+  async testSiem(tenantId: string, actor: Actor, transport?: SiemTransport) {
+    this.audit(tenantId, "", "siem.test", "audit", actor.label, "SIEM test event", {}, deviceBlank());
+    const destinations = this.enabledDestinations(tenantId);
+    if (!siemEnabled() && destinations.length === 0) {
+      throw new ServiceError(400, "Configure and enable a destination before sending a test event.");
+    }
+    const flushed = await this.flushSiem({ transport });
+    const failed = this.listDestinations(tenantId).filter((row) => row.enabled && row.lastError);
+    return { queued: true, ...flushed, destinations: this.listDestinations(tenantId), error: failed[0]?.lastError || "" };
+  }
+
+  approvalsMine(tenantId: string, actor: Actor) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    return this.store.listGrants(tenantId).filter((grant) => this.isManager(actor, grant)).map((grant) => ({ ...publicGrant(grant), hostname: names.get(grant.endpointId) || "" }));
+  }
+
+  myAccess(tenantId: string, actor: Actor) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    return this.store.listGrants(tenantId).filter((grant) => this.samePerson(actor, grant)).map((grant) => ({ ...publicGrant(grant), hostname: names.get(grant.endpointId) || "" }));
+  }
+
+  async approvalCallback(token: string, action: "approve" | "deny", comment = "", actor: Actor) {
+    this.assertNotAuditor(actor);
+    const hash = sha256(token || "");
+    const pending = this.findPendingApproval(hash);
+    if (!pending) throw new ServiceError(403, "That approval link has already been used.");
+    if ((pending.approvalRoute || "security") !== "manager") {
+      this.store.consumeApprovalToken(hash);
+      throw new ServiceError(403, "That approval link cannot approve this request.");
+    }
+    if (!this.isManager(actor, pending) && !this.samePerson(actor, pending)) {
+      throw new ServiceError(403, "Only this person's manager can approve this request.");
+    }
+    const found = this.store.consumeApprovalToken(hash);
+    if (!found) throw new ServiceError(403, "That approval link has already been used.");
+    if ((found.approvalRoute || "security") !== "manager") {
+      throw new ServiceError(403, "That approval link cannot approve this request.");
+    }
+    found.decisionComment = clip(comment, 300);
+    this.rejectSelfApproval(found.tenantId, found, actor);
+    if (!this.isManager(actor, found)) throw new ServiceError(403, "Only this person's manager can approve this request.");
+    if (found.approvalPolicy === "manager-then-security") {
+      found.approvalRoute = "security";
+      found.approvalTokenHash = "";
+      this.store.updateGrant(found);
+      this.audit(found.tenantId, found.endpointId, "jit.approved", "allow", actor.label, "Manager approved. Waiting for a security approver.", { grantId: found.id }, grantDevice(found));
+      return publicGrant(found);
+    }
+    if (action === "deny") {
+      found.status = "denied";
+      found.decidedAt = nowIso();
+      found.approver = actor.label;
+      found.approvalTokenHash = "";
+      this.store.updateGrant(found);
+      this.audit(found.tenantId, found.endpointId, "jit.denied", "block", actor.label, found.reason, { grantId: found.id }, grantDevice(found));
+      return publicGrant(found);
+    }
+    await this.activate(found, found.minutes, actor.label);
+    return publicGrant(this.store.getGrant(found.id) || found);
+  }
+
+  private findPendingApproval(hash: string): Grant | undefined {
+    if (!hash) return undefined;
+    for (const tenant of this.store.listTenants()) {
+      const found = this.store.listGrants(tenant.id).find((grant) => grant.status === "pending" && sameHash(grant.approvalTokenHash, hash));
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  async maintain(now = Date.now()) {
+    const syncMinutes = Math.max(1, Number(process.env.USBC_SYNC_MINUTES || 15) || 15);
+    for (const tenant of this.store.listTenants()) {
+      this.expireGrants(tenant.id);
+      this.expireExceptions(tenant.id);
+      this.reviewState(tenant.id);
+      this.noteUnconfiguredSyncCorrection(tenant.id);
+      const snapshot = this.store.getDirectory(tenant.id);
+      const stale = !snapshot || now - Date.parse(snapshot.syncedAt || "") >= syncMinutes * 60_000;
+      if (stale && directoryConfigured(tenant) && directoryMode("production", tenant.entraTenantId, tenant.adBaseDn || "") === "live") {
+        try {
+          await this.sync(tenant.id, "production", { label: "system", kind: "key", memberId: "", stage: "production" });
+        } catch {
+          // A directory outage leaves the last snapshot in place. Risk stays at the last known value.
+        }
+      }
+      this.revokeRisky(tenant.id);
+      await this.flushNotifications(tenant.id);
+      const signatures = this.signatureSettings(tenant.id);
+      const age = signatures.lastSyncAt ? now - Date.parse(signatures.lastSyncAt) : Number.POSITIVE_INFINITY;
+      if (signatures.autoSync && age >= 6 * 3600_000) {
+        try {
+          await this.syncSignaturesOnline(tenant.id, { engine: "clamav" }, { label: "system", kind: "key", memberId: "", stage: "production", role: "admin" });
+        } catch {
+          // Keep the last good bundle if the official mirror is unreachable.
+        }
+      }
+    }
+    return this.flushSiem({ now });
+  }
+
+  revokeRisky(tenantId: string) {
+    const directory = this.store.getDirectory(tenantId);
+    const users = directory?.users || [];
+    for (const grant of this.store.listGrants(tenantId)) {
+      if (grant.status !== "approved") continue;
+      const policy = completePolicy(this.policyForEndpoint(grant.endpointId)?.document);
+      if (!policy.risk.enabled) continue;
+      const person = users.find((user) => user.upn.toLowerCase() === (grant.subjectUpn || "").toLowerCase() || (grant.subjectSid && user.sid.toLowerCase() === grant.subjectSid.toLowerCase()));
+      const endpoint = this.store.getEndpoint(grant.endpointId);
+      const level = (person?.riskLevel || "unknown").toLowerCase();
+      const threshold = policy.risk.blockUserRiskAt === "medium" ? 2 : 3;
+      const rank = level === "low" ? 1 : level === "medium" ? 2 : level === "high" ? 3 : 0;
+      const risky = level === "unknown" ? policy.risk.unknownRisk === "block" : rank >= threshold;
+      const device = policy.risk.blockNoncompliantDevice && endpoint?.intune === "noncompliant";
+      if (!risky && !device) continue;
+      grant.status = "expired";
+      grant.expiresAt = nowIso();
+      grant.expiryAudited = true;
+      grant.code = "";
+      this.store.updateGrant(grant);
+      this.audit(tenantId, grant.endpointId, "jit.revoked.risk", "block", "system", risky ? "User risk revoked temporary access" : "The computer is noncompliant", { grantId: grant.id }, grantDevice(grant));
+    }
+  }
+
+  private routeGrant(tenantId: string, grant: Grant, document: PolicyDocument | undefined) {
+    const approval = document?.jit.approval || "security";
+    grant.approvalPolicy = approval;
+    const directory = this.store.getDirectory(tenantId);
+    const person = resolveIdentity(directory, { upn: grant.subjectUpn, sid: grant.subjectSid });
+    const managerUpn = person?.managerUpn || "";
+    const managerId = person?.managerObjectId || "";
+    if ((approval === "manager" || approval === "manager-then-security") && (managerUpn || managerId)) {
+      grant.approvalRoute = "manager";
+      grant.managerUpn = managerUpn;
+      grant.managerObjectId = managerId;
+      grant.routeNote = `Routed to ${managerUpn || managerId}`;
+    } else {
+      grant.approvalRoute = "security";
+      grant.routeNote = approval === "security" ? "Routed to security approvers" : "No manager is listed for this person. Security approvers will decide.";
+    }
+    grant.approvalTokenHash = "";
+    if (grant.approvalRoute === "manager") {
+      const token = newToken("usbc_appr");
+      grant.approvalTokenHash = sha256(token);
+      (grant as Grant & { approvalToken?: string }).approvalToken = token;
+    }
+  }
+
+  private queueApprovalNotice(grant: Grant, hostname: string) {
+    const token = (grant as Grant & { approvalToken?: string }).approvalToken || "";
+    delete (grant as Grant & { approvalToken?: string }).approvalToken;
+    if (!token) return;
+    const origin = (process.env.USBC_PUBLIC_ORIGIN || "").replace(/\/$/, "");
+    const notice = {
+      grantId: grant.id,
+      tenantId: grant.tenantId,
+      requester: grant.subjectUpn || grant.requestedBy || "requester",
+      managerUpn: grant.managerUpn || "",
+      reason: grant.reason,
+      minutes: grant.minutes,
+      device: grant.deviceName,
+      computer: hostname,
+      token,
+      callbackUrl: origin ? `${origin}/api/v1/approvals/callback` : "/api/v1/approvals/callback",
+    };
+    this.store.putRecord({
+      id: newId("ntf"),
+      tenantId: grant.tenantId,
+      kind: "approval-notify",
+      json: { attempt: 0, state: "retry", nextAt: nowIso(), notice, teams: teamsCard(notice), slack: slackBlocks(notice) },
+    });
+  }
+
+  private async flushNotifications(tenantId: string) {
+    const url = process.env.USBC_APPROVAL_WEBHOOK_URL || "";
+    if (!url) return;
+    for (const row of this.store.listRecords(tenantId, "approval-notify")) {
+      const job = row.json as { state?: string; attempt?: number; nextAt?: string; teams?: unknown; slack?: unknown };
+      if (!job || job.state === "sent" || job.state === "dead") continue;
+      if (Date.parse(job.nextAt || "") > Date.now()) continue;
+      let ok = false;
+      try {
+        const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ teams: job.teams, slack: job.slack }), signal: AbortSignal.timeout(5000) });
+        ok = response.ok;
+      } catch {
+        ok = false;
+      }
+      const attempt = (job.attempt || 0) + 1;
+      const state = ok ? "sent" : attempt >= 5 ? "dead" : "retry";
+      this.store.putRecord({ id: row.id, tenantId, kind: "approval-notify", json: { ...job, attempt, state, nextAt: new Date(Date.now() + attempt * 30_000).toISOString() } });
+    }
+  }
+
+  private rejectSelfApproval(tenantId: string, grant: Grant, actor: Actor) {
+    if (!this.samePerson(actor, grant)) return;
+    this.audit(tenantId, grant.endpointId || "", "jit.self_approval", "block", actor.label, "Self-approval was refused", { grantId: grant.id || "" }, grant.id ? grantDevice(grant) : deviceBlank());
+    throw new ServiceError(403, "You cannot approve your own request.");
+  }
+
+  private isManager(actor: Actor, grant: Grant): boolean {
+    const ids = actorIds(actor);
+    const manager = [grant.managerUpn, grant.managerObjectId].map((value) => (value || "").trim().toLowerCase()).filter(Boolean);
+    return manager.some((value) => ids.has(value));
+  }
+
+  private samePerson(actor: Actor, grant: Grant): boolean {
+    const ids = actorIds(actor);
+    const subject = [grant.subjectUpn, grant.subjectSid, grant.requestedBy].map((value) => (value || "").trim().toLowerCase()).filter(Boolean);
+    return subject.some((value) => ids.has(value));
+  }
+
+  scanView(tenantId: string) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    const policies = this.store.listPolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, document: completePolicy(policy.document) }));
+    const board = scanBoard(this.store.listEvents(tenantId), names);
+    const exceptions = policies.flatMap((policy) => policy.document.scanExceptions.map((item) => ({ ...item, policyId: policy.id, policyName: policy.name, status: item.expiresAt && Date.parse(item.expiresAt) < Date.now() ? "expired" : "active" })));
+    return {
+      ...board,
+      exceptions,
+      policies: policies.map((policy) => ({ id: policy.id, name: policy.name, forceBeforeMount: policy.document.scan.forceBeforeMount })),
+      signatures: this.signatureView(tenantId),
+    };
+  }
+
+  signatureView(tenantId: string) {
+    this.requireTenant(tenantId);
+    return { ...signatureBoard(listSignatureRecords(this.store, tenantId), this.store.listEndpoints(tenantId)), settings: this.signatureSettings(tenantId) };
+  }
+
+  signatureSettings(tenantId: string) {
+    const row = this.store.listRecords(tenantId, "av-signature-settings")[0];
+    const json = (row?.json || {}) as { autoSync?: boolean; lastSyncAt?: string };
+    return { autoSync: json.autoSync === true, lastSyncAt: json.lastSyncAt || "" };
+  }
+
+  saveSignatureSettings(tenantId: string, input: { autoSync?: boolean }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const current = this.signatureSettings(tenantId);
+    const next = { autoSync: input.autoSync === true, lastSyncAt: current.lastSyncAt };
+    this.store.putRecord({ id: `avsync_${tenantId}`, tenantId, kind: "av-signature-settings", json: next });
+    this.audit(tenantId, "", "av.signature.settings", "allow", actor.label, next.autoSync ? "Enabled automatic online signature sync" : "Disabled automatic online signature sync", {}, deviceBlank());
+    return next;
+  }
+
+  async syncSignaturesOnline(tenantId: string, input: { engine?: string }, actor: Actor, transport?: SignatureTransport) {
+    this.assertNotAuditor(actor);
+    const engine = engineOf(input.engine);
+    const url = officialSignatureUrl(engine);
+    if (!url) throw new ServiceError(400, "YARA has no official online feed. Use the offline upload or an internal mirror.");
+    const saved = await this.fetchSignature(tenantId, { url, engine, version: engine === "clamav" ? "daily" : "", source: "online" }, actor, transport);
+    const settings = this.signatureSettings(tenantId);
+    this.store.putRecord({ id: `avsync_${tenantId}`, tenantId, kind: "av-signature-settings", json: { autoSync: settings.autoSync, lastSyncAt: nowIso() } });
+    return saved;
+  }
+
+  async fetchSignature(tenantId: string, input: { url?: string; sha256?: string; engine?: string; version?: string; source?: SignatureSource }, actor: Actor, transport?: SignatureTransport) {
+    this.assertNotAuditor(actor);
+    const tenant = this.requireTenant(tenantId);
+    const engine = engineOf(input.engine);
+    let url;
+    try {
+      url = validateSignatureUrl(String(input.url || ""), { allowHttp: allowInsecureSignatureHttp() });
+    } catch (error) {
+      this.rethrowSignature(error);
+    }
+    const bytes = isDemoOrganization(tenant)
+      ? simulatedBundle(url.toString(), engine)
+      : await this.downloadOrReject(url.toString(), transport, engine, input.source === "online");
+    return this.commitSignature({
+      tenantId, engine, source: input.source === "online" ? "online" : "url", bytes, fileName: fileNameFromUrl(url, engine),
+      sha256: String(input.sha256 || ""), version: String(input.version || ""), actor, host: url.hostname,
+    });
+  }
+
+  importSignature(tenantId: string, input: { filename?: string; bytes: Buffer; sha256?: string; engine?: string; version?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const engine = engineOf(input.engine);
+    let fileName = "daily.cvd";
+    try {
+      fileName = safeFileName(String(input.filename || (engine === "yara" ? "rules.yar" : "daily.cvd")));
+      if (!extensionAllowed(engine, fileName)) throw new SignatureError(400, "Upload a ClamAV .cvd, .cld, .zip, or .tar.gz bundle, or a YARA .yar bundle.");
+    } catch (error) {
+      this.rethrowSignature(error);
+    }
+    return this.commitSignature({
+      tenantId, engine, source: "upload", bytes: input.bytes, fileName,
+      sha256: String(input.sha256 || ""), version: String(input.version || ""), actor, host: "",
+    });
+  }
+
+  activateSignature(tenantId: string, id: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const rows = listSignatureRecords(this.store, tenantId);
+    const chosen = rows.find((row) => row.id === id);
+    if (!chosen) throw new ServiceError(404, "That signature bundle was not found.");
+    for (const row of rows) {
+      if (row.engine !== chosen.engine) continue;
+      const next = { ...row, active: row.id === chosen.id };
+      this.rememberSignature(next);
+    }
+    this.audit(tenantId, "", "av.signature.activated", "allow", actor.label, `Activated ${chosen.engine} ${chosen.version} ${chosen.sha256}`, { ruleId: chosen.id }, deviceBlank());
+    return this.signatureView(tenantId);
+  }
+
+  deleteSignature(tenantId: string, id: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const chosen = listSignatureRecords(this.store, tenantId).find((row) => row.id === id);
+    if (!chosen) throw new ServiceError(404, "That signature bundle was not found.");
+    this.store.deleteRecord(chosen.id);
+    removeBundleFile(chosen.tenantId, chosen.id);
+    this.audit(tenantId, "", "av.signature.deleted", "block", actor.label, `Removed ${chosen.engine} ${chosen.version} ${chosen.sha256}`, { ruleId: chosen.id }, deviceBlank());
+    return this.signatureView(tenantId);
+  }
+
+  agentSignature(endpoint: Endpoint, id = "") {
+    const rows = listSignatureRecords(this.store, endpoint.tenantId).filter((row) => row.tenantId === endpoint.tenantId);
+    const wanted = id === "active" ? "" : id;
+    const chosen = wanted
+      ? rows.find((row) => row.id === wanted)
+      : rows.find((row) => row.active && row.engine === "clamav") || rows.find((row) => row.active);
+    if (!chosen) throw new ServiceError(404, "No signature bundle is active for this computer.");
+    let bytes: Buffer;
+    try {
+      bytes = readBundleFile(chosen.tenantId, chosen.id);
+    } catch {
+      throw new ServiceError(404, "That signature bundle is not on this server.");
+    }
+    if (sha256Buffer(bytes) !== chosen.sha256) throw new ServiceError(409, "The stored signature bundle failed its checksum.");
+    return { record: chosen, bytes };
+  }
+
+  addScanException(tenantId: string, policyId: string, input: Partial<ScanException>, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    const row: ScanException = {
+      id: newId("sx"),
+      kind: input.kind || "serial",
+      serial: clip(input.serial || "", 64),
+      sha256: clip(input.sha256 || "", 64).toLowerCase(),
+      pathPattern: clip(input.pathPattern || "", 180),
+      upn: clip(input.upn || "", 180),
+      groupId: clip(input.groupId || "", 80),
+      owner: clip(input.owner || actor.label, 80),
+      reason: clip(input.reason || "", 200),
+      expiresAt: input.expiresAt || "",
+      createdAt: nowIso(),
+    };
+    const problem = scanExceptionError(row);
+    if (problem) throw new ServiceError(400, problem);
+    document.scanExceptions.push(row);
+    const invalid = validateDocument(document);
+    if (invalid) throw new ServiceError(400, invalid);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "scan.exception.created", "allow", actor.label, `Scan exception ${row.kind} for ${row.owner}: ${row.reason}`, { ruleId: row.id }, { vendorId: "", productId: "", serial: row.serial, class: "storage", name: row.kind });
+    return row;
+  }
+
+  removeScanException(tenantId: string, policyId: string, exceptionId: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy(policy.document);
+    const removed = document.scanExceptions.find((item) => item.id === exceptionId);
+    if (!removed) throw new ServiceError(404, "That scan exception was not found.");
+    document.scanExceptions = document.scanExceptions.filter((item) => item.id !== exceptionId);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "scan.exception.removed", "block", actor.label, `Removed scan exception ${removed.kind}: ${removed.reason}`, { ruleId: removed.id }, { vendorId: "", productId: "", serial: removed.serial, class: "storage", name: removed.kind });
+    return policy;
+  }
+
+  insightView(tenantId: string, days: number) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    const endpoints = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.consoleUser || ""]));
+    const states: Record<string, string> = {};
+    for (const row of this.store.listRecords(tenantId, "anomaly-state")) {
+      const json = row.json as { status?: string };
+      if (json.status) states[row.id] = json.status;
+    }
+    return insights({
+      policies: this.store.listPolicies(tenantId),
+      directory: this.store.getDirectory(tenantId),
+      usage: this.store.listRecords(tenantId, "usage").map((row) => row.json as UsageRow),
+      events: this.store.listEvents(tenantId),
+      devices: this.store.listDevices(tenantId).map((device) => ({ ...device, consoleUser: endpoints.get(device.endpointId) || "" })),
+      names,
+      windowDays: days,
+      states,
+      tenantId,
+    });
+  }
+
+  revokeUnused(tenantId: string, input: { policyId: string; kind: string; name: string; exceptionId?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (input.exceptionId) return this.removeException(tenantId, input.policyId, input.exceptionId, actor);
+    if (input.kind === "user" && input.name.includes("@")) {
+      return this.addException(tenantId, input.policyId, { kind: "user", access: "deny", upn: input.name, reason: "Unused USB permission revoked", owner: actor.label }, actor);
+    }
+    const policy = this.ownedPolicy(tenantId, input.policyId);
+    const document = completePolicy(policy.document);
+    const directory = this.store.getDirectory(tenantId);
+    const group = (directory?.groups || []).find((item) => item.name === input.name || item.id === input.name);
+    document.storage.groups = document.storage.groups.filter((item) => item.groupId !== group?.id && item.groupId !== input.name);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "policy.updated", "block", actor.label, `Revoked unused USB permission for ${input.name}`, {}, deviceBlank());
+    return policy;
+  }
+
+  reviewUnused(tenantId: string, actor: Actor, name: string) {
+    this.assertNotAuditor(actor);
+    return this.startReview(tenantId, actor, { name: clip(name || "Unused USB access review", 80), days: 30, autoRevoke: false });
+  }
+
+  setAnomalyStatus(tenantId: string, id: string, status: string, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requireTenant(tenantId);
+    const next = status === "investigating" || status === "acknowledged" ? status : "open";
+    try {
+      this.store.putRecord({ id: clip(id, 40), tenantId, kind: "anomaly-state", json: { status: next, actor: actor.label, at: nowIso() } });
+    } catch (error) {
+      if (error instanceof RecordConflict) throw new ServiceError(error.status, error.message);
+      throw error;
+    }
+    this.audit(tenantId, "", "anomaly.updated", "allow", actor.label, `Anomaly ${clip(id, 40)} marked ${next}`, { ruleId: clip(id, 40) }, deviceBlank());
+    return { id, status: next };
+  }
+
+  dlpView(tenantId: string) {
+    this.requireTenant(tenantId);
+    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    const policies = this.store.listPolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, dlp: completePolicy(policy.document).dlp }));
+    const events = dlpEvents(this.store.listEvents(tenantId), names);
+    return { policies, events, csv: dlpCsv(events), purview: this.purviewLabels(tenantId) };
+  }
+
+  purviewLabels(tenantId: string): PurviewSnapshot & { consentPath: string; permission: string } {
+    const tenant = this.requireTenant(tenantId);
+    const stored = this.readPurview(tenantId);
+    if (stored) return { ...stored, consentPath: "/api/v1/directory/entra/consent", permission: PURVIEW_GRAPH_PERMISSION };
+    const sampleTenant = tenant.id === "ten_lab" || tenant.id === "ten_northwind" || isSampleDirectory(tenant.entraTenantId) || !tenant.entraTenantId;
+    if (!sampleTenant && purviewMode("production", tenant.entraTenantId) === "unconfigured") {
+      return { ...unconfiguredPurviewSnapshot(), consentPath: "/api/v1/directory/entra/consent" };
+    }
+    if (sampleTenant) {
+      const syncedAt = "";
+      return {
+        source: "sample",
+        syncedAt,
+        warning: "",
+        permission: PURVIEW_GRAPH_PERMISSION,
+        labels: samplePurviewLabels(syncedAt || nowIso()),
+        consentPath: "/api/v1/directory/entra/consent",
+      };
+    }
+    return {
+      source: "live",
+      syncedAt: "",
+      warning: "Purview labels have not been synced yet.",
+      permission: PURVIEW_GRAPH_PERMISSION,
+      labels: [],
+      consentPath: "/api/v1/directory/entra/consent",
+    };
+  }
+
+  async syncPurview(tenantId: string, stage: "preview" | "production", actor: Actor) {
+    this.assertAdmin(actor);
+    const tenant = this.requireTenant(tenantId);
+    const previous = this.readPurview(tenantId);
+    const custom = (previous?.labels || []).filter((label) => label.source === "custom");
+    const mode = purviewMode(stage, tenant.entraTenantId);
+    let snapshot: PurviewSnapshot;
+    if (mode === "unconfigured") {
+      const kept = previous?.labels?.length ? previous.labels : custom;
+      snapshot = { ...unconfiguredPurviewSnapshot(), labels: kept };
+    } else if (mode === "sample") {
+      const syncedAt = nowIso();
+      snapshot = { source: "sample", syncedAt, warning: "", permission: PURVIEW_GRAPH_PERMISSION, labels: mergePurviewLabels(samplePurviewLabels(syncedAt), custom) };
+    } else {
+      try {
+        const reading = await fetchPurviewLabels(tenant.entraTenantId);
+        const syncedAt = nowIso();
+        snapshot = {
+          source: "live",
+          syncedAt: reading.warning && reading.labels.length === 0 ? previous?.syncedAt || "" : syncedAt,
+          warning: reading.warning,
+          permission: PURVIEW_GRAPH_PERMISSION,
+          labels: mergePurviewLabels(reading.labels.length ? reading.labels : (previous?.labels || []).filter((label) => label.source !== "custom"), custom),
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Microsoft Graph could not be reached.";
+        snapshot = {
+          source: "live",
+          syncedAt: previous?.syncedAt || "",
+          warning: message.replace(/Bearer\s+\S+/gi, "Bearer ***"),
+          permission: PURVIEW_GRAPH_PERMISSION,
+          labels: previous?.labels || custom,
+        };
+      }
+    }
+    this.writePurview(tenantId, snapshot);
+    this.audit(tenantId, "", "purview.labels.synced", snapshot.warning ? "audit" : "allow", actor.label, snapshot.warning || `Synced ${snapshot.labels.length} Purview sensitivity labels`, {}, deviceBlank());
+    return { ...snapshot, consentPath: "/api/v1/directory/entra/consent" };
+  }
+
+  addCustomPurviewLabel(tenantId: string, input: { id?: string; name?: string; description?: string; parentId?: string; isActive?: boolean; color?: string; priority?: number }, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    let label: PurviewLabel;
+    try {
+      label = normalizeCustomLabel(input);
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "A custom Purview label is invalid.");
+    }
+    const current = this.purviewLabels(tenantId);
+    const labels = mergePurviewLabels(current.labels.filter((item) => item.source !== "custom"), [...current.labels.filter((item) => item.source === "custom" && item.id !== label.id), label]);
+    const snapshot: PurviewSnapshot = { source: current.source, syncedAt: current.syncedAt, warning: current.warning, permission: PURVIEW_GRAPH_PERMISSION, labels };
+    this.writePurview(tenantId, snapshot);
+    this.audit(tenantId, "", "purview.label.custom", "allow", actor.label, `Saved custom Purview label ${label.name}`, { ruleId: label.id }, deviceBlank());
+    return label;
+  }
+
+  removeCustomPurviewLabel(tenantId: string, id: string, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const current = this.purviewLabels(tenantId);
+    const wanted = id.trim().toLowerCase();
+    const target = current.labels.find((label) => label.id === wanted);
+    if (!target || target.source !== "custom") throw new ServiceError(404, "That custom Purview label was not found.");
+    const snapshot: PurviewSnapshot = {
+      source: current.source,
+      syncedAt: current.syncedAt,
+      warning: current.warning,
+      permission: PURVIEW_GRAPH_PERMISSION,
+      labels: current.labels.filter((label) => label.id !== wanted),
+    };
+    this.writePurview(tenantId, snapshot);
+    this.audit(tenantId, "", "purview.label.custom.deleted", "allow", actor.label, `Removed custom Purview label ${target.name}`, { ruleId: target.id }, deviceBlank());
+    return { ok: true };
+  }
+
+  private readPurview(tenantId: string): PurviewSnapshot | undefined {
+    const row = this.store.listRecords(tenantId, "purview-labels")[0];
+    return row ? row.json as PurviewSnapshot : undefined;
+  }
+
+  private writePurview(tenantId: string, snapshot: PurviewSnapshot) {
+    try {
+      this.store.putRecord({ id: `purview_${tenantId}`.slice(0, 80), tenantId, kind: "purview-labels", json: snapshot });
+    } catch (error) {
+      if (error instanceof RecordConflict) throw new ServiceError(error.status, error.message);
+      throw error;
+    }
+  }
+
+  saveDlp(tenantId: string, policyId: string, dlp: DlpSettings, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const document = completePolicy({ ...policy.document, dlp });
+    const problem = validateDocument(document);
+    if (problem) throw new ServiceError(400, problem);
+    policy.document = document;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    this.store.updatePolicy(policy);
+    this.audit(tenantId, "", "dlp.policy.updated", document.dlp.enabled ? "block" : "audit", actor.label, `DLP ${document.dlp.enabled ? "enabled" : "disabled"} on ${policy.name} with ${document.dlp.rules.length} rules`, {}, deviceBlank());
+    return policy;
+  }
+
+  onboardingEntra(tenantId: string) {
+    const tenant = this.requireTenant(tenantId);
+    const directory = this.store.getDirectory(tenantId);
+    return entraChecklist({ demo: tenant.id === "ten_lab" || tenant.id === "ten_northwind" || directory?.source === "sample", configured: false, directory });
+  }
+
+  onboardingAd(tenantId: string, input: { url?: string; baseDn?: string; bindDn?: string }) {
+    const tenant = this.requireTenant(tenantId);
+    const directory = this.store.getDirectory(tenantId);
+    const demo = tenant.id === "ten_lab" || tenant.id === "ten_northwind" || directory?.source === "sample";
+    return adChecklist({ url: String(input.url || ""), baseDn: String(input.baseDn || tenant.adBaseDn || ""), bindDn: String(input.bindDn || ""), demo, directory });
+  }
+
+  onboardingUsers(tenantId: string, input: { source?: string; upn?: string; policyId?: string; approverGroupId?: string }) {
+    this.requireTenant(tenantId);
+    const policies = this.store.listPolicies(tenantId);
+    const policy = policies.find((item) => item.id === input.policyId) || policies[0];
+    const source = input.source === "ad" || input.source === "local" ? input.source : "entra";
+    return userPreview({ source, upn: String(input.upn || ""), policy: policy?.document, directory: this.store.getDirectory(tenantId), approverGroupId: input.approverGroupId });
+  }
+
+  onboardDevice(tenantId: string, input: { policyId?: string; vendorId?: string; productId?: string; serial?: string; className?: string; owner?: string; encryption?: boolean; scanException?: boolean; reason?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    const preview = devicePreview({
+      vendorId: String(input.vendorId || ""), productId: String(input.productId || ""), serial: String(input.serial || ""),
+      className: String(input.className || "storage"), owner: String(input.owner || actor.label), encryption: Boolean(input.encryption), scanException: Boolean(input.scanException),
+    });
+    if (preview.error || !preview.rule) throw new ServiceError(400, preview.error || "That device could not be registered.");
+    const policyId = String(input.policyId || this.baselinePolicy(tenantId).id);
+    const added = this.addRule(tenantId, policyId, { ...preview.rule, action: "allow" }, actor);
+    let scanExceptionId = "";
+    if (preview.scanException) {
+      const created = this.addScanException(tenantId, policyId, { kind: "serial", serial: preview.scanException.serial, owner: preview.scanException.owner, reason: clip(input.reason || preview.scanException.reason, 200) }, actor);
+      scanExceptionId = created.id;
+    }
+    if (input.encryption) {
+      const policy = this.ownedPolicy(tenantId, policyId);
+      const document = completePolicy(policy.document);
+      document.removable.requireEncryption = true;
+      policy.document = document;
+      this.store.updatePolicy(policy);
+    }
+    return { preview, policy: added.policy, scanExceptionId };
+  }
+
+  private chainStatus(events: StoredEvent[]) {
+    const result = verifyChain(events);
+    return { ...result, head: events.length ? events[events.length - 1].hash : GENESIS };
+  }
+
+  private async downloadOrReject(url: string, transport?: SignatureTransport, engine: SignatureEngine = "clamav", online = false): Promise<Buffer> {
+    try {
+      return await downloadSignature(url, { allowHttp: allowInsecureSignatureHttp(), maxBytes: signatureMaxBytes(), transport });
+    } catch (error) {
+      if (!transport && online && engine === "clamav") {
+        for (const fallback of CLAMAV_FALLBACK_URLS) {
+          if (fallback === url) continue;
+          try {
+            return await downloadSignature(fallback, { allowHttp: allowInsecureSignatureHttp(), maxBytes: signatureMaxBytes() });
+          } catch {
+            // Try the next official ClamAV file name.
+          }
+        }
+        const primary = error instanceof Error ? error.message : "The official ClamAV mirror did not return a bundle.";
+        if (!freshclamBinary()) throw new ServiceError(502, primary);
+        try {
+          return await downloadWithFreshclam();
+        } catch (freshError) {
+          const secondary = freshError instanceof Error ? freshError.message : "";
+          throw new ServiceError(502, secondary ? `${primary} ${secondary}` : primary);
+        }
+      }
+      this.rethrowSignature(error);
+    }
+  }
+
+  private commitSignature(input: { tenantId: string; engine: SignatureEngine; source: SignatureSource; bytes: Buffer; fileName: string; sha256: string; version: string; actor: Actor; host: string }) {
+    if (input.bytes.length === 0) throw new ServiceError(400, "That signature bundle is empty.");
+    if (input.bytes.length > signatureMaxBytes()) throw new ServiceError(413, "That signature bundle is too large.");
+    let sum = "";
+    try {
+      sum = verifyChecksum(input.bytes, input.sha256);
+    } catch (error) {
+      this.rethrowSignature(error);
+    }
+    const version = clip(input.version || input.fileName.replace(/\.tar\.gz$|\.[a-z0-9]+$/i, ""), 80) || sum.slice(0, 12);
+    const row: SignatureRecord = {
+      id: newId("sig"), tenantId: input.tenantId, engine: input.engine, version, publishedAt: nowIso(), importedAt: nowIso(),
+      importedBy: clip(input.actor.label, 80), source: input.source, sha256: sum, sizeBytes: input.bytes.length, active: true, fileName: input.fileName,
+    };
+    try {
+      writeBundleFile(row.tenantId, row.id, input.bytes);
+    } catch (error) {
+      this.rethrowSignature(error);
+    }
+    for (const existing of listSignatureRecords(this.store, input.tenantId)) {
+      if (existing.engine === row.engine && existing.active) this.rememberSignature({ ...existing, active: false });
+    }
+    this.rememberSignature(row);
+    const where = input.host ? ` from ${input.host}` : "";
+    const type = input.source === "url" ? "av.signature.fetched" : "av.signature.uploaded";
+    this.audit(input.tenantId, "", type, "allow", input.actor.label, `${input.source === "url" ? "Fetched" : "Imported"} ${row.engine} ${row.version} ${row.sha256}${where}`, { ruleId: row.id }, deviceBlank());
+    return row;
+  }
+
+  private rememberSignature(row: SignatureRecord) {
+    try {
+      this.store.putRecord({ id: row.id, tenantId: row.tenantId, kind: SIGNATURE_KIND, json: row });
+    } catch (error) {
+      if (error instanceof RecordConflict) throw new ServiceError(error.status, error.message);
+      throw error;
+    }
+  }
+
+  private rethrowSignature(error: unknown): never {
+    if (error instanceof SignatureError) throw new ServiceError(error.status, error.message);
+    if (error instanceof ServiceError) throw error;
+    throw error;
+  }
+}
+
+const unlockFailures = new Map<string, number[]>();
+
+function unlockLimited(endpointId: string): boolean {
+  const now = Date.now();
+  const recent = (unlockFailures.get(endpointId) || []).filter((at) => now - at < 10 * 60_000);
+  unlockFailures.set(endpointId, recent);
+  return recent.length >= 5;
+}
+
+const usedNonces = new Map<string, Set<string>>();
+
+function rememberNonce(endpointId: string, nonce: string): boolean {
+  if (!nonce) return false;
+  const seen = usedNonces.get(endpointId) || new Set<string>();
+  if (seen.has(nonce)) return false;
+  seen.add(nonce);
+  if (seen.size > 200) {
+    const oldest = seen.values().next().value;
+    if (oldest) seen.delete(oldest);
+  }
+  usedNonces.set(endpointId, seen);
+  return true;
+}
+
+function noteUnlockFailure(endpointId: string) {
+  const recent = unlockFailures.get(endpointId) || [];
+  recent.push(Date.now());
+  unlockFailures.set(endpointId, recent);
+}
+
+function norm(value: string): string {
+  const parsed = canonicalId(value);
+  return parsed.ok ? parsed.id : clip(value, 8).toLowerCase();
+}
+
+function deviceBlank() {
+  return { vendorId: "", productId: "", serial: "", class: "", name: "" };
+}
+
+function exceptionDevice(item: AccessException) {
+  return { vendorId: item.vendorId, productId: item.productId, serial: item.serial, class: item.kind, name: item.upn || item.hostname || item.serial };
+}
+
+function grantDevice(grant: Grant) {
+  return { vendorId: grant.vendorId, productId: grant.productId, serial: grant.serial, class: grant.className, name: grant.deviceName };
+}
+
+function actorIds(actor: Actor): Set<string> {
+  const values = [actor.email || "", actor.upn || "", actor.memberId || "", actor.sid || ""];
+  return new Set(values.map((value) => value.trim().toLowerCase()).filter(Boolean));
+}
+
+function sameHash(stored: string | undefined, hash: string): boolean {
+  if (!stored || stored.length !== hash.length) return false;
+  return timingSafeEqual(Buffer.from(stored), Buffer.from(hash));
+}
+
+function directoryMode(stage: "preview" | "production", entraTenantId: string, adBaseDn: string): GraphMode {
+  if (graphMode(stage, entraTenantId) === "live" || adMode(stage, adBaseDn) === "live") return "live";
+  return "sample";
+}
+
+function countsOf(snapshot: DirectorySnapshot) {
+  return { groups: (snapshot.groups || []).length, users: (snapshot.users || []).length, devices: (snapshot.intuneDevices || []).length };
+}
+
+function publicTenant(tenant: Tenant) {
+  return { id: tenant.id, name: tenant.name, entraTenantId: tenant.entraTenantId, adBaseDn: tenant.adBaseDn || "", setupDismissed: tenant.setupDismissed };
+}
+
+export function publicEvent(event: StoredEvent) {
+  return {
+    seq: event.seq, recordedAt: event.recordedAt, observedAt: event.observedAt, endpointId: event.endpointId,
+    type: event.type, decision: event.decision, ruleId: event.ruleId, detail: event.detail, actor: event.actor,
+    vendorId: event.vendorId, productId: event.productId, serial: event.serial, class: event.class,
+    deviceName: event.deviceName, grantId: event.grantId, source: event.source, prevHash: event.prevHash, hash: event.hash,
+  };
+}
+
+export function publicGrant(grant: Grant) {
+  const { approvalTokenHash: _hash, ...rest } = grant;
+  return { ...rest, code: "" };
+}
+
+export type IncomingEvent = {
+  clientEventId?: string;
+  observedAt?: string;
+  type?: string;
+  decision?: string;
+  ruleId?: string;
+  detail?: string;
+  device?: Device;
+};
+
+const ASSIGNED_ONLY_GROUP = "__portcrest_assigned_only__";
+
+function samePeripheral(rule: { vendorId?: string; productId?: string; serial?: string; class?: string }, device: { vendorId: string; productId: string; serial: string; className: string }): boolean {
+  return (rule.vendorId || "").toLowerCase() === device.vendorId.toLowerCase()
+    && (rule.productId || "").toLowerCase() === device.productId.toLowerCase()
+    && (rule.serial || "") === device.serial
+    && (rule.class || "").toLowerCase() === device.className.toLowerCase();
+}
+
+function isAssignedOnlyQuickPolicy(policy: StoredPolicy, name: string, access: "block" | "write"): boolean {
+  if (policy.archived || policy.name !== name) return false;
+  const document = policy.document;
+  return document.scope?.kind === "groups"
+    && Array.isArray(document.scope.groupIds)
+    && document.scope.groupIds.length === 1
+    && document.scope.groupIds[0] === ASSIGNED_ONLY_GROUP
+    && document.storage?.defaultAccess === access;
+}
+
+export function accessList(store: Store, tenantId: string) {
+  const service = new Service(store);
+  service.events(tenantId);
+  const names = new Map(store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+  return store.listGrants(tenantId).map((grant) => ({ ...publicGrant(grant), hostname: names.get(grant.endpointId) || "Unknown computer" })).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+}

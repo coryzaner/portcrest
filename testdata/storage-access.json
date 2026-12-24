@@ -1,0 +1,350 @@
+[
+  {
+    "name": "nobody signed in is blocked",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "write", "groups": [] }, "exceptions": [] },
+    "user": null,
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "nobody", "reason": "no signed-in user", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "a locked console is nobody",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "write", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [], "locked": true },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "nobody", "reason": "no signed-in user", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "default block",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "group write",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "group", "reason": "group rule", "exceptionId": "", "scan": "enforce" }
+  },
+  {
+    "name": "group read",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "read", "access": "read" }] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["read"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "read", "tier": "group", "reason": "group rule", "exceptionId": "", "scan": "enforce" }
+  },
+  {
+    "name": "write group beats read group",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "read", "access": "read" }, { "id": "g2", "groupId": "write", "access": "write" }] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["read", "write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "group", "reason": "group rule", "exceptionId": "", "scan": "enforce" }
+  },
+  {
+    "name": "user deny beats a write group",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-deny", "kind": "user", "access": "deny", "upn": "a@b.c", "sid": "", "owner": "sec", "reason": "left the team", "expiresAt": "" }]
+    },
+    "user": { "upn": "A@b.c", "sid": "S-1", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-deny", "scan": "skip" }
+  },
+  {
+    "name": "user read exception beats a write group",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-read", "kind": "user", "access": "read", "upn": "a@b.c", "sid": "", "owner": "sec", "reason": "contractor", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "read", "tier": "exception", "reason": "user exception", "exceptionId": "ex-read", "scan": "enforce" }
+  },
+  {
+    "name": "device allow for someone outside the group",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-drive", "kind": "device", "access": "allow", "vendorId": "0x1111", "productId": "2222", "serial": "ABC", "limitGroupIds": [], "limitUsers": [], "owner": "sec", "reason": "company drive", "expiresAt": "2026-09-01T00:00:00Z" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "exception", "reason": "device exception", "exceptionId": "ex-drive", "scan": "enforce" }
+  },
+  {
+    "name": "device allow limited to another group does not match",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-drive", "kind": "device", "access": "allow", "vendorId": "1111", "productId": "2222", "serial": "ABC", "limitGroupIds": ["finance"], "limitUsers": [], "owner": "sec", "reason": "finance drive", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["plant"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "scan exempt is only the winning device exception",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-drive", "kind": "device", "access": "allow", "vendorId": "1111", "productId": "2222", "serial": "ABC", "scanExempt": true, "owner": "sec", "reason": "encrypted appliance", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "exception", "reason": "device exception", "exceptionId": "ex-drive", "scan": "skip" }
+  },
+  {
+    "name": "device deny beats a user allow",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [
+        { "id": "ex-user", "kind": "user", "access": "allow", "upn": "a@b.c", "owner": "sec", "reason": "exception", "expiresAt": "" },
+        { "id": "ex-drive", "kind": "device", "access": "deny", "vendorId": "1111", "productId": "2222", "serial": "ABC", "owner": "sec", "reason": "lost drive", "expiresAt": "" }
+      ]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-drive", "scan": "skip" }
+  },
+  {
+    "name": "computer deny beats a write group",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-pc", "kind": "computer", "access": "deny", "hostname": "Kiosk", "owner": "sec", "reason": "kiosk", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "kiosk" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-pc", "scan": "skip" }
+  },
+  {
+    "name": "computer allow beats the default",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-pc", "kind": "computer", "access": "allow", "endpointId": "ep", "owner": "sec", "reason": "lab bench", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "exception", "reason": "computer exception", "exceptionId": "ex-pc", "scan": "enforce" }
+  },
+  {
+    "name": "temporary access beats the default and still scans",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [{ "id": "gr1", "subjectUpn": "a@b.c", "access": "write", "expiresAt": "2026-06-01T02:00:00Z" }],
+    "want": { "access": "write", "tier": "exception", "reason": "temporary access", "exceptionId": "gr1", "scan": "enforce" }
+  },
+  {
+    "name": "an explicit deny beats temporary access",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-deny", "kind": "user", "access": "deny", "upn": "a@b.c", "owner": "sec", "reason": "denied", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [{ "id": "gr1", "subjectUpn": "a@b.c", "access": "write", "expiresAt": "2026-06-01T02:00:00Z" }],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-deny", "scan": "skip" }
+  },
+  {
+    "name": "expired temporary access is ignored",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [{ "id": "gr1", "subjectUpn": "a@b.c", "access": "write", "expiresAt": "2026-05-01T00:00:00Z" }],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "expired user allow is ignored",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-old", "kind": "user", "access": "allow", "upn": "a@b.c", "owner": "sec", "reason": "old", "expiresAt": "2026-05-01T00:00:00Z" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "temporary access for someone else is ignored",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [{ "id": "gr1", "subjectUpn": "other@b.c", "access": "write", "expiresAt": "2026-06-01T02:00:00Z" }],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "a drive exception without a serial is ignored",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [] },
+      "exceptions": [{ "id": "ex-bad", "kind": "device", "access": "allow", "vendorId": "1111", "productId": "2222", "serial": "", "owner": "sec", "reason": "missing serial", "expiresAt": "" }]
+    },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "learning default still scans",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "audit", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "audit", "tier": "default", "reason": "default", "exceptionId": "", "scan": "learn" }
+  },
+  {
+    "name": "a grant with no person matches nobody",
+    "now": "2026-06-01T00:00:00Z",
+    "policy": { "storage": { "defaultAccess": "block", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "a@b.c", "sid": "S-1", "groupIds": [] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [{ "id": "gr1", "vendorId": "1111", "productId": "2222", "serial": "ABC", "access": "write", "expiresAt": "2026-06-01T02:00:00Z" }],
+    "want": { "access": "block", "tier": "default", "reason": "default", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "a logon name hits the directory deny",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [{ "id": "usr_finance", "upn": "finance@example.com", "sid": "S-1-5-21-111-222-333-1101", "name": "Finance user" }],
+    "policy": {
+      "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-deny", "kind": "user", "access": "deny", "upn": "finance@example.com", "sid": "S-1-5-21-111-222-333-1101", "owner": "sec", "reason": "left the team", "expiresAt": "" }]
+    },
+    "user": { "upn": "finance", "sid": "", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-deny", "scan": "skip" }
+  },
+  {
+    "name": "a logon name still gets its group",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [{ "id": "usr_finance", "upn": "finance@example.com", "sid": "S-1-5-21-111-222-333-1101", "name": "Finance user" }],
+    "policy": { "storage": { "defaultAccess": "block", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] }, "exceptions": [] },
+    "user": { "upn": "finance", "sid": "", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "write", "tier": "group", "reason": "group rule", "exceptionId": "", "scan": "enforce" }
+  },
+  {
+    "name": "an unknown logon fails closed",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [{ "id": "usr_finance", "upn": "finance@example.com", "sid": "S-1-5-21-111-222-333-1101", "name": "Finance user" }],
+    "policy": { "storage": { "defaultAccess": "write", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] }, "exceptions": [] },
+    "user": { "upn": "ghost", "sid": "", "name": "ghost", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "unresolved", "reason": "unresolved user", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "two directory local-parts fail closed",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [
+      { "id": "a", "upn": "finance@example.com", "sid": "S-1", "name": "Finance" },
+      { "id": "b", "upn": "finance@other.com", "sid": "S-2", "name": "Other finance" }
+    ],
+    "policy": { "storage": { "defaultAccess": "write", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "finance", "sid": "", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "unresolved", "reason": "unresolved user", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "a SID deny matches a logon session",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [{ "id": "usr_finance", "upn": "finance@example.com", "sid": "S-1-5-21-111-222-333-1101", "name": "Finance user" }],
+    "policy": {
+      "storage": { "defaultAccess": "write", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-sid", "kind": "user", "access": "deny", "upn": "", "sid": "S-1-5-21-111-222-333-1101", "owner": "sec", "reason": "left the team", "expiresAt": "" }]
+    },
+    "user": { "upn": "finance", "sid": "S-1-5-21-111-222-333-1101", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-sid", "scan": "skip" }
+  },
+  {
+    "name": "a SID and email that name different people fail closed",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [
+      { "id": "a", "upn": "finance@example.com", "sid": "S-1-5-21-1101", "name": "Finance" },
+      { "id": "b", "upn": "plant@example.com", "sid": "S-1-5-21-1102", "name": "Plant" }
+    ],
+    "policy": { "storage": { "defaultAccess": "write", "groups": [] }, "exceptions": [] },
+    "user": { "upn": "finance@example.com", "sid": "S-1-5-21-1102", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "unresolved", "reason": "unresolved user", "exceptionId": "", "scan": "skip" }
+  },
+  {
+    "name": "an Entra object id hits the directory deny",
+    "now": "2026-06-01T00:00:00Z",
+    "directory": [{ "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "upn": "finance@example.com", "sid": "S-1-5-21-1101", "objectId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "name": "Finance user" }],
+    "policy": {
+      "storage": { "defaultAccess": "write", "groups": [{ "id": "g1", "groupId": "write", "access": "write" }] },
+      "exceptions": [{ "id": "ex-oid", "kind": "user", "access": "deny", "upn": "finance@example.com", "sid": "", "owner": "sec", "reason": "left the team", "expiresAt": "" }]
+    },
+    "user": { "upn": "finance", "sid": "", "objectId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "name": "finance", "groupIds": ["write"] },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "ABC" },
+    "computer": { "endpointId": "ep", "hostname": "pc" },
+    "grants": [],
+    "want": { "access": "block", "tier": "deny", "reason": "explicit deny", "exceptionId": "ex-oid", "scan": "skip" }
+  }
+]

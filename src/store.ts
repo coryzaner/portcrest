@@ -1,0 +1,557 @@
+import { timingSafeEqual } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import type { IntuneState, PolicyDocument } from "./types.js";
+import type { ChainedEvent } from "./chain.js";
+import "pg";
+import { seedDemo } from "./seed.js";
+
+/** Thrown when a write would move a record onto another organization. */
+export class RecordConflict extends Error {
+  status = 403;
+  constructor() {
+    super("That record belongs to another organization.");
+    this.name = "ServiceError";
+  }
+}
+
+export type Tenant = {
+  id: string;
+  name: string;
+  createdAt: string;
+  entraTenantId: string;
+  adBaseDn: string;
+  setupDismissed: boolean;
+};
+
+export type Endpoint = {
+  id: string;
+  tenantId: string;
+  hostname: string;
+  os: string;
+  osVersion: string;
+  agentVersion: string;
+  tokenHash: string;
+  certFingerprint: string;
+  unlockKey: string;
+  lastSeenAt: string;
+  createdAt: string;
+  entraDeviceId: string;
+  groupIds: string[];
+  reportedAdGroups: string[];
+  intune: IntuneState;
+  sample: boolean;
+  tokenExpiresAt: string;
+  revokedAt: string;
+  consoleUser?: string;
+  scanner?: string;
+  /** Last policy version the agent reported after a verified snapshot. */
+  appliedPolicyVersion?: number;
+  /** SHA-256 of the signed policy identity the agent is enforcing. */
+  appliedPolicyHash?: string;
+  /** Generation the agent acknowledged. */
+  appliedSyncGeneration?: number;
+  /** When the agent last reported the current signed policy. */
+  lastSyncAt?: string;
+  /** When an operator asked the agent to pull on its next check-in. */
+  syncRequestedAt?: string;
+  /** Bumped by a push. Included in the signed policy identity. */
+  syncGeneration?: number;
+  /** SHA-256 of the ClamAV bundle this endpoint last reported. */
+  appliedSignatureSha256?: string;
+  /** Version string of that ClamAV bundle. */
+  appliedSignatureVersion?: string;
+  /** When the endpoint last reported its ClamAV bundle. */
+  appliedSignatureAt?: string;
+  /** SHA-256 of the YARA bundle this endpoint last reported. */
+  appliedYaraSha256?: string;
+  /** Version string of that YARA bundle. */
+  appliedYaraVersion?: string;
+  /** When set, this computer uses the named policy instead of scope matching. */
+  assignedPolicyId?: string;
+  /** Last policy-apply error reported by the agent. */
+  applyError?: string;
+};
+
+export type Membership = {
+  id: string;
+  tenantId: string;
+  memberId: string;
+  role: "admin" | "approver" | "auditor" | "manager" | "requester";
+};
+
+export type StoredPolicy = {
+  id: string;
+  tenantId: string;
+  name: string;
+  priority: number;
+  version: number;
+  updatedAt: string;
+  document: PolicyDocument;
+  archived?: boolean;
+};
+
+export type DeviceRow = {
+  id: string;
+  tenantId: string;
+  endpointId: string;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  className: string;
+  name: string;
+  lastDecision: string;
+  lastSeenAt: string;
+  /** null means the agent could not tell. Omitted means this row has no reading. */
+  encrypted?: boolean | null;
+};
+
+export type StoredEvent = ChainedEvent & { clientEventId: string };
+
+export type EnrollToken = {
+  id: string;
+  tenantId: string;
+  tokenHash: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string;
+  createdBy?: string;
+  revokedAt?: string;
+};
+
+export type Grant = {
+  id: string;
+  tenantId: string;
+  endpointId: string;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  className: string;
+  deviceName: string;
+  reason: string;
+  minutes: number;
+  status: "pending" | "approved" | "denied" | "expired";
+  requestedAt: string;
+  decidedAt: string;
+  expiresAt: string;
+  approver: string;
+  code: string;
+  clientRequestId: string;
+  expiryAudited: boolean;
+  subjectUpn?: string;
+  subjectSid?: string;
+  access?: "read" | "write";
+  requestedBy?: string;
+  managerObjectId?: string;
+  managerUpn?: string;
+  approvalRoute?: "manager" | "security";
+  approvalPolicy?: "security" | "manager" | "manager-then-security";
+  routeNote?: string;
+  decisionComment?: string;
+  approvalTokenHash?: string;
+};
+
+export type DirectoryGroup = { id: string; name: string; description: string; memberIds: string[]; source: "entra" | "ad"; sam?: string; owner?: string };
+export type DirectoryUser = {
+  id: string;
+  upn: string;
+  sid: string;
+  name: string;
+  objectId?: string;
+  sam?: string;
+  managerObjectId?: string;
+  managerUpn?: string;
+  riskLevel?: string;
+  riskState?: string;
+};
+export type JsonRecord = { id: string; tenantId: string; kind: string; json: unknown };
+export type IntuneDevice = {
+  id: string;
+  name: string;
+  compliance: "compliant" | "noncompliant" | "unknown";
+  os: string;
+  entraDeviceId: string;
+  user: string;
+  enrolledAt: string;
+  lastSync: string;
+};
+export type DirectorySnapshot = {
+  source: "sample" | "live";
+  syncedAt: string;
+  entraTenantId: string;
+  groups: DirectoryGroup[];
+  intuneDevices: IntuneDevice[];
+  users?: DirectoryUser[];
+  riskStatus?: "ok" | "unknown";
+  riskWarning?: string;
+};
+
+export interface Store {
+  mode: "memory" | "sqlite" | "postgres";
+  demo: boolean;
+  ping(): void;
+  listTenants(): Tenant[];
+  getTenant(id: string): Tenant | undefined;
+  insertTenant(row: Tenant): void;
+  updateTenant(row: Tenant): void;
+  listEndpoints(tenantId: string): Endpoint[];
+  getEndpoint(id: string): Endpoint | undefined;
+  endpointByToken(hash: string): Endpoint | undefined;
+  endpointByCert(fingerprint: string): Endpoint | undefined;
+  insertEndpoint(row: Endpoint): void;
+  updateEndpoint(row: Endpoint): void;
+  listPolicies(tenantId: string): StoredPolicy[];
+  getPolicy(id: string): StoredPolicy | undefined;
+  insertPolicy(row: StoredPolicy): void;
+  updatePolicy(row: StoredPolicy): void;
+  listDevices(tenantId: string): DeviceRow[];
+  upsertDevice(row: DeviceRow): void;
+  listEvents(tenantId: string): StoredEvent[];
+  lastEvent(tenantId: string): StoredEvent | undefined;
+  insertEvent(row: StoredEvent): void;
+  eventByClient(endpointId: string, clientEventId: string): StoredEvent | undefined;
+  insertToken(row: EnrollToken): void;
+  tokenByHash(hash: string): EnrollToken | undefined;
+  listTokens(tenantId: string): EnrollToken[];
+  markTokenUsed(id: string, at: string): void;
+  updateToken(row: EnrollToken): void;
+  tryLease(name: string, holder: string, ttlMs: number, now?: number): boolean;
+  releaseLease(name: string, holder: string): void;
+  listGrants(tenantId: string): Grant[];
+  getGrant(id: string): Grant | undefined;
+  insertGrant(row: Grant): void;
+  updateGrant(row: Grant): void;
+  /** Clear a pending grant's approval token only if the hash still matches. One caller wins. */
+  consumeApprovalToken(hash: string): Grant | undefined;
+  grantByClient(endpointId: string, clientRequestId: string): Grant | undefined;
+  getDirectory(tenantId: string): DirectorySnapshot | undefined;
+  setDirectory(tenantId: string, snapshot: DirectorySnapshot): void;
+  listMemberships(memberId: string): Membership[];
+  membership(tenantId: string, memberId: string): Membership | undefined;
+  insertMembership(row: Membership): void;
+  claimToken(hash: string, at: string): EnrollToken | undefined;
+  listRecords(tenantId: string, kind: string): JsonRecord[];
+  putRecord(row: JsonRecord): void;
+  deleteRecord(id: string): void;
+}
+
+export class MemoryStore implements Store {
+  mode = "memory" as const;
+  tenants: Tenant[] = [];
+  endpoints: Endpoint[] = [];
+  policies: StoredPolicy[] = [];
+  devices: DeviceRow[] = [];
+  events: StoredEvent[] = [];
+  tokens: EnrollToken[] = [];
+  grants: Grant[] = [];
+  memberships: Membership[] = [];
+  directories = new Map<string, DirectorySnapshot>();
+  records: JsonRecord[] = [];
+  leases = new Map<string, { holder: string; expiresAt: number }>();
+  constructor(public demo: boolean) {}
+  ping() {}
+  tryLease(name: string, holder: string, ttlMs: number, now = Date.now()) {
+    const current = this.leases.get(name);
+    if (current && current.expiresAt > now && current.holder !== holder) return false;
+    this.leases.set(name, { holder, expiresAt: now + ttlMs });
+    return true;
+  }
+  releaseLease(name: string, holder: string) {
+    const current = this.leases.get(name);
+    if (current?.holder === holder) this.leases.delete(name);
+  }
+  listTenants() { return [...this.tenants]; }
+  getTenant(id: string) { return this.tenants.find((row) => row.id === id); }
+  insertTenant(row: Tenant) { this.tenants.push(row); }
+  updateTenant(row: Tenant) { this.tenants = this.tenants.map((item) => item.id === row.id ? row : item); }
+  listEndpoints(tenantId: string) { return this.endpoints.filter((row) => row.tenantId === tenantId); }
+  getEndpoint(id: string) { return this.endpoints.find((row) => row.id === id); }
+  endpointByToken(hash: string) { return this.endpoints.find((row) => row.tokenHash === hash); }
+  endpointByCert(fingerprint: string) { return this.endpoints.find((row) => row.certFingerprint === fingerprint); }
+  insertEndpoint(row: Endpoint) { this.endpoints.push(row); }
+  updateEndpoint(row: Endpoint) { this.endpoints = this.endpoints.map((item) => item.id === row.id ? row : item); }
+  listPolicies(tenantId: string) { return this.policies.filter((row) => row.tenantId === tenantId); }
+  getPolicy(id: string) { return this.policies.find((row) => row.id === id); }
+  insertPolicy(row: StoredPolicy) { this.policies.push(row); }
+  updatePolicy(row: StoredPolicy) { this.policies = this.policies.map((item) => item.id === row.id ? row : item); }
+  listDevices(tenantId: string) { return this.devices.filter((row) => row.tenantId === tenantId); }
+  upsertDevice(row: DeviceRow) {
+    const index = this.devices.findIndex((item) => item.tenantId === row.tenantId && item.endpointId === row.endpointId && item.vendorId === row.vendorId && item.productId === row.productId && item.serial === row.serial);
+    if (index >= 0) {
+      const prev = this.devices[index];
+      this.devices[index] = { ...prev, ...row, id: prev.id, encrypted: row.encrypted !== undefined ? row.encrypted : prev.encrypted };
+    }
+    else this.devices.push(row);
+  }
+  listEvents(tenantId: string) { return this.events.filter((row) => row.tenantId === tenantId).sort((a, b) => a.seq - b.seq); }
+  lastEvent(tenantId: string) {
+    const rows = this.listEvents(tenantId);
+    return rows[rows.length - 1];
+  }
+  insertEvent(row: StoredEvent) {
+    if (this.events.some((event) => event.tenantId === row.tenantId && event.seq === row.seq)) throw new Error("duplicate sequence");
+    this.events.push(row);
+  }
+  eventByClient(endpointId: string, clientEventId: string) {
+    if (!clientEventId) return undefined;
+    return this.events.find((row) => row.endpointId === endpointId && row.clientEventId === clientEventId);
+  }
+  insertToken(row: EnrollToken) { this.tokens.push(row); }
+  tokenByHash(hash: string) { return this.tokens.find((row) => row.tokenHash === hash); }
+  listTokens(tenantId: string) { return this.tokens.filter((row) => row.tenantId === tenantId); }
+  markTokenUsed(id: string, at: string) {
+    this.tokens = this.tokens.map((row) => row.id === id ? { ...row, usedAt: at } : row);
+  }
+  updateToken(row: EnrollToken) {
+    this.tokens = this.tokens.map((item) => item.id === row.id ? row : item);
+  }
+  claimToken(hash: string, at: string) {
+    const token = this.tokens.find((row) => row.tokenHash === hash);
+    if (!token || token.usedAt) return undefined;
+    token.usedAt = at;
+    return token;
+  }
+  listGrants(tenantId: string) { return this.grants.filter((row) => row.tenantId === tenantId); }
+  getGrant(id: string) { return this.grants.find((row) => row.id === id); }
+  insertGrant(row: Grant) { this.grants.push(row); }
+  updateGrant(row: Grant) { this.grants = this.grants.map((item) => item.id === row.id ? row : item); }
+  consumeApprovalToken(hash: string): Grant | undefined {
+    if (!hash) return undefined;
+    const index = this.grants.findIndex((grant) => grant.status === "pending" && sameHash(grant.approvalTokenHash, hash));
+    if (index < 0) return undefined;
+    const next = { ...this.grants[index], approvalTokenHash: "" };
+    this.grants[index] = next;
+    return next;
+  }
+  grantByClient(endpointId: string, clientRequestId: string) {
+    if (!clientRequestId) return undefined;
+    return this.grants.find((row) => row.endpointId === endpointId && row.clientRequestId === clientRequestId);
+  }
+  getDirectory(tenantId: string) { return this.directories.get(tenantId); }
+  setDirectory(tenantId: string, snapshot: DirectorySnapshot) { this.directories.set(tenantId, snapshot); }
+  listMemberships(memberId: string) { return this.memberships.filter((row) => row.memberId === memberId); }
+  membership(tenantId: string, memberId: string) { return this.memberships.find((row) => row.tenantId === tenantId && row.memberId === memberId); }
+  insertMembership(row: Membership) {
+    if (this.membership(row.tenantId, row.memberId)) return;
+    this.memberships.push(row);
+  }
+  listRecords(tenantId: string, kind: string) { return this.records.filter((row) => row.tenantId === tenantId && row.kind === kind); }
+  putRecord(row: JsonRecord) {
+    const index = this.records.findIndex((item) => item.id === row.id);
+    if (index >= 0 && this.records[index].tenantId !== row.tenantId) throw new RecordConflict();
+    if (index >= 0) this.records[index] = row;
+    else this.records.push(row);
+  }
+  deleteRecord(id: string) { this.records = this.records.filter((row) => row.id !== id); }
+}
+
+type Cache = { preview?: MemoryStore; prod?: Store };
+
+function cache(): Cache {
+  const g = globalThis as { __usbcStore?: Cache };
+  if (!g.__usbcStore) g.__usbcStore = {};
+  return g.__usbcStore;
+}
+
+export function memoryDemo(): MemoryStore {
+  const store = new MemoryStore(true);
+  seedDemo(store);
+  return store;
+}
+
+export function databaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.DATABASE_URL) return env.DATABASE_URL;
+  const host = env.PGHOST || "";
+  const user = env.PGUSER || "";
+  const password = env.PGPASSWORD || "";
+  const database = env.PGDATABASE || "";
+  if (!host || !user || !password || !database) return "";
+  const port = env.PGPORT || "5432";
+  const ssl = env.PGSSLMODE || "verify-full";
+  return `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}?sslmode=${encodeURIComponent(ssl)}`;
+}
+
+/** Preview always stays on the sample memory store, even when a database URL is present. */
+export function storeMode(stage: "preview" | "production", env: NodeJS.ProcessEnv = process.env): "memory" | "sqlite" | "postgres" {
+  if (stage === "preview") return "memory";
+  if (databaseUrl(env)) return "postgres";
+  if (env.DATA_DIR) return "sqlite";
+  return "memory";
+}
+
+export async function storeFor(stage: "preview" | "production"): Promise<Store> {
+  const box = cache();
+  const mode = storeMode(stage);
+  if (mode === "memory") {
+    if (!box.preview) box.preview = memoryDemo();
+    return box.preview;
+  }
+  if (!box.prod) {
+    box.prod = mode === "postgres" ? (await import("./pg-store.js")).openPostgres(databaseUrl()) : await openSqlite(process.env.DATA_DIR || "");
+  }
+  return box.prod;
+}
+
+export async function openSqlite(dir: string): Promise<Store> {
+  mkdirSync(dir, { recursive: true });
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path.join(dir, "guard.sqlite"));
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS endpoints (id TEXT PRIMARY KEY, tenant_id TEXT, token_hash TEXT, cert_fp TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS policies (id TEXT PRIMARY KEY, tenant_id TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, tenant_id TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT, endpoint_id TEXT, client_event_id TEXT, seq INTEGER, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, tenant_id TEXT, token_hash TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, tenant_id TEXT, endpoint_id TEXT, client_request_id TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS directories (tenant_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, tenant_id TEXT, member_id TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS records_tenant_kind ON records (tenant_id, kind);
+    CREATE UNIQUE INDEX IF NOT EXISTS events_tenant_seq_uq ON events (tenant_id, seq);
+  `);
+  const store = new SqliteStore(db);
+  if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
+  return store;
+}
+
+type Stmt = { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown[]; run(...args: unknown[]): unknown };
+
+class SqliteStore implements Store {
+  mode = "sqlite" as const;
+  demo = true;
+  constructor(private db: { prepare(sql: string): Stmt; exec(sql: string): void }) {}
+  ping() { this.db.prepare("SELECT 1").get(); }
+  tryLease(name: string, holder: string, ttlMs: number, now = Date.now()) {
+    this.db.prepare("DELETE FROM leases WHERE expires_at <= ?").run(now);
+    const current = this.db.prepare("SELECT holder, expires_at FROM leases WHERE name = ?").get(name) as { holder: string; expires_at: number } | undefined;
+    if (current && current.expires_at > now && current.holder !== holder) return false;
+    this.db.prepare("INSERT INTO leases (name, holder, expires_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at").run(name, holder, now + ttlMs);
+    return true;
+  }
+  releaseLease(name: string, holder: string) {
+    this.db.prepare("DELETE FROM leases WHERE name = ? AND holder = ?").run(name, holder);
+  }
+  private rows<T>(sql: string, ...args: unknown[]): T[] {
+    return this.db.prepare(sql).all(...args).map((row) => JSON.parse((row as { json: string }).json) as T);
+  }
+  private one<T>(sql: string, ...args: unknown[]): T | undefined {
+    const row = this.db.prepare(sql).get(...args) as { json: string } | undefined;
+    return row ? JSON.parse(row.json) as T : undefined;
+  }
+  listTenants() { return this.rows<Tenant>("SELECT json FROM tenants ORDER BY json"); }
+  getTenant(id: string) { return this.one<Tenant>("SELECT json FROM tenants WHERE id = ?", id); }
+  insertTenant(row: Tenant) { this.db.prepare("INSERT INTO tenants (id, json) VALUES (?, ?)").run(row.id, JSON.stringify(row)); }
+  updateTenant(row: Tenant) { this.db.prepare("UPDATE tenants SET json = ? WHERE id = ?").run(JSON.stringify(row), row.id); }
+  listEndpoints(tenantId: string) { return this.rows<Endpoint>("SELECT json FROM endpoints WHERE tenant_id = ?", tenantId); }
+  getEndpoint(id: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE id = ?", id); }
+  endpointByToken(hash: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE token_hash = ?", hash); }
+  endpointByCert(fingerprint: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE cert_fp = ?", fingerprint); }
+  insertEndpoint(row: Endpoint) {
+    this.db.prepare("INSERT INTO endpoints (id, tenant_id, token_hash, cert_fp, json) VALUES (?, ?, ?, ?, ?)").run(row.id, row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row));
+  }
+  updateEndpoint(row: Endpoint) {
+    this.db.prepare("UPDATE endpoints SET tenant_id = ?, token_hash = ?, cert_fp = ?, json = ? WHERE id = ?").run(row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row), row.id);
+  }
+  listPolicies(tenantId: string) { return this.rows<StoredPolicy>("SELECT json FROM policies WHERE tenant_id = ?", tenantId); }
+  getPolicy(id: string) { return this.one<StoredPolicy>("SELECT json FROM policies WHERE id = ?", id); }
+  insertPolicy(row: StoredPolicy) { this.db.prepare("INSERT INTO policies (id, tenant_id, json) VALUES (?, ?, ?)").run(row.id, row.tenantId, JSON.stringify(row)); }
+  updatePolicy(row: StoredPolicy) { this.db.prepare("UPDATE policies SET json = ? WHERE id = ?").run(JSON.stringify(row), row.id); }
+  listDevices(tenantId: string) { return this.rows<DeviceRow>("SELECT json FROM devices WHERE tenant_id = ?", tenantId); }
+  upsertDevice(row: DeviceRow) {
+    const existing = this.listDevices(row.tenantId).find((item) => item.endpointId === row.endpointId && item.vendorId === row.vendorId && item.productId === row.productId && item.serial === row.serial);
+    if (existing) {
+      const next = { ...existing, ...row, id: existing.id, encrypted: row.encrypted !== undefined ? row.encrypted : existing.encrypted };
+      this.db.prepare("UPDATE devices SET json = ? WHERE id = ?").run(JSON.stringify(next), existing.id);
+    } else {
+      this.db.prepare("INSERT INTO devices (id, tenant_id, json) VALUES (?, ?, ?)").run(row.id, row.tenantId, JSON.stringify(row));
+    }
+  }
+  listEvents(tenantId: string) { return this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = ? ORDER BY seq", tenantId); }
+  lastEvent(tenantId: string) {
+    return this.one<StoredEvent>("SELECT json FROM events WHERE tenant_id = ? ORDER BY seq DESC LIMIT 1", tenantId);
+  }
+  insertEvent(row: StoredEvent) {
+    this.db.prepare("INSERT INTO events (tenant_id, endpoint_id, client_event_id, seq, json) VALUES (?, ?, ?, ?, ?)").run(row.tenantId, row.endpointId, row.clientEventId, row.seq, JSON.stringify(row));
+  }
+  eventByClient(endpointId: string, clientEventId: string) {
+    if (!clientEventId) return undefined;
+    return this.one<StoredEvent>("SELECT json FROM events WHERE endpoint_id = ? AND client_event_id = ?", endpointId, clientEventId);
+  }
+  insertToken(row: EnrollToken) { this.db.prepare("INSERT INTO tokens (id, tenant_id, token_hash, json) VALUES (?, ?, ?, ?)").run(row.id, row.tenantId, row.tokenHash, JSON.stringify(row)); }
+  tokenByHash(hash: string) { return this.one<EnrollToken>("SELECT json FROM tokens WHERE token_hash = ?", hash); }
+  listTokens(tenantId: string) { return this.rows<EnrollToken>("SELECT json FROM tokens WHERE tenant_id = ?", tenantId); }
+  markTokenUsed(id: string, at: string) {
+    const row = this.one<EnrollToken>("SELECT json FROM tokens WHERE id = ?", id);
+    if (!row) return;
+    row.usedAt = at;
+    this.db.prepare("UPDATE tokens SET json = ? WHERE id = ?").run(JSON.stringify(row), id);
+  }
+  updateToken(row: EnrollToken) {
+    this.db.prepare("UPDATE tokens SET json = ? WHERE id = ?").run(JSON.stringify(row), row.id);
+  }
+  claimToken(hash: string, at: string) {
+    const result = this.db.prepare("UPDATE tokens SET json = json_set(json, '$.usedAt', ?) WHERE token_hash = ? AND coalesce(json_extract(json, '$.usedAt'), '') = ''").run(at, hash) as { changes?: number };
+    if (!result?.changes) return undefined;
+    return this.tokenByHash(hash);
+  }
+  listMemberships(memberId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE member_id = ?", memberId); }
+  membership(tenantId: string, memberId: string) { return this.one<Membership>("SELECT json FROM memberships WHERE tenant_id = ? AND member_id = ?", tenantId, memberId); }
+  insertMembership(row: Membership) {
+    if (this.membership(row.tenantId, row.memberId)) return;
+    this.db.prepare("INSERT INTO memberships (id, tenant_id, member_id, json) VALUES (?, ?, ?, ?)").run(row.id, row.tenantId, row.memberId, JSON.stringify(row));
+  }
+  listGrants(tenantId: string) { return this.rows<Grant>("SELECT json FROM grants WHERE tenant_id = ?", tenantId); }
+  getGrant(id: string) { return this.one<Grant>("SELECT json FROM grants WHERE id = ?", id); }
+  insertGrant(row: Grant) {
+    this.db.prepare("INSERT INTO grants (id, tenant_id, endpoint_id, client_request_id, json) VALUES (?, ?, ?, ?, ?)").run(row.id, row.tenantId, row.endpointId, row.clientRequestId, JSON.stringify(row));
+  }
+  updateGrant(row: Grant) { this.db.prepare("UPDATE grants SET json = ? WHERE id = ?").run(JSON.stringify(row), row.id); }
+  consumeApprovalToken(hash: string): Grant | undefined {
+    if (!hash) return undefined;
+    return this.one<Grant>(
+      `UPDATE grants
+       SET json = json_set(json, '$.approvalTokenHash', '')
+       WHERE id = (
+         SELECT id FROM grants
+         WHERE json_extract(json, '$.status') = 'pending'
+           AND json_extract(json, '$.approvalTokenHash') = ?
+         LIMIT 1
+       )
+       AND json_extract(json, '$.status') = 'pending'
+       AND json_extract(json, '$.approvalTokenHash') = ?
+       RETURNING json`,
+      hash,
+      hash,
+    );
+  }
+  grantByClient(endpointId: string, clientRequestId: string) {
+    if (!clientRequestId) return undefined;
+    return this.one<Grant>("SELECT json FROM grants WHERE endpoint_id = ? AND client_request_id = ?", endpointId, clientRequestId);
+  }
+  getDirectory(tenantId: string) { return this.one<DirectorySnapshot>("SELECT json FROM directories WHERE tenant_id = ?", tenantId); }
+  setDirectory(tenantId: string, snapshot: DirectorySnapshot) {
+    this.db.prepare("INSERT INTO directories (tenant_id, json) VALUES (?, ?) ON CONFLICT(tenant_id) DO UPDATE SET json = excluded.json").run(tenantId, JSON.stringify(snapshot));
+  }
+  listRecords(tenantId: string, kind: string) {
+    return this.db.prepare("SELECT id, tenant_id, kind, json FROM records WHERE tenant_id = ? AND kind = ?").all(tenantId, kind).map((row) => readRecord(row as { id: string; tenant_id: string; kind: string; json: string }));
+  }
+  putRecord(row: JsonRecord) {
+    const existing = this.db.prepare("SELECT tenant_id FROM records WHERE id = ?").get(row.id) as { tenant_id: string } | undefined;
+    if (existing && existing.tenant_id !== row.tenantId) throw new RecordConflict();
+    this.db.prepare("INSERT INTO records (id, tenant_id, kind, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, json = excluded.json WHERE records.tenant_id = excluded.tenant_id").run(row.id, row.tenantId, row.kind, JSON.stringify(row.json));
+  }
+  deleteRecord(id: string) { this.db.prepare("DELETE FROM records WHERE id = ?").run(id); }
+}
+
+function readRecord(row: { id: string; tenant_id: string; kind: string; json: string }): JsonRecord {
+  return { id: row.id, tenantId: row.tenant_id, kind: row.kind, json: JSON.parse(row.json) as unknown };
+}
+
+function sameHash(stored: string | undefined, hash: string): boolean {
+  if (!stored || stored.length !== hash.length) return false;
+  return timingSafeEqual(Buffer.from(stored), Buffer.from(hash));
+}

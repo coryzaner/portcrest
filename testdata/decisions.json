@@ -1,0 +1,223 @@
+[
+  {
+    "name": "storage with no rule is blocked",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "YARD-1", "class": "storage", "name": "Yard USB stick" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default for removable storage" }
+  },
+  {
+    "name": "matching allow rule wins",
+    "policy": { "usb": { "defaultAction": "block", "rules": [{ "id": "rule_archive", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "NW-ARCH-001", "class": "storage", "comment": "archive" }] } },
+    "device": { "vendorId": "0x1A2B", "productId": "1001", "serial": "NW-ARCH-001", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "rule_archive", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "serial outranks vendor",
+    "policy": { "usb": { "defaultAction": "block", "rules": [
+      { "id": "vendor", "action": "allow", "vendorId": "1a2b", "productId": "", "serial": "", "class": "", "comment": "" },
+      { "id": "serial", "action": "block", "vendorId": "1a2b", "productId": "", "serial": "XYZ", "class": "", "comment": "" }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "XYZ", "class": "storage" },
+    "want": { "action": "block", "ruleId": "serial", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "equal score block beats allow",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [
+      { "id": "allow", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "", "class": "", "comment": "" },
+      { "id": "block", "action": "block", "vendorId": "1a2b", "productId": "1001", "serial": "", "class": "", "comment": "" }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "A", "class": "storage" },
+    "want": { "action": "block", "ruleId": "block", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "equal score and action keeps the earlier rule",
+    "policy": { "usb": { "defaultAction": "block", "rules": [
+      { "id": "first", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "", "class": "", "comment": "" },
+      { "id": "second", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "", "class": "", "comment": "" }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "A", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "first", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "empty rule is ignored",
+    "policy": { "usb": { "defaultAction": "block", "rules": [{ "id": "empty", "action": "allow", "vendorId": "", "productId": "", "serial": "", "class": "", "comment": "" }] } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "X", "class": "storage" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default for removable storage" }
+  },
+  {
+    "name": "bad vendor id is ignored",
+    "policy": { "usb": { "defaultAction": "block", "rules": [{ "id": "bad", "action": "allow", "vendorId": "zzzz", "productId": "1001", "serial": "", "class": "", "comment": "" }] } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "X", "class": "storage" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default for removable storage" }
+  },
+  {
+    "name": "baseline keyboard is allowed",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] }, "channels": { "keyboard": "block" } },
+    "device": { "vendorId": "046d", "productId": "c31c", "serial": "KB", "class": "keyboard", "baseline": true },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "confirmed console keyboard" }
+  },
+  {
+    "name": "explicit keyboard rule beats the baseline",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [{ "id": "kb", "action": "block", "vendorId": "", "productId": "", "serial": "", "class": "keyboard", "comment": "" }] } },
+    "device": { "vendorId": "046d", "productId": "c31c", "serial": "KB", "class": "keyboard", "baseline": true },
+    "want": { "action": "block", "ruleId": "kb", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "new keyboard follows the keyboard policy",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "channels": { "keyboard": "block" } },
+    "device": { "vendorId": "abcd", "productId": "0001", "serial": "DUCK", "class": "keyboard", "baseline": false },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "keyboard policy" }
+  },
+  {
+    "name": "phone default is block",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "22aa", "productId": "0101", "serial": "PHONE", "class": "mtp" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "printer default is allow",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] } },
+    "device": { "vendorId": "04b8", "productId": "0001", "serial": "PR", "class": "printer" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "wifi can be blocked explicitly",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] }, "channels": { "wifi": "block" } },
+    "device": { "vendorId": "", "productId": "", "serial": "", "class": "wifi" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "other devices are allowed",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] } },
+    "device": { "vendorId": "1f90", "productId": "2201", "serial": "KEY", "class": "hid" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default allow" }
+  },
+  {
+    "name": "plaintext drive is blocked when encryption is required",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "requireEncryption": true, "blockExecution": false, "readOnly": false } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "class": "storage", "encrypted": false },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "encryption required" }
+  },
+  {
+    "name": "encryption block still stops programs when that option is on",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "requireEncryption": true, "blockExecution": true } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "PLAIN", "class": "storage", "encrypted": false },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": true, "reason": "encryption required" }
+  },
+  {
+    "name": "unknown encryption is read-only",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "requireEncryption": true, "blockExecution": true } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "MAYBE", "class": "storage", "encrypted": null },
+    "want": { "action": "allow", "ruleId": "", "readOnly": true, "noExec": true, "reason": "encryption unknown; write denied" }
+  },
+  {
+    "name": "encrypted drive can be written and programs stay blocked",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "requireEncryption": true, "blockExecution": true } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "LUKS", "class": "storage", "encrypted": true },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": true, "reason": "default for removable storage" }
+  },
+  {
+    "name": "read-only and no execution apply to an allowed drive",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "readOnly": true, "blockExecution": true } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "RO", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": true, "noExec": true, "reason": "default for removable storage" }
+  },
+  {
+    "name": "omitted booleans stay off",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "X", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default for removable storage" }
+  },
+  {
+    "name": "unknown action fails closed",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [{ "id": "odd", "action": "permit", "vendorId": "0b0d", "productId": "5501", "serial": "", "class": "", "comment": "" }] } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "X", "class": "storage" },
+    "want": { "action": "block", "ruleId": "odd", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "short ids are padded",
+    "policy": { "usb": { "defaultAction": "block", "rules": [{ "id": "pad", "action": "allow", "vendorId": "ab", "productId": "1", "serial": "", "class": "storage", "comment": "" }] } },
+    "device": { "vendorId": "00ab", "productId": "0001", "serial": "", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "pad", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "audit remains audit when the drive is read-only",
+    "policy": { "usb": { "defaultAction": "audit", "rules": [] }, "removable": { "readOnly": true } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "A", "class": "storage" },
+    "want": { "action": "audit", "ruleId": "", "readOnly": true, "noExec": false, "reason": "default for removable storage" }
+  },
+  {
+    "name": "usb network is blocked",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "N", "class": "usbnetwork" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "vendor specific devices are recorded",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "V", "class": "vendor" },
+    "want": { "action": "audit", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "serial devices are recorded",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "S", "class": "serial" },
+    "want": { "action": "audit", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "adb is blocked",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "A", "class": "adb" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "ptp follows the phone policy",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] } },
+    "device": { "vendorId": "1111", "productId": "2222", "serial": "P", "class": "ptp" },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": false, "reason": "channel policy" }
+  },
+  {
+    "name": "a mouse is allowed",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] } },
+    "device": { "vendorId": "046d", "productId": "c077", "serial": "M", "class": "mouse" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default allow" }
+  },
+  {
+    "name": "a security key is allowed",
+    "policy": { "usb": { "defaultAction": "block", "rules": [] } },
+    "device": { "vendorId": "1050", "productId": "0407", "serial": "Y", "class": "fido" },
+    "want": { "action": "allow", "ruleId": "", "readOnly": false, "noExec": false, "reason": "default allow" }
+  },
+  {
+    "name": "vendor and product beat a class rule",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [
+      { "id": "class", "action": "allow", "vendorId": "", "productId": "", "serial": "", "class": "storage", "comment": "" },
+      { "id": "ids", "action": "block", "vendorId": "1a2b", "productId": "1001", "serial": "", "class": "", "comment": "" }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "A", "class": "storage" },
+    "want": { "action": "block", "ruleId": "ids", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "prefix serial is read-only",
+    "policy": { "usb": { "defaultAction": "block", "rules": [
+      { "id": "pre", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "NW-", "class": "", "comment": "", "match": "prefix", "readOnly": true }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "NW-ARCH-001", "class": "storage" },
+    "want": { "action": "allow", "ruleId": "pre", "readOnly": true, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "exact serial beats a prefix",
+    "policy": { "usb": { "defaultAction": "block", "rules": [
+      { "id": "pre", "action": "allow", "vendorId": "1a2b", "productId": "1001", "serial": "NW-", "class": "", "comment": "", "match": "prefix" },
+      { "id": "exact", "action": "block", "vendorId": "1a2b", "productId": "1001", "serial": "NW-ARCH-001", "class": "", "comment": "", "match": "exact" }
+    ] } },
+    "device": { "vendorId": "1a2b", "productId": "1001", "serial": "NW-ARCH-001", "class": "storage" },
+    "want": { "action": "block", "ruleId": "exact", "readOnly": false, "noExec": false, "reason": "usb rule" }
+  },
+  {
+    "name": "unknown encryption can be a block",
+    "policy": { "usb": { "defaultAction": "allow", "rules": [] }, "removable": { "requireEncryption": true, "blockExecution": true, "encryptionUnknown": "block" } },
+    "device": { "vendorId": "0b0d", "productId": "5501", "serial": "MAYBE", "class": "storage", "encrypted": null },
+    "want": { "action": "block", "ruleId": "", "readOnly": false, "noExec": true, "reason": "encryption required" }
+  }
+]

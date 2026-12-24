@@ -1,0 +1,19 @@
+[Unit]
+Description=USB Control agent
+After=network-online.target
+Wants=network-online.target clamav-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/usbcontrol-agent run --server https://127.0.0.1:8443 --ca /etc/usb-control/ca.crt --data /var/lib/usb-control --udev-rules /etc/udev/rules.d/99-usbcontrol.rules
+Restart=always
+RestartSec=5
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/usb-control /etc/udev/rules.d /sys
+
+[Install]
+WantedBy=multi-user.target

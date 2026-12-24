@@ -1,0 +1,200 @@
+export type Action = "allow" | "block" | "audit";
+
+export type SerialMatch = "exact" | "prefix";
+
+export type USBRule = {
+  id: string;
+  action: Action;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  class: string;
+  comment: string;
+  /** Prefix matches the start of the serial. Omitted means exact. */
+  match?: SerialMatch;
+  /** Storage allow/audit rules can mount read-only. */
+  readOnly?: boolean;
+};
+
+export type ScopeKind = "all" | "groups" | "intune-enrolled" | "intune-compliant" | "not-intune";
+
+export type StorageAccess = "block" | "read" | "write" | "audit";
+
+export type StorageGroup = {
+  id: string;
+  groupId: string;
+  access: "read" | "write";
+};
+
+export type ExceptionKind = "user" | "device" | "computer";
+export type ExceptionAccess = "allow" | "read" | "deny";
+
+/** A first-class exception. Allow means read and write. Scan exempt is only honored on a device exception. */
+export type AccessException = {
+  id: string;
+  kind: ExceptionKind;
+  access: ExceptionAccess;
+  upn: string;
+  sid: string;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  limitGroupIds: string[];
+  limitUsers: string[];
+  endpointId: string;
+  hostname: string;
+  scanExempt: boolean;
+  /** Admin-only. A device exception with this set can be used when encryption is required. */
+  encryptionExempt: boolean;
+  owner: string;
+  reason: string;
+  expiresAt: string;
+  createdAt: string;
+  expiryNoted: boolean;
+};
+
+export type CatalogEntry = {
+  id: string;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  class: string;
+  comment: string;
+};
+
+export type ScanSettings = {
+  maxSignatureAgeHours: number;
+  yaraEnabled: boolean;
+  yaraRules: string;
+  /** When set, removable storage stays blocked until an open-source scan is clean. */
+  forceBeforeMount: boolean;
+};
+
+export type ScanExceptionKind = "serial" | "sha256" | "path" | "user" | "group";
+
+/** An audited bypass. Creating one is logged, and applying one is logged again. */
+export type ScanException = {
+  id: string;
+  kind: ScanExceptionKind;
+  serial: string;
+  sha256: string;
+  pathPattern: string;
+  upn: string;
+  groupId: string;
+  owner: string;
+  reason: string;
+  expiresAt: string;
+  createdAt: string;
+};
+
+export type DlpAction = "block" | "audit";
+export type DlpKind = "purview-label" | "credit-card" | "password" | "private-key" | "aws-token" | "github-token" | "api-token" | "ssn" | "email";
+
+export type DlpRule = {
+  id: string;
+  kind: DlpKind;
+  enabled: boolean;
+  action: DlpAction;
+  labelName: string;
+  labelGuid: string;
+  name: string;
+};
+
+export type EncryptedContainerAction = "block" | "audit" | "off";
+
+export type DlpSettings = {
+  enabled: boolean;
+  rules: DlpRule[];
+  encryptedContainers?: EncryptedContainerAction;
+};
+
+export type ApprovalRoute = "security" | "manager" | "manager-then-security";
+export type UnknownRisk = "allow" | "readOnly" | "block";
+
+export type RiskPolicy = {
+  enabled: boolean;
+  blockUserRiskAt: "high" | "medium";
+  blockNoncompliantDevice: boolean;
+  unknownRisk: UnknownRisk;
+};
+
+export type PolicyDocument = {
+  usb: { defaultAction: Action; rules: USBRule[] };
+  removable: { blockExecution: boolean; readOnly: boolean; requireEncryption: boolean; encryptionUnknown: "readOnly" | "block" };
+  channels: {
+    printer: Action;
+    wifi: Action;
+    bluetooth: Action;
+    camera: Action;
+    mtp: Action;
+    keyboard: Action;
+    usbNetwork: Action;
+    vendor: Action;
+    serial: Action;
+    adb: Action;
+  };
+  storage: { defaultAccess: StorageAccess; groups: StorageGroup[] };
+  exceptions: AccessException[];
+  catalog: CatalogEntry[];
+  scan: ScanSettings;
+  scanExceptions: ScanException[];
+  dlp: DlpSettings;
+  scope: { kind: ScopeKind; groupIds: string[] };
+  jit: { enabled: boolean; maxMinutes: number; approverGroupId: string; approval: ApprovalRoute };
+  risk: RiskPolicy;
+};
+
+export type Device = {
+  vendorId: string;
+  productId: string;
+  serial: string;
+  class: string;
+  name?: string;
+  instancePath?: string;
+  mountPoint?: string;
+  volumeId?: string;
+  /** null or omitted means the agent could not tell. */
+  encrypted?: boolean | null;
+  baseline?: boolean;
+};
+
+export type Decision = {
+  action: Action;
+  ruleId: string;
+  readOnly: boolean;
+  noExec: boolean;
+  reason: string;
+};
+
+export type IntuneState = "not_enrolled" | "compliant" | "noncompliant" | "unknown";
+
+export type ManagementSource = "intune" | "agent";
+
+export type EndpointFacts = {
+  groupIds: string[];
+  intune: IntuneState;
+};
+
+export type StoredPolicy = {
+  id: string;
+  tenantId: string;
+  name: string;
+  priority: number;
+  version: number;
+  updatedAt: string;
+  document: PolicyDocument;
+  archived?: boolean;
+};
+
+export type GrantView = {
+  id: string;
+  vendorId: string;
+  productId: string;
+  serial: string;
+  class: string;
+  expiresAt: string;
+  reason?: string;
+  subjectUpn?: string;
+  subjectSid?: string;
+  access?: "read" | "write";
+};

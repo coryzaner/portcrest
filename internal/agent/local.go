@@ -1,0 +1,124 @@
+package agent
+
+import (
+	"os"
+	"strings"
+	"time"
+
+	"usbcontrol.dev/agent/internal/client"
+	"usbcontrol.dev/agent/internal/ipc"
+	"usbcontrol.dev/agent/internal/platform"
+	"usbcontrol.dev/agent/internal/policy"
+)
+
+func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
+	var enforcer platform.Enforcer
+	if len(enforcers) > 0 {
+		enforcer = enforcers[0]
+	}
+	return func(_ ipc.Peer, req ipc.Request) ipc.Response {
+		switch req.Op {
+		case "status", "scan-status":
+			return localStatus(dir)
+		case "request":
+			return localRequest(dir, req)
+		case "unlock":
+			return localUnlock(dir, req)
+		case "sync":
+			return localSync(dir, enforcer)
+		default:
+			return ipc.Response{OK: false, Error: "That request was not recognized."}
+		}
+	}
+}
+
+func localStatus(dir string) ipc.Response {
+	state, err := Load(dir)
+	if err != nil || state.EndpointID == "" {
+		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
+	}
+	host, _ := os.Hostname()
+	runtime := LoadRuntime(dir)
+	resp := ipc.Response{
+		OK: true, EndpointID: state.EndpointID, Hostname: host, Detail: "enrolled",
+		DryRun: runtime.DryRun, ConsoleURL: runtime.ConsoleURL,
+		PolicyVersion: state.AppliedPolicyVersion, PolicyHash: state.AppliedPolicyHash,
+	}
+	if status, err := client.ReadStatus(dir); err == nil {
+		resp.ScanPhase = status.Phase
+		resp.ScanMessage = status.Message
+		resp.ScanOutcome = status.Outcome
+		resp.ScanThreat = status.Threat
+		resp.ScanProgress = status.Progress
+	}
+	return resp
+}
+
+func localRequest(dir string, req ipc.Request) ipc.Response {
+	state, err := Load(dir)
+	if err != nil {
+		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		return ipc.Response{OK: false, Error: "Add a short reason so an admin knows why this is needed."}
+	}
+	user, ok := consoleUser(req.SubjectUPN, req.SubjectSID)
+	if !ok {
+		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
+	}
+	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: req.Name}
+	if err := clientFrom(state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user); err != nil {
+		return ipc.Response{OK: false, Error: err.Error()}
+	}
+	return ipc.Response{OK: true, Detail: "Request submitted."}
+}
+
+func localUnlock(dir string, req ipc.Request) ipc.Response {
+	state, err := Load(dir)
+	if err != nil {
+		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
+	}
+	user, ok := consoleUser(req.SubjectUPN, req.SubjectSID)
+	if !ok {
+		return ipc.Response{OK: false, Error: "Sign in on this computer before using an unlock code."}
+	}
+	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName}
+	until, err := ApplyUnlock(dir, req.Code, device, user, time.Now())
+	if err != nil {
+		return ipc.Response{OK: false, Error: err.Error()}
+	}
+	_ = clientFrom(state).ReportUnlock(req.Code, device)
+	return ipc.Response{OK: true, ExpiresAt: until, Detail: "Unlocked."}
+}
+
+func consoleUser(upn, sid string) (policy.AccessUser, bool) {
+	var active []policy.AccessUser
+	for _, user := range platform.ReadSessions() {
+		if user.Locked || (strings.TrimSpace(user.UPN) == "" && strings.TrimSpace(user.SID) == "") {
+			continue
+		}
+		active = append(active, user)
+	}
+	if strings.TrimSpace(upn) == "" && strings.TrimSpace(sid) == "" {
+		if len(active) == 0 {
+			return policy.AccessUser{}, false
+		}
+		return active[0], true
+	}
+	for _, user := range active {
+		if upn != "" && strings.EqualFold(user.UPN, upn) {
+			return user, true
+		}
+		if sid != "" && strings.EqualFold(user.SID, sid) {
+			return user, true
+		}
+	}
+	return policy.AccessUser{}, false
+}
+
+func clientFrom(state State) *client.Client {
+	return &client.Client{
+		Server: state.Server, Token: state.Token, CAFile: state.CAFile, CAPEM: state.CAPEM,
+		CertPEM: state.CertPEM, KeyPEM: state.KeyPEM, SystemRoots: state.SystemRoots,
+	}
+}

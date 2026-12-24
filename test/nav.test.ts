@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { isCurrent, managerMayOpen, requesterMayOpen, visibleNav } from "../components/ops/nav.js";
+
+test("sidebar active state follows the current route", () => {
+  assert.equal(isCurrent("/integrations", "/integrations"), true);
+  assert.equal(isCurrent("/integrations", "/directory"), false);
+  assert.equal(isCurrent("/directory", "/directory"), true);
+  assert.equal(isCurrent("/directory", "/integrations"), false);
+  assert.equal(isCurrent("/scans", "/scans"), true);
+  assert.equal(isCurrent("/av-scans", "/scans"), true);
+  assert.equal(isCurrent("/endpoints/ep_lab_win", "/endpoints"), true);
+  assert.equal(isCurrent("/sync", "/endpoints"), true);
+  assert.equal(isCurrent("/insights", "/usage"), true);
+  assert.equal(isCurrent("/policies/pol_lab", "/policies"), true);
+  assert.equal(isCurrent("/policy/simulate", "/policies"), false);
+  assert.equal(isCurrent("/policy/simulate", "/policy/simulate"), true);
+  assert.equal(isCurrent("/policy", "/policies"), true);
+});
+
+test("requester navigation stays on My Access", () => {
+  const items = visibleNav("requester").flatMap((group) => group.items.map((item) => item.href));
+  assert.deepEqual(items, ["/my-access"]);
+  assert.equal(requesterMayOpen("/my-access"), true);
+  assert.equal(requesterMayOpen("/"), false);
+  assert.equal(requesterMayOpen("/investigations"), false);
+  assert.equal(requesterMayOpen("/reports"), false);
+  assert.equal(requesterMayOpen("/directory"), false);
+  assert.equal(managerMayOpen("/approvals"), true);
+});

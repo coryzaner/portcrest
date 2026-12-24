@@ -1,0 +1,15 @@
+USB Control runs ClamAV and YARA as separate programs. Their code is not linked into these binaries and is not vendored in this repository.
+
+ClamAV
+https://www.clamav.net/
+Copyright (C) Cisco Systems, Inc. and others
+License: GPL-2.0
+Source: https://github.com/Cisco-Talos/clamav
+
+YARA
+https://virustotal.github.io/yara/
+Copyright (c) 2013-2024 VirusTotal
+License: BSD-3-Clause
+Source: https://github.com/VirusTotal/yara
+
+Install those programs on the computer if you want the agent to call them. This project does not distribute their binaries.

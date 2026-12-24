@@ -1,0 +1,33 @@
+export const PAGE_NAMES: Record<string, string> = {
+  "/": "Dashboard",
+  "/approvals": "Approvals Queue",
+  "/my-access": "My Access",
+  "/access": "Temporary Access",
+  "/investigations": "Investigations",
+  "/policies": "Policies",
+  "/policy": "Policy",
+  "/policy/simulate": "Policy Simulator",
+  "/exceptions": "Exceptions",
+  "/scans": "AV Scans",
+  "/dlp": "DLP",
+  "/review": "Access Reviews",
+  "/endpoints": "Endpoints",
+  "/sync": "Endpoints",
+  "/devices": "USB Devices",
+  "/directory": "Directory",
+  "/onboarding": "Onboarding",
+  "/integrations": "Integrations & SIEM",
+  "/setup": "Enrollment",
+  "/executive": "Executive Summary",
+  "/reports": "Compliance & Reports",
+  "/usage": "Usage",
+  "/insights": "Usage",
+};
+
+export function pageNameFor(path: string): string {
+  if (PAGE_NAMES[path]) return PAGE_NAMES[path];
+  if (path.startsWith("/endpoints/")) return "Endpoint";
+  if (path.startsWith("/policies/")) return "Policy";
+  if (path.startsWith("/computers/")) return "Computer";
+  return "Console";
+}
