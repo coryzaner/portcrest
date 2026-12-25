@@ -91,6 +91,7 @@ var (
 	bannerLabel, modeLabel, hostLabel, endpointLabel            uintptr
 	enrollLabel, policyLabel, postureLabel, syncLabel           uintptr
 	rulesLabel, grantsLabel, requestsLabel, scanLabel           uintptr
+	updateLabel                                                 uintptr
 	activityList, reasonEdit, minutesBox, vendorEdit            uintptr
 	productEdit, serialEdit, classEdit, nameEdit                uintptr
 	unlockEdit, devicePicker, requestStatus, unlockStatus       uintptr
@@ -196,6 +197,7 @@ func createMainWindow(instance uintptr) {
 	syncLabel = labeled(mainHwnd, "Last sync", 0, 0, &overviewCtrls)
 	rulesLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Which policy applies: waiting for the agent service", 0, 0, 0, 10, 10, 0))
 	scanLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
+	updateLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Client: waiting for the agent service", 0, 0, 0, 10, 10, 0))
 	grantsLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Temporary access: none", 0, 0, 0, 10, 10, 0))
 	requestsLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Access requests: none", 0, 0, 0, 10, 10, 0))
 
@@ -342,8 +344,9 @@ func placeOverview() {
 	full := layout.Width - 2*layout.Margin
 	move(rulesLabel, boxAt(layout.Margin, y, full, tray.Scale(40, currentDPI)))
 	move(scanLabel, boxAt(layout.Margin, y+tray.Scale(44, currentDPI), full, tray.Scale(24, currentDPI)))
-	move(grantsLabel, boxAt(layout.Margin, y+tray.Scale(76, currentDPI), full, tray.Scale(56, currentDPI)))
-	move(requestsLabel, boxAt(layout.Margin, y+tray.Scale(140, currentDPI), full, tray.Scale(72, currentDPI)))
+	move(updateLabel, boxAt(layout.Margin, y+tray.Scale(68, currentDPI), full, tray.Scale(24, currentDPI)))
+	move(grantsLabel, boxAt(layout.Margin, y+tray.Scale(96, currentDPI), full, tray.Scale(56, currentDPI)))
+	move(requestsLabel, boxAt(layout.Margin, y+tray.Scale(160, currentDPI), full, tray.Scale(72, currentDPI)))
 }
 
 func placeLabeled(value uintptr, x, y, width int) {
@@ -516,6 +519,11 @@ func refreshMain() {
 		setText(rulesLabel, view.Detail)
 	}
 	setText(scanLabel, view.Scan)
+	if view.UpdateStatus != "" {
+		setText(updateLabel, "Client: "+view.UpdateStatus)
+	} else {
+		setText(updateLabel, "Client: waiting for the agent service")
+	}
 	setText(grantsLabel, grantSummary(view))
 	setText(requestsLabel, requestSummary(view))
 	setText(requestStatus, requestSummary(view))

@@ -67,11 +67,27 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 		}
 	}
 	flushSpool(OpenSpool(dir), source)
-	_ = source.Heartbeat(brand.Load().Version, "", nil, false, appliedFrom(*state))
+	applied := appliedFrom(*state)
+	update := LoadUpdateStatus(dir)
+	if applied == nil {
+		applied = &client.AppliedPolicy{}
+	}
+	applied.TrayVersion = update.TrayVersion
+	applied.UpdateStatus = update.Status
+	applied.UpdateError = update.Error
+	_ = source.Heartbeat(brand.Load().Version, "", nil, false, applied)
+	if bundle.Update != nil {
+		if downloader, ok := source.(updateDownloader); ok {
+			MaybeApplyUpdate(dir, state, downloader, bundle.Update)
+		}
+	}
+	update = LoadUpdateStatus(dir)
 	return ipc.Response{
 		OK: true, EndpointID: state.EndpointID, PolicyVersion: version, PolicyHash: hash,
 		Detail: fmt.Sprintf("Policy applied. Version %d.", version), SyncStatus: "Synced",
 		LastSyncAt: state.LastSyncAt, PolicyID: state.AppliedPolicyID, PolicyName: state.AppliedPolicyName,
+		AgentVersion: update.AgentVersion, TrayVersion: update.TrayVersion, TargetVersion: update.TargetVersion,
+		UpdateStatus: UpdateStatusLabel(update.AgentVersion, update.TargetVersion, update.Status, update.Error),
 	}
 }
 

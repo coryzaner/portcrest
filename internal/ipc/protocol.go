@@ -102,6 +102,10 @@ type Response struct {
 	Events         []TrayEvent   `json:"events,omitempty"`
 	Grants         []TrayGrant   `json:"grants,omitempty"`
 	Requests       []TrayRequest `json:"requests,omitempty"`
+	AgentVersion   string        `json:"agentVersion,omitempty"`
+	TrayVersion    string        `json:"trayVersion,omitempty"`
+	UpdateStatus   string        `json:"updateStatus,omitempty"`
+	TargetVersion  string        `json:"targetVersion,omitempty"`
 }
 
 type Handler func(Peer, Request) Response

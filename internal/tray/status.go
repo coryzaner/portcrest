@@ -32,6 +32,7 @@ type View struct {
 	Events         []ipc.TrayEvent
 	Grants         []ipc.TrayGrant
 	Requests       []ipc.TrayRequest
+	UpdateStatus   string
 }
 
 func FromResponse(resp ipc.Response, err error, console string) View {
@@ -83,6 +84,10 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 	if resp.Detail != "" {
 		detail += "\n" + resp.Detail
 	}
+	updateStatus := strings.TrimSpace(resp.UpdateStatus)
+	if updateStatus != "" {
+		detail += "\nClient: " + updateStatus
+	}
 	if console == "" {
 		console = strings.TrimSpace(resp.ConsoleURL)
 	}
@@ -109,6 +114,7 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 		Events:         resp.Events,
 		Grants:         resp.Grants,
 		Requests:       resp.Requests,
+		UpdateStatus:   updateStatus,
 	}
 }
 

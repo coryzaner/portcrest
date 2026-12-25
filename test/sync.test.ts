@@ -51,7 +51,7 @@ test("a matching heartbeat clears sync pending and a mismatch stays stale", () =
   service.heartbeat(store.getEndpoint("ep_lab_linux")!, { appliedPolicyHash: expected.expectedPolicyHash, appliedPolicyVersion: expected.expectedPolicyVersion, syncGeneration: expected.syncGeneration });
   const after = service.endpoints("ten_lab").find((row) => row.id === "ep_lab_linux");
   assert.equal(after?.syncStatus, "Synced");
-  assert.equal(after?.updateStatus, "Current");
+  assert.equal(after?.updateStatus, "Up to date");
   const offline = service.endpoints("ten_northwind").find((row) => row.id === "ep_nw_fs");
   assert.equal(offline?.syncStatus, "Offline");
   assert.equal(offline?.state, "offline");

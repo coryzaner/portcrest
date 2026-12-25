@@ -22,6 +22,10 @@ export type Tenant = {
   entraTenantId: string;
   adBaseDn: string;
   setupDismissed: boolean;
+  autoUpdateEnabled?: boolean;
+  updatePaused?: boolean;
+  targetVersion?: string;
+  minVersion?: string;
 };
 
 export type Endpoint = {
@@ -71,6 +75,12 @@ export type Endpoint = {
   assignedPolicyId?: string;
   /** Last policy-apply error reported by the agent. */
   applyError?: string;
+  trayVersion?: string;
+  desiredVersion?: string;
+  updateStatus?: string;
+  updateError?: string;
+  updateRequestedAt?: string;
+  lastUpdatedAt?: string;
 };
 
 export type Membership = {

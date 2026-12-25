@@ -37,6 +37,7 @@ import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } f
 import { DateRangeError } from "./date-range.js";
 import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
 import { policyFingerprint, syncStatus } from "./sync.js";
+import { buildUpdateManifest, normalizeUpdateStatus, publicUpdateLabel, readUpdateBinary, signUpdateManifest, type SignedUpdateManifest } from "./updates.js";
 import { filterUsage, topUsers, usageCsv, type UsageRow } from "./usage.js";
 import { dlpCsv, dlpEvents, insights, sanitizeSensitiveDetail, scanBoard, type ScanException } from "./wave2.js";
 import {
@@ -187,8 +188,13 @@ export class Service {
         os: row.os,
         osVersion: row.osVersion,
         agentVersion: row.agentVersion,
+        trayVersion: row.trayVersion || "",
         latestAgentVersion,
-        updateStatus: row.agentVersion === latestAgentVersion ? "Current" as const : "Update available" as const,
+        desiredVersion: row.desiredVersion || "",
+        updateError: row.updateError || "",
+        updateRequestedAt: row.updateRequestedAt || "",
+        lastUpdatedAt: row.lastUpdatedAt || "",
+        updateStatus: publicUpdateLabel({ agentVersion: row.agentVersion, trayVersion: row.trayVersion, targetVersion: latestAgentVersion, updateStatus: row.updateStatus }),
         lastSeenAt: row.lastSeenAt,
         online: Date.parse(row.lastSeenAt) >= onlineCutoff,
         intune: row.intune,
@@ -749,6 +755,7 @@ export class Service {
       version: expected.version, policyId: expected.policyId, policyName: expected.policyName, policyHash: expected.hash, syncGeneration: endpoint.syncGeneration || 0,
       policy: expected.document, grants, subjects, compliance: endpoint.intune || "",
       signatures: notice.signatures, yaraSignatures: notice.yaraSignatures,
+      update: this.agentUpdateManifest(endpoint),
     };
     return { ...snapshot, ...signCanonical(snapshot) };
   }
@@ -797,9 +804,29 @@ export class Service {
     return { stored: Math.min(devices.length, 200) };
   }
 
-  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; entraDeviceId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
+  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
     endpoint.lastSeenAt = nowIso();
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
+    if (info.trayVersion) endpoint.trayVersion = clip(info.trayVersion, 40);
+    const reported = normalizeUpdateStatus(info.updateStatus || "");
+    if (reported) {
+      const previous = endpoint.updateStatus || "";
+      endpoint.updateStatus = reported;
+      endpoint.updateError = reported === "failed" || reported === "rolled_back" ? clip(info.updateError || "", 300) : "";
+      if (reported === "succeeded" || reported === "up_to_date") {
+        endpoint.lastUpdatedAt = nowIso();
+        endpoint.updateRequestedAt = "";
+        endpoint.desiredVersion = "";
+        endpoint.updateError = "";
+      }
+      if (reported !== previous) {
+        if (reported === "succeeded") this.audit(endpoint.tenantId, endpoint.id, "agent.update.succeeded", "allow", endpoint.hostname, `${endpoint.hostname} updated to ${endpoint.agentVersion}`, {}, deviceBlank());
+        if (reported === "failed") this.audit(endpoint.tenantId, endpoint.id, "agent.update.failed", "block", endpoint.hostname, clip(info.updateError || "Client update failed", 300), {}, deviceBlank());
+        if (reported === "rolled_back") this.audit(endpoint.tenantId, endpoint.id, "agent.update.rolled_back", "block", endpoint.hostname, clip(info.updateError || "Client update rolled back", 300), {}, deviceBlank());
+      }
+    } else if (info.agentVersion && info.agentVersion === this.updatePolicy(endpoint.tenantId).targetVersion && (!info.trayVersion || info.trayVersion === this.updatePolicy(endpoint.tenantId).targetVersion)) {
+      endpoint.updateStatus = "up_to_date";
+    }
     if (Array.isArray(info.adGroups)) {
       endpoint.reportedAdGroups = info.adGroups.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
     }
@@ -829,7 +856,82 @@ export class Service {
       endpoint.appliedYaraVersion = clip(info.yaraSignatureVersion || "", 80);
     }
     this.store.updateEndpoint(endpoint);
-    return { ok: true, syncGeneration: endpoint.syncGeneration || 0 };
+    return { ok: true, syncGeneration: endpoint.syncGeneration || 0, update: this.signedAgentUpdate(endpoint) };
+  }
+
+  updatePolicy(tenantId: string) {
+    this.requireTenant(tenantId);
+    const tenant = this.store.getTenant(tenantId);
+    const targetVersion = (tenant?.targetVersion || loadProduct().version).trim() || loadProduct().version;
+    return {
+      autoUpdateEnabled: tenant?.autoUpdateEnabled !== false,
+      paused: Boolean(tenant?.updatePaused),
+      targetVersion,
+      minVersion: tenant?.minVersion || "",
+      serverVersion: loadProduct().version,
+    };
+  }
+
+  setUpdatePolicy(tenantId: string, input: { autoUpdateEnabled?: boolean; paused?: boolean; targetVersion?: string; minVersion?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change the client update policy.");
+    this.requireTenant(tenantId);
+    const tenant = this.store.getTenant(tenantId);
+    if (!tenant) throw new ServiceError(404, "That organization was not found.");
+    if (typeof input.autoUpdateEnabled === "boolean") tenant.autoUpdateEnabled = input.autoUpdateEnabled;
+    if (typeof input.paused === "boolean") tenant.updatePaused = input.paused;
+    if (typeof input.targetVersion === "string" && input.targetVersion.trim()) tenant.targetVersion = clip(input.targetVersion, 40);
+    if (typeof input.minVersion === "string") tenant.minVersion = clip(input.minVersion, 40);
+    this.store.updateTenant(tenant);
+    const policy = this.updatePolicy(tenantId);
+    this.audit(tenantId, "", "agent.update.policy", "audit", actor.label, `Client update policy auto=${policy.autoUpdateEnabled} paused=${policy.paused} target=${policy.targetVersion}`, {}, deviceBlank());
+    return policy;
+  }
+
+  requestUpdate(tenantId: string, endpointId: string, actor: Actor) {
+    this.assertSyncRole(actor);
+    this.requireTenant(tenantId);
+    const policy = this.updatePolicy(tenantId);
+    const targets = endpointId
+      ? [this.ownedEndpoint(tenantId, endpointId)]
+      : this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt && (row.agentVersion !== policy.targetVersion || (row.trayVersion && row.trayVersion !== policy.targetVersion)));
+    if (endpointId && targets[0]?.revokedAt) throw new ServiceError(409, "That computer was revoked.");
+    const now = nowIso();
+    for (const endpoint of targets) {
+      endpoint.desiredVersion = policy.targetVersion;
+      endpoint.updateRequestedAt = now;
+      endpoint.updateStatus = "pending";
+      endpoint.updateError = "";
+      endpoint.syncRequestedAt = now;
+      endpoint.syncGeneration = (endpoint.syncGeneration || 0) + 1;
+      this.store.updateEndpoint(endpoint);
+      this.audit(tenantId, endpoint.id, "agent.update.requested", "audit", actor.label, `Client update requested for ${endpoint.hostname} to ${policy.targetVersion}`, {}, deviceBlank());
+    }
+    return { requested: targets.length, updateRequestedAt: now, endpointIds: targets.map((row) => row.id), targetVersion: policy.targetVersion };
+  }
+
+  agentUpdateManifest(endpoint: Endpoint) {
+    return this.signedAgentUpdate(endpoint);
+  }
+
+  agentUpdateBinary(endpoint: Endpoint, name: string) {
+    this.touch(endpoint);
+    return readUpdateBinary(name);
+  }
+
+  private signedAgentUpdate(endpoint: Endpoint): SignedUpdateManifest {
+    const policy = this.updatePolicy(endpoint.tenantId);
+    const body = buildUpdateManifest({
+      tenantId: endpoint.tenantId,
+      endpointId: endpoint.id,
+      autoUpdateEnabled: policy.autoUpdateEnabled,
+      paused: policy.paused,
+      targetVersion: policy.targetVersion,
+      desiredVersion: endpoint.desiredVersion || "",
+      updateRequestedAt: endpoint.updateRequestedAt || "",
+      minVersion: policy.minVersion,
+    });
+    return signUpdateManifest(body);
   }
 
   requestAccess(endpoint: Endpoint, input: { vendorId?: string; productId?: string; serial?: string; className?: string; name?: string; reason?: string; minutes?: number; clientRequestId?: string; subjectUpn?: string; subjectSid?: string; access?: "read" | "write" }) {

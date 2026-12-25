@@ -45,6 +45,8 @@ func main() {
 		os.Exit(run(syncPolicy(os.Args[2:])))
 	case "import-signatures":
 		os.Exit(run(importSignatures(os.Args[2:])))
+	case "apply-update":
+		os.Exit(run(applyUpdate(os.Args[2:])))
 	default:
 		usage()
 		os.Exit(2)
@@ -52,7 +54,22 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "Usage: usbcontrol-agent enroll|run|service|status|request|unlock|confirm-keyboard|sync|import-signatures|version\n")
+	fmt.Fprintf(os.Stderr, "Usage: usbcontrol-agent enroll|run|service|status|request|unlock|confirm-keyboard|sync|import-signatures|apply-update|version\n")
+}
+
+func applyUpdate(args []string) error {
+	flags := flag.NewFlagSet("apply-update", flag.ContinueOnError)
+	install := flags.String("install", "", "directory that holds the installed agent and tray")
+	data := flags.String("data", "", "agent state directory")
+	stage := flags.String("stage", "", "directory with the verified update binaries")
+	version := flags.String("version", "", "target version")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *install == "" || *data == "" || *stage == "" {
+		return fmt.Errorf("apply-update needs --install, --data, and --stage")
+	}
+	return agent.ApplyPendingUpdate(*install, *data, *stage, *version)
 }
 
 func enrollmentToken(flagValue, file string) (string, error) {

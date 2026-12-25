@@ -1,6 +1,6 @@
 #!/bin/sh
 # Embed Windows VERSIONINFO, and the package icon/manifest when present, into one .syso.
-# Numeric FileVersion/ProductVersion are 4-part (2612.2.0.0). String ProductVersion is YYMM.N (2612.2).
+# Numeric FileVersion/ProductVersion are 4-part (2612.3.0.0). String ProductVersion is YYMM.N (2612.3).
 # A second .syso in the same package produces "too many .rsrc sections" at link time.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -18,7 +18,7 @@ case "$pkg" in
 esac
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
-(cd "$root" && go run ./scripts/windows-versioninfo -o "$workdir/versioninfo.json" -original-name "$original" -description "$description")
+(cd "$root" && GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./scripts/windows-versioninfo -o "$workdir/versioninfo.json" -original-name "$original" -description "$description")
 icon=
 manifest=
 out=$pkgdir/version_windows_${arch}.syso
@@ -39,5 +39,5 @@ fi
   if [ -n "$manifest" ]; then
     set -- "$@" -manifest "$manifest"
   fi
-  GOARCH=$arch "$@"
+  GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" "$@"
 )

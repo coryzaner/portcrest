@@ -7,6 +7,13 @@ GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-agent usbcontrol
 GOARCH=arm64 sh scripts/embed-windows-version.sh cmd/usbcontrol-agent usbcontrol-agent.exe "PortCrest USB Control agent"
 GOOS=windows GOARCH=amd64 go build -o /tmp/usbcontrol-agent-windows-amd64.exe ./cmd/usbcontrol-agent
 GOOS=windows GOARCH=arm64 go build -o /tmp/usbcontrol-agent-windows-arm64.exe ./cmd/usbcontrol-agent
+python3 - <<'PY'
+from pathlib import Path
+data = Path("/tmp/usbcontrol-agent-windows-amd64.exe").read_bytes()
+assert data[:2] == b"MZ", "agent is not a PE"
+assert "2612.3".encode("utf-16le") in data, "agent is missing ProductVersion 2612.3"
+print("agent version resource ok")
+PY
 GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-tray PortCrest-Tray.exe "PortCrest USB Control tray"
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /tmp/PortCrest-Tray.exe ./cmd/usbcontrol-tray
 python3 - <<'PY'
@@ -18,7 +25,7 @@ pe = int.from_bytes(data[0x3c:0x40], "little")
 subsystem = int.from_bytes(data[pe+0x5c:pe+0x5e], "little")
 assert subsystem == 2, f"tray subsystem is {subsystem}, want Windows GUI"
 assert b"PortCrest USB Control endpoint companion" in data, "tray manifest missing from PortCrest-Tray.exe"
-assert "2612.2".encode("utf-16le") in data, "tray is missing ProductVersion 2612.2"
+assert "2612.3".encode("utf-16le") in data, "tray is missing ProductVersion 2612.3"
 print("tray gui subsystem ok")
 PY
 mkdir -p cmd/usbcontrol-setup/payload
@@ -32,7 +39,7 @@ from pathlib import Path
 data = Path("/tmp/PortCrest-Setup.exe").read_bytes()
 assert data[:2] == b"MZ", "setup is not a PE"
 assert b"requireAdministrator" in data, "UAC manifest missing from PortCrest-Setup.exe"
-assert "2612.2".encode("utf-16le") in data, "setup is missing ProductVersion 2612.2"
+assert "2612.3".encode("utf-16le") in data, "setup is missing ProductVersion 2612.3"
 print("uac manifest ok")
 PY
 npm test

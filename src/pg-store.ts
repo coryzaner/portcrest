@@ -50,16 +50,30 @@ class PostgresStore implements Store {
   listTenants() { return this.rows<Tenant>("SELECT json FROM tenants ORDER BY id"); }
   getTenant(id: string) { return this.one<Tenant>("SELECT json FROM tenants WHERE id = $1", id); }
   insertTenant(row: Tenant) { this.db.query("INSERT INTO tenants (id, json) VALUES ($1, $2::jsonb)", [row.id, JSON.stringify(row)]); }
-  updateTenant(row: Tenant) { this.db.query("UPDATE tenants SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]); }
+  updateTenant(row: Tenant) {
+    this.db.query("UPDATE tenants SET json = $1::jsonb WHERE id = $2", [JSON.stringify(row), row.id]);
+    this.db.query(
+      `INSERT INTO tenant_update_policy (tenant_id, auto_update_enabled, target_version, paused, min_version, json)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+       ON CONFLICT (tenant_id) DO UPDATE SET auto_update_enabled = excluded.auto_update_enabled, target_version = excluded.target_version, paused = excluded.paused, min_version = excluded.min_version, json = excluded.json`,
+      [row.id, row.autoUpdateEnabled !== false, row.targetVersion || "", Boolean(row.updatePaused), row.minVersion || "", JSON.stringify({ autoUpdateEnabled: row.autoUpdateEnabled !== false, paused: Boolean(row.updatePaused), targetVersion: row.targetVersion || "", minVersion: row.minVersion || "" })],
+    );
+  }
   listEndpoints(tenantId: string) { return this.rows<Endpoint>("SELECT json FROM endpoints WHERE tenant_id = $1", tenantId); }
   getEndpoint(id: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE id = $1", id); }
   endpointByToken(hash: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE token_hash = $1", hash); }
   endpointByCert(fingerprint: string) { return this.one<Endpoint>("SELECT json FROM endpoints WHERE cert_fp = $1", fingerprint); }
   insertEndpoint(row: Endpoint) {
-    this.db.query("INSERT INTO endpoints (id, tenant_id, token_hash, cert_fp, json) VALUES ($1, $2, $3, $4, $5::jsonb)", [row.id, row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row)]);
+    this.db.query(
+      "INSERT INTO endpoints (id, tenant_id, token_hash, cert_fp, json, agent_version, tray_version, desired_version, update_status, update_error, update_requested_at, last_updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12)",
+      [row.id, row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row), row.agentVersion || "", row.trayVersion || "", row.desiredVersion || "", row.updateStatus || "", row.updateError || "", row.updateRequestedAt || "", row.lastUpdatedAt || ""],
+    );
   }
   updateEndpoint(row: Endpoint) {
-    this.db.query("UPDATE endpoints SET tenant_id = $1, token_hash = $2, cert_fp = $3, json = $4::jsonb WHERE id = $5", [row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row), row.id]);
+    this.db.query(
+      "UPDATE endpoints SET tenant_id = $1, token_hash = $2, cert_fp = $3, json = $4::jsonb, agent_version = $5, tray_version = $6, desired_version = $7, update_status = $8, update_error = $9, update_requested_at = $10, last_updated_at = $11 WHERE id = $12",
+      [row.tenantId, row.tokenHash, row.certFingerprint, JSON.stringify(row), row.agentVersion || "", row.trayVersion || "", row.desiredVersion || "", row.updateStatus || "", row.updateError || "", row.updateRequestedAt || "", row.lastUpdatedAt || "", row.id],
+    );
   }
   listPolicies(tenantId: string) { return this.rows<StoredPolicy>("SELECT json FROM policies WHERE tenant_id = $1", tenantId); }
   getPolicy(id: string) { return this.one<StoredPolicy>("SELECT json FROM policies WHERE id = $1", id); }

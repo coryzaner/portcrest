@@ -73,6 +73,14 @@ func localStatus(dir string) ipc.Response {
 		RuleSummary: RuleSummary(doc, policyName), CachedAt: cachedAt, LastSyncAt: lastSync, SyncStatus: status,
 		Events: RecentEvents(dir), Grants: publicGrants(state, now), Requests: RecentRequests(dir),
 	}
+	update := LoadUpdateStatus(dir)
+	resp.AgentVersion = update.AgentVersion
+	resp.TrayVersion = update.TrayVersion
+	resp.TargetVersion = update.TargetVersion
+	resp.UpdateStatus = UpdateStatusLabel(update.AgentVersion, update.TargetVersion, update.Status, update.Error)
+	if update.Error != "" && (update.Status == "failed" || update.Status == "rolled_back") {
+		resp.UpdateStatus = resp.UpdateStatus + " · " + update.Error
+	}
 	if scanStatus, err := client.ReadStatus(dir); err == nil {
 		resp.ScanPhase = scanStatus.Phase
 		resp.ScanMessage = scanStatus.Message

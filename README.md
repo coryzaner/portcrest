@@ -4,11 +4,11 @@ Identity-driven removable-media and USB access governance for IT and OT.
 
 PortCrest sits between Microsoft Entra ID, enrolled Windows and Linux computers, and the people who approve temporary device access. Operators write policy once. Agents enforce it on the endpoint. Every allow, block, scan, and approval lands in a hash-chained audit log that can be exported to a SIEM.
 
-This repository is the 2612.2 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement.
+This repository is the 2612.3 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement. After a computer is enrolled, later agent and tray updates are pulled from the portal over the mTLS gateway.
 
 ## Versioning
 
-PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.2** (December 2026, build 2). The console, agent, tray, and setup package show `2612.2`. `package.json` stores the same release as three-part semver `2612.2.0`. Windows file resources use four-part `2612.2.0.0`, with the string `ProductVersion` set to `2612.2`.
+PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.3** (December 2026, build 3). The console, agent, tray, and setup package show `2612.3`. `package.json` stores the same release as three-part semver `2612.3.0`. Windows file resources use four-part `2612.3.0.0`, with the string `ProductVersion` set to `2612.3`.
 
 ## Why PortCrest
 
@@ -80,7 +80,7 @@ GOOS=windows GOARCH=amd64 go build -o usbcontrol-agent.exe ./cmd/usbcontrol-agen
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o PortCrest-Tray.exe ./cmd/usbcontrol-tray
 ```
 
-`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.2`. Tray and setup also embed the icon and application manifest in that same resource.
+`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.3`. Tray and setup also embed the icon and application manifest in that same resource.
 
 On Windows, `scripts/ci.sh` is not required; build the same packages, then run `scripts/test-windows.ps1`. Intune packaging is in [docs/INTUNE.md](docs/INTUNE.md).
 

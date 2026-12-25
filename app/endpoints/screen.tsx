@@ -19,8 +19,11 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
       os: row.os,
       osVersion: row.osVersion,
       agentVersion: row.agentVersion,
+      trayVersion: row.trayVersion,
       latestAgentVersion: row.latestAgentVersion,
       updateStatus: row.updateStatus,
+      updateError: row.updateError,
+      updateRequestedAt: row.updateRequestedAt,
       lastSeenAt: row.lastSeenAt,
       online: row.online,
       management: managementLabel(row.intune),
@@ -52,15 +55,18 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
       })),
     };
   });
+  const updatePolicy = ctx.service.updatePolicy(ctx.tenant.id);
   return (
     <EndpointsBoard
       rows={rows}
       tenantId={ctx.tenant.id}
       readOnly={ctx.viewer.role === "auditor"}
+      canAdmin={ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra"}
       canRevoke={ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra"}
       initialOpen={open}
       heading={heading}
       lede={lede}
+      updatePolicy={updatePolicy}
     />
   );
 }

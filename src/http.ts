@@ -16,6 +16,7 @@ import { storeFor, storeMode, type Store } from "./store.js";
 import type { DlpSettings, PolicyDocument } from "./types.js";
 import { dlpCsv, unusedCsv, unusedJson, windowDays } from "./wave2.js";
 import { safeFileName } from "./signatures.js";
+import { agentUpdatePath } from "./updates.js";
 
 export type HandleOptions = {
   clientCertFingerprint?: string;
@@ -474,6 +475,23 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       const sync = service.requestSync(tenantId, String(body.endpointId || ""), actor);
       return done(request, "/endpoints", { sync });
     }
+    case "/api/v1/endpoints/update": {
+      requireRole(viewer, "approver");
+      requireNotAuditor(viewer);
+      const update = service.requestUpdate(tenantId, String(body.endpointId || ""), actor);
+      return done(request, "/endpoints", { update });
+    }
+    case "/api/v1/updates/policy": {
+      requireRole(viewer, "admin");
+      requireNotAuditor(viewer);
+      const policy = service.setUpdatePolicy(tenantId, {
+        autoUpdateEnabled: body.autoUpdateEnabled === undefined ? undefined : body.autoUpdateEnabled === true || body.autoUpdateEnabled === "1" || body.autoUpdateEnabled === "on",
+        paused: body.paused === undefined ? undefined : body.paused === true || body.paused === "1" || body.paused === "on",
+        targetVersion: body.targetVersion === undefined ? undefined : String(body.targetVersion || ""),
+        minVersion: body.minVersion === undefined ? undefined : String(body.minVersion || ""),
+      }, actor);
+      return done(request, "/setup", { policy });
+    }
     case "/api/v1/scan-exceptions": {
       const row = service.addScanException(tenantId, String(body.policyId || service.baselinePolicy(tenantId).id), {
         kind: body.kind as "serial" | "sha256" | "path" | "user" | "group",
@@ -552,6 +570,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
   if (request.method !== "GET" && request.method !== "POST") return json({ error: "Not found." }, 404);
   const store = await storeFor(deploymentStage());
   const service = new Service(store);
+  const pathname = agentUpdatePath(url.pathname) || url.pathname;
   if (url.pathname === "/api/v1/enroll" && request.method === "POST") {
     if (!admit(options, "enroll", options.clientIp || "local")) return json({ error: "Too many enrollment attempts. Wait a minute and try again." }, 429);
     const body = await readJson(request);
@@ -578,6 +597,29 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
     });
   }
   const endpoint = agentEndpoint(service, store, request, options.clientCertFingerprint);
+  if (request.method === "GET" && pathname === "/api/v1/agent/update/manifest") {
+    return json(service.agentUpdateManifest(endpoint));
+  }
+  const updateBinary = pathname.match(/^\/api\/v1\/agent\/update\/binary\/(agent|tray)$/);
+  if (request.method === "GET" && updateBinary) {
+    try {
+      const payload = service.agentUpdateBinary(endpoint, updateBinary[1]);
+      return new Response(new Uint8Array(payload.bytes), {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": `attachment; filename="${payload.fileName}"`,
+          "content-length": String(payload.size),
+          "x-usbc-sha256": payload.sha256,
+          "cache-control": "private, no-store",
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The update binary is not available.";
+      throw new ServiceError(message.includes("rejected") ? 400 : 404, message);
+    }
+  }
+  if (pathname.startsWith("/api/v1/agent/update/")) return json({ error: "Not found." }, 404);
   if (request.method === "GET" && (url.pathname === "/api/v1/agent/signatures/active" || url.pathname === "/gateway/v1/signatures/active")) {
     return signatureDownload(service.agentSignature(endpoint, "active"));
   }
@@ -618,6 +660,9 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       signatureVersion: String(body.signatureVersion || ""),
       yaraSignatureSha256: String(body.yaraSignatureSha256 || ""),
       yaraSignatureVersion: String(body.yaraSignatureVersion || ""),
+      trayVersion: String(body.trayVersion || ""),
+      updateStatus: String(body.updateStatus || ""),
+      updateError: String(body.updateError || ""),
     }));
   }
   if (url.pathname === "/api/v1/agent/access" && request.method === "POST") {
@@ -656,7 +701,7 @@ function agentEndpoint(service: Service, store: Store, request: Request, fingerp
 }
 
 export function agentGatewayPath(pathname: string): boolean {
-  return pathname.startsWith("/api/v1/agent") || pathname === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/");
+  return pathname.startsWith("/api/v1/agent") || pathname === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/") || pathname.startsWith("/v1/agent/");
 }
 
 async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
@@ -907,6 +952,8 @@ const FORM_FALLBACK: Record<string, string> = {
   "/api/v1/quick/policy": "/policies",
   "/api/v1/quick/device": "/devices",
   "/api/v1/quick/endpoint": "/endpoints",
+  "/api/v1/endpoints/update": "/endpoints",
+  "/api/v1/updates/policy": "/setup",
   "/api/v1/auth/entra/start": "/",
 };
 
