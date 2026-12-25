@@ -1,6 +1,7 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { ConsoleRole } from "./auth.js";
+import { persistedSecret } from "./local-secret.js";
 
 export type EntraSession = { oid: string; name: string; email: string; tid: string; exp: number; roles: ConsoleRole[] };
 
@@ -9,7 +10,7 @@ let memoryKey: string | undefined;
 function key(): string {
   const fromEnv = process.env.USBC_SESSION_SECRET || "";
   if (fromEnv.length >= 16) return fromEnv;
-  if (!memoryKey) memoryKey = randomBytes(32).toString("base64url");
+  if (!memoryKey) memoryKey = persistedSecret("session-secret", fromEnv);
   return memoryKey;
 }
 

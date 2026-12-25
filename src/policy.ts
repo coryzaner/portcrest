@@ -17,6 +17,9 @@ import type {
 
 const ACTIONS = new Set<Action>(["allow", "block", "audit"]);
 
+/** Scope used when a policy applies only to computers assigned on the endpoint page. */
+export const ASSIGNED_ONLY_GROUP = "__portcrest_assigned_only__";
+
 export function emptyPolicy(): PolicyDocument {
   return {
     usb: { defaultAction: "block", rules: [] },

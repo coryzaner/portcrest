@@ -32,8 +32,8 @@ function dateLabel(value: string) {
   return value ? new Date(value).toLocaleString() : "Not available";
 }
 
-export function OnboardingBoard({ tenantId, tenantName, readOnly, snapshot, endpoints, devices, policies, adBaseDn, connectorStatus = "" }: {
-  tenantId: string; tenantName: string; readOnly: boolean; snapshot: DirectoryEvidence; endpoints: EndpointEvidence[]; devices: DevicePick[]; policies: { id: string; name: string }[]; adBaseDn: string; connectorStatus?: string;
+export function OnboardingBoard({ tenantId, tenantName, readOnly, snapshot, endpoints, devices, policies, downloadsReady = false, adBaseDn, connectorStatus = "" }: {
+  tenantId: string; tenantName: string; readOnly: boolean; snapshot: DirectoryEvidence; endpoints: EndpointEvidence[]; devices: DevicePick[]; policies: { id: string; name: string }[]; downloadsReady?: boolean; adBaseDn: string; connectorStatus?: string;
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
@@ -163,7 +163,7 @@ export function OnboardingBoard({ tenantId, tenantName, readOnly, snapshot, endp
       {step === 2 ? <section className="card stack">
         <h2>Enroll a pilot computer</h2>
         <p>Create a one-time token and use the Windows setup on a designated test computer. Keep USB enforcement off during first enrollment and connectivity checks.</p>
-        <div className="row"><form method="post" action="/api/v1/setup/download"><input type="hidden" name="tenantId" value={tenantId} /><button className="button" type="submit">Download PortCrest Setup · 24 hours</button></form><a href="/setup" target="_blank" rel="noopener noreferrer">Open enrollment ↗</a><a href="/endpoints" target="_blank" rel="noopener noreferrer">View endpoints ↗</a><Button type="button" variant="outline" onClick={refresh} disabled={refreshing}>{refreshing ? "Checking…" : "Refresh endpoints"}</Button></div>
+        <div className="row">{downloadsReady ? <form method="post" action="/api/v1/setup/download"><input type="hidden" name="tenantId" value={tenantId} /><button className="button" type="submit">Download PortCrest Setup · 24 hours</button></form> : <p className="note">Windows setup package has not yet been built on this server.</p>}<a href="/setup" target="_blank" rel="noopener noreferrer">Open enrollment ↗</a><a href="/endpoints" target="_blank" rel="noopener noreferrer">View endpoints ↗</a><Button type="button" variant="outline" onClick={refresh} disabled={refreshing}>{refreshing ? "Checking…" : "Refresh endpoints"}</Button></div>
         <div className="spread"><h3>Registered computers in {tenantName}</h3><Status kind={real.length ? "default" : "warning"}>{endpointStatus}</Status></div>
         {real.length ? <ul className="stack p-0 m-0 list-none">{real.map((endpoint) => <li key={endpoint.id} className="card stack"><div className="spread"><strong>{endpoint.hostname} · {endpoint.os}</strong><Status kind={endpoint.online ? "default" : "warning"}>{endpoint.online ? "Recently seen" : "Stale"}</Status></div><p className="note">Last server contact: {dateLabel(endpoint.lastSeenAt)} · Policy sync: {endpoint.syncStatus}</p></li>)}</ul> : <p className="note">No non-sample, active endpoint has registered in this tenant yet. A created token by itself is not enrollment.</p>}
         <p className="note">Sample and revoked devices are excluded. Recent contact is not proof of a successful dry-run or an applied policy.</p>

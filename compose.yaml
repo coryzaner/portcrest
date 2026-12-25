@@ -30,6 +30,12 @@ services:
       USBC_STAGE: production
       USBC_DEMO: "1"
       PORT: "3000"
+      USBC_TLS_DIR: /var/lib/usb-control
+      USBC_SECRETS_DIR: /var/lib/usb-control/secrets
+      USBC_SESSION_SECRET: ${USBC_SESSION_SECRET:-}
+      USBC_AUDIT_KEY: ${USBC_AUDIT_KEY:-}
+    volumes:
+      - tls-data:/var/lib/usb-control
     ports:
       - "127.0.0.1:3000:3000"
     healthcheck:
@@ -41,3 +47,4 @@ services:
     restart: unless-stopped
 volumes:
   db-data:
+  tls-data:

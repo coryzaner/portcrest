@@ -5,6 +5,7 @@ import { useState } from "react";
 import { PolicyEditor } from "./PolicyEditor";
 import { PurviewLabelPicker, type PurviewLabelOption } from "./ops/purview-labels";
 import { Button } from "./ui/button";
+import { ASSIGNED_ONLY_GROUP } from "../src/policy";
 import { clampWizardStep, POLICY_WIZARD_STEPS } from "../src/policy-wizard";
 import type { AccessException, PolicyDocument, StorageAccess } from "../src/types";
 
@@ -33,25 +34,54 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const current = POLICY_WIZARD_STEPS[clampWizardStep(step) - 1];
+  const assignedOnly = doc.scope.kind === "groups" && doc.scope.groupIds.length === 1 && doc.scope.groupIds[0] === ASSIGNED_ONLY_GROUP;
+  const scopeChoice = assignedOnly ? "assigned" : doc.scope.kind === "groups" ? "groups" : doc.scope.kind === "all" ? "all" : doc.scope.kind;
+  function setScope(choice: string) {
+    if (choice === "all") setDoc({ ...doc, scope: { kind: "all", groupIds: [] } });
+    else if (choice === "assigned") setDoc({ ...doc, scope: { kind: "groups", groupIds: [ASSIGNED_ONLY_GROUP] } });
+    else if (choice === "groups") setDoc({ ...doc, scope: { kind: "groups", groupIds: doc.scope.groupIds.filter((id) => id !== ASSIGNED_ONLY_GROUP) } });
+    else setDoc({ ...doc, scope: { kind: choice as PolicyDocument["scope"]["kind"], groupIds: [] } });
+  }
   async function save() {
     if (readOnly) { setError("Read only. Auditor sessions cannot change policy."); return; }
+    if (doc.scope.kind === "groups" && doc.scope.groupIds.length === 0) {
+      setError("Pick at least one Entra group, or apply the policy to all computers.");
+      return;
+    }
+    if (assignedOnly && assignIds.length === 0) {
+      setError("Tick at least one computer, or apply the policy to all computers.");
+      return;
+    }
     setBusy(true);
     setError("");
-    const response = await fetch("/api/v1/policies/save", {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ tenantId, policyId, name: title, priority, document: doc }),
-    });
-    const payload = await response.json().catch(() => ({})) as { error?: string };
-    if (!response.ok) { setBusy(false); setError(payload.error || "Could not save."); return; }
+    let id = policyId;
+    if (!id) {
+      const created = await fetch("/api/v1/policies", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ tenantId, name: title, priority, document: doc }),
+      });
+      const payload = await created.json().catch(() => ({})) as { error?: string; policy?: { id: string } };
+      if (!created.ok || !payload.policy?.id) { setBusy(false); setError(payload.error || "Could not save."); return; }
+      id = payload.policy.id;
+    } else {
+      const response = await fetch("/api/v1/policies/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ tenantId, policyId: id, name: title, priority, document: doc }),
+      });
+      const payload = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) { setBusy(false); setError(payload.error || "Could not save."); return; }
+    }
     for (const endpointId of assignIds) {
       await fetch("/api/v1/endpoints/policy", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ tenantId, endpointId, policyId }),
+        body: JSON.stringify({ tenantId, endpointId, policyId: id }),
       });
     }
     setBusy(false);
+    router.push(`/policies/${encodeURIComponent(id)}`);
     router.refresh();
   }
   return (
@@ -77,6 +107,30 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
               <option value="block">Block</option>
             </select>
           </label>
+          <label className="field">Which computers
+            <select value={scopeChoice} disabled={readOnly} onChange={(event) => setScope(event.target.value)}>
+              <option value="all">All computers</option>
+              <option value="groups">Only these Entra or Active Directory groups</option>
+              <option value="assigned">Only computers I assign in step 4</option>
+              <option value="intune-enrolled">Only computers enrolled in Intune</option>
+              <option value="not-intune">Only computers not in Intune</option>
+              <option value="intune-compliant">Only computers Intune marks compliant</option>
+            </select>
+          </label>
+          {scopeChoice === "groups" ? (
+            <div className="checks">
+              {groups.length === 0 ? <p className="note">Sync the directory to see groups.</p> : null}
+              {groups.map((group) => (
+                <label className="check" key={group.id}>
+                  <input type="checkbox" checked={doc.scope.groupIds.includes(group.id)} disabled={readOnly} onChange={(event) => {
+                    const groupIds = event.target.checked ? [...doc.scope.groupIds, group.id] : doc.scope.groupIds.filter((id) => id !== group.id);
+                    setDoc({ ...doc, scope: { kind: "groups", groupIds } });
+                  }} />
+                  {group.name} <span>{group.source === "ad" ? "Active Directory" : "Entra"}</span>
+                </label>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
       {step === 2 ? (
@@ -106,6 +160,7 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
       {step === 4 ? (
         <section className="card stack">
           <h3>Assign endpoints</h3>
+          <p className="note">{assignedOnly ? "This policy applies only to the computers you tick." : "Ticked computers are assigned this policy directly. Other computers still follow the scope from step 1."}</p>
           {computers.length === 0 ? <p className="note">No enrolled computers yet.</p> : computers.map((computer) => (
             <label className="check" key={computer.id}>
               <input type="checkbox" checked={assignIds.includes(computer.id)} disabled={readOnly} onChange={(event) => setAssignIds(event.target.checked ? [...assignIds, computer.id] : assignIds.filter((id) => id !== computer.id))} />
@@ -115,15 +170,19 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
           <div><Button type="button" disabled={readOnly || busy} onClick={() => { void save(); }}>{busy ? "Saving…" : "Save policy"}</Button></div>
         </section>
       ) : null}
-      {error ? <p className="error">{error}</p> : null}
+      {error ? <p className="error" role="alert">{error}</p> : null}
       <div className="row">
         <Button type="button" variant="outline" disabled={step <= 1} onClick={() => setStep(clampWizardStep(step - 1))}>Back</Button>
         <Button type="button" disabled={step >= 4} onClick={() => setStep(clampWizardStep(step + 1))}>Next</Button>
       </div>
-      <details className="card">
-        <summary>Advanced policy editor</summary>
-        <PolicyEditor readOnly={readOnly} tenantId={tenantId} policyId={policyId} name={title} priority={priority} document={doc} groups={groups} users={users} computers={computers} owner={owner} />
-      </details>
+      {policyId ? (
+        <details className="card">
+          <summary>Advanced policy editor</summary>
+          <PolicyEditor readOnly={readOnly} tenantId={tenantId} policyId={policyId} name={title} priority={priority} document={doc} groups={groups} users={users} computers={computers} owner={owner} />
+        </details>
+      ) : (
+        <p className="note">The advanced editor opens after this policy is saved.</p>
+      )}
     </div>
   );
 }

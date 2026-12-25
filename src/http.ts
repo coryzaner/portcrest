@@ -41,11 +41,16 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
       }
     }
     if (url.pathname === "/api/v1/auth/entra/start" && request.method === "GET") {
-      if (!admit(options, "auth", options.clientIp || "local")) return json({ error: "Too many sign-in attempts. Wait a minute and try again." }, 429);
-      const started = startLogin();
-      const headers = new Headers({ location: started.url, "cache-control": "private, no-store" });
-      headers.append("set-cookie", setCookie("usbc_oidc", `${started.state}.${started.nonce}`, request, 600));
-      return new Response(null, { status: 302, headers });
+      if (!admit(options, "auth", options.clientIp || "local")) return fail(request, 429, "Too many sign-in attempts. Wait a minute and try again.");
+      try {
+        const started = startLogin();
+        const headers = new Headers({ location: started.url, "cache-control": "private, no-store" });
+        headers.append("set-cookie", setCookie("usbc_oidc", `${started.state}.${started.nonce}`, request, 600));
+        return new Response(null, { status: 302, headers });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Microsoft sign-in is not configured.";
+        return fail(request, 400, message);
+      }
     }
     if (url.pathname === "/api/v1/auth/entra/callback" && request.method === "GET") {
       if (!admit(options, "auth", options.clientIp || "local")) return json({ error: "Too many sign-in attempts. Wait a minute and try again." }, 429);
@@ -125,18 +130,18 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
     return await consoleApi(request, url);
   } catch (error) {
     const status = error instanceof ServiceError ? error.status : error instanceof Error && error.name === "ServiceError" && "status" in error ? Number((error as { status: number }).status) : 0;
-    if (status >= 400 && status < 600 && error instanceof Error) return json({ error: error.message }, status);
+    if (status >= 400 && status < 600 && error instanceof Error) return fail(request, status, error.message);
     const message = error instanceof Error ? error.message : "Something went wrong.";
-    return json({ error: message }, 400);
+    return fail(request, 400, message);
   }
 }
 
 async function consoleApi(request: Request, url: URL): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD" && !sameOriginWrite(request)) {
-    return json({ error: "This action was refused." }, 403);
+    return fail(request, 403, "This action was refused.");
   }
   const viewer = await resolveViewer(request);
-  if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
+  if ("error" in viewer) return fail(request, viewer.status, viewer.error, { entraLogin: viewer.entraLogin });
   const store = await storeFor(viewer.stage);
   const service = new Service(store);
   const actor = toActor(viewer);
@@ -156,14 +161,14 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     return json({ tokens: service.listTokens(tenantIdFor(tenantOf(request, url))) });
   }
   if (request.method === "POST" && url.pathname === "/api/v1/setup/download") {
-    if (!sameOriginWrite(request)) return json({ error: "This action was refused." }, 403);
-    if (viewer.role !== "admin") return json({ error: "Only an administrator can download a tokenized setup package." }, 403);
+    if (!sameOriginWrite(request)) return fail(request, 403, "This action was refused.");
+    if (viewer.role !== "admin") return fail(request, 403, "Only an administrator can download a tokenized setup package.");
     const body = await readBody(request);
     const tenantId = tenantIdFor(String(body.tenantId || tenantOf(request, url)));
     const binary = setupBinaryCandidates().find((path) => existsSync(path));
-    if (!binary) return json({ error: "Windows setup package has not yet been built on this server." }, 404);
+    if (!binary) return fail(request, 404, "Windows setup package has not yet been built on this server.");
     const base = readFileSync(binary);
-    if (base.length < 64 || base[0] !== 0x4d || base[1] !== 0x5a) return json({ error: "The setup package on this server is not a Windows executable." }, 500);
+    if (base.length < 64 || base[0] !== 0x4d || base[1] !== 0x5a) return fail(request, 500, "The setup package on this server is not a Windows executable.");
     const created = service.createToken(tenantId, "Setup download", SETUP_DOWNLOAD_TTL_MS, actor);
     const gatewayHost = (process.env.USBC_GATEWAY_HOST || "").trim();
     const proto = request.headers.get("x-forwarded-proto") || new URL(request.url).protocol.replace(":", "") || "https";
@@ -175,7 +180,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       gateway: gatewayHost ? `https://${gatewayHost}:8444` : undefined,
       console: host ? `${proto}://${host}` : undefined,
     });
-    if (!parseSetupPayload(stamped)?.token) return json({ error: "The setup package could not be prepared." }, 500);
+    if (!parseSetupPayload(stamped)?.token) return fail(request, 500, "The setup package could not be prepared.");
     return file(stamped, "application/vnd.microsoft.portable-executable", "PortCrest-Setup.exe");
   }
   if (request.method === "GET" && url.pathname === "/api/v1/evidence.csv") {
@@ -300,7 +305,10 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       return done(request, "/directory", { tenant });
     }
     case "/api/v1/policies": {
-      const policy = service.createPolicy(tenantId, String(body.name || "Group policy"), actor);
+      const policy = service.createPolicy(tenantId, String(body.name || "Group policy"), actor, {
+        document: body.document as PolicyDocument | undefined,
+        priority: body.priority !== undefined ? Number(body.priority) : undefined,
+      });
       return done(request, `/policies/${encodeURIComponent(policy.id)}`, { policy });
     }
     case "/api/v1/policies/save": {
@@ -430,7 +438,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       return json(service.retrySiem(tenantId, actor));
     }
     case "/api/v1/siem/test": {
-      return json(await service.testSiem(tenantId, actor));
+      return done(request, "/integrations", await service.testSiem(tenantId, actor));
     }
     case "/api/v1/siem/destinations": {
       const saved = service.saveDestination(tenantId, body, actor);
@@ -853,6 +861,76 @@ function wantsJson(request: Request): boolean {
   const type = request.headers.get("content-type") || "";
   const accept = request.headers.get("accept") || "";
   return type.includes("application/json") || accept.includes("application/json");
+}
+
+function wantsBrowserPage(request: Request): boolean {
+  if (wantsJson(request)) return false;
+  const dest = (request.headers.get("sec-fetch-dest") || "").toLowerCase();
+  if (dest === "document" || dest === "iframe") return true;
+  const accept = request.headers.get("accept") || "";
+  return accept.includes("text/html");
+}
+
+function sameBrowserOrigin(left: string, right: string): boolean {
+  if (left === right) return true;
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    const loopback = new Set(["localhost", "127.0.0.1", "::1"]);
+    return a.protocol === b.protocol && a.port === b.port && loopback.has(a.hostname) && loopback.has(b.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function requestOrigin(request: Request): string {
+  const url = new URL(request.url);
+  const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || url.host;
+  const proto = request.headers.get("x-forwarded-proto") || url.protocol.replace(":", "") || "http";
+  return `${proto}://${host}`;
+}
+
+const FORM_FALLBACK: Record<string, string> = {
+  "/api/v1/siem/test": "/integrations",
+  "/api/v1/siem/retry": "/integrations",
+  "/api/v1/siem/destinations": "/integrations",
+  "/api/v1/siem/destinations/delete": "/integrations",
+  "/api/v1/setup/download": "/setup",
+  "/api/v1/tokens/revoke": "/setup",
+  "/api/v1/grants/approve": "/access",
+  "/api/v1/grants/deny": "/access",
+  "/api/v1/grants/issue": "/devices",
+  "/api/v1/policies": "/policies",
+  "/api/v1/policies/archive": "/policies",
+  "/api/v1/policies/save": "/policies",
+  "/api/v1/policies/template": "/policies",
+  "/api/v1/quick/policy": "/policies",
+  "/api/v1/quick/device": "/devices",
+  "/api/v1/quick/endpoint": "/endpoints",
+  "/api/v1/auth/entra/start": "/",
+};
+
+function safeBackUrl(request: Request): URL {
+  const origin = requestOrigin(request);
+  const path = new URL(request.url).pathname;
+  const fallback = new URL(FORM_FALLBACK[path] || "/", origin);
+  const referer = request.headers.get("referer") || request.headers.get("referrer") || "";
+  if (!referer) return fallback;
+  try {
+    const url = new URL(referer);
+    if (!sameBrowserOrigin(url.origin, origin) && !sameBrowserOrigin(url.origin, new URL(request.url).origin)) return fallback;
+    url.searchParams.delete("error");
+    return url;
+  } catch {
+    return fallback;
+  }
+}
+
+function fail(request: Request, status: number, message: string, extra?: Record<string, unknown>): Response {
+  if (!wantsBrowserPage(request)) return json({ error: message, ...extra }, status);
+  const back = safeBackUrl(request);
+  back.searchParams.set("error", message);
+  return new Response(null, { status: 303, headers: { location: `${back.pathname}${back.search}`, "cache-control": "private, no-store" } });
 }
 
 function done(request: Request, path: string, payload: unknown, extra?: Record<string, string>): Response {

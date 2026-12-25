@@ -24,7 +24,7 @@ import { groupsForIdentity, resolveIdentity } from "./identity.js";
 import { isSampleDirectory } from "./seed.js";
 import { minutesFromNow, newId, newToken, nowIso, sha256 } from "./ids.js";
 import { adChecklist, devicePreview, entraChecklist, userPreview } from "./onboarding.js";
-import { canonicalId, completePolicy, emptyPolicy, resolvePolicy, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
+import { ASSIGNED_ONLY_GROUP, canonicalId, completePolicy, emptyPolicy, resolvePolicy, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
 import { reportCsv, summarize } from "./reports.js";
 import { peopleWithAccess, planRevocation, reviewClock, type Campaign, type ReviewDraft } from "./review.js";
 import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationKind, liveSiemTransport, publicDestination, siemEnabled, toSiem, type PublicSiemDestination, type SiemDestination, type SiemJob, type SiemTransport } from "./siem.js";
@@ -398,14 +398,25 @@ export class Service {
     throw new ServiceError(400, "Choose Allow or Block.");
   }
 
-  createPolicy(tenantId: string, name: string, actor: Actor) {
+  createPolicy(tenantId: string, name: string, actor: Actor, input: { document?: PolicyDocument; priority?: number } = {}) {
     this.assertNotAuditor(actor);
     this.requireTenant(tenantId);
     if (this.store.listPolicies(tenantId).length >= 30) throw new ServiceError(400, "This organization already has 30 policies.");
-    const document = emptyPolicy();
-    document.scope = { kind: "groups", groupIds: [] };
+    const document = input.document ? completePolicy(input.document) : emptyPolicy();
+    if (!input.document) {
+      document.scope = { kind: "all", groupIds: [] };
+      try {
+        const baseline = this.baselinePolicy(tenantId);
+        if (baseline.document.jit.approverGroupId) document.jit.approverGroupId = baseline.document.jit.approverGroupId;
+      } catch {
+        // The first policy in an empty organization has no baseline to copy.
+      }
+    }
+    const problem = validateDocument(document);
+    if (problem) throw new ServiceError(400, problem);
+    const priority = input.priority !== undefined ? Math.max(1, Math.min(1000, Math.round(input.priority))) : 100;
     const row: StoredPolicy = {
-      id: newId("pol"), tenantId, name: clip(name, 80) || "Group policy", priority: 10, version: 1, updatedAt: nowIso(), document,
+      id: newId("pol"), tenantId, name: clip(name, 80) || "Group policy", priority, version: 1, updatedAt: nowIso(), document,
     };
     this.store.insertPolicy(row);
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Created ${row.name}`, {}, deviceBlank());
@@ -413,12 +424,17 @@ export class Service {
   }
 
   baselinePolicy(tenantId: string): StoredPolicy {
-    const policies = this.store.listPolicies(tenantId);
+    const policies = this.store.listPolicies(tenantId).filter((item) => !item.archived);
     const broad = policies.filter((item) => item.document.scope.kind === "all");
     const pool = broad.length ? broad : policies;
     const chosen = [...pool].sort((a, b) => b.priority - a.priority)[0];
     if (!chosen) throw new ServiceError(404, "Create a policy first.");
     return chosen;
+  }
+
+  activePolicies(tenantId: string): StoredPolicy[] {
+    this.requireTenant(tenantId);
+    return this.store.listPolicies(tenantId).filter((policy) => !policy.archived).sort((a, b) => a.priority - b.priority);
   }
 
   createToken(tenantId: string, label: string, ttlMs = 7 * 24 * 3600_000, actor?: Actor) {
@@ -1830,9 +1846,9 @@ export class Service {
   scanView(tenantId: string) {
     this.requireTenant(tenantId);
     const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
-    const policies = this.store.listPolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, document: completePolicy(policy.document) }));
+    const policies = this.activePolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, document: completePolicy(policy.document) }));
     const board = scanBoard(this.store.listEvents(tenantId), names);
-    const exceptions = policies.flatMap((policy) => policy.document.scanExceptions.map((item) => ({ ...item, policyId: policy.id, policyName: policy.name, status: item.expiresAt && Date.parse(item.expiresAt) < Date.now() ? "expired" : "active" })));
+    const exceptions = this.store.listPolicies(tenantId).flatMap((policy) => completePolicy(policy.document).scanExceptions.map((item) => ({ ...item, policyId: policy.id, policyName: policy.name, status: item.expiresAt && Date.parse(item.expiresAt) < Date.now() ? "expired" : "active" })));
     return {
       ...board,
       exceptions,
@@ -2060,7 +2076,7 @@ export class Service {
   dlpView(tenantId: string) {
     this.requireTenant(tenantId);
     const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
-    const policies = this.store.listPolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, dlp: completePolicy(policy.document).dlp }));
+    const policies = this.activePolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, dlp: completePolicy(policy.document).dlp }));
     const events = dlpEvents(this.store.listEvents(tenantId), names);
     return { policies, events, csv: dlpCsv(events), purview: this.purviewLabels(tenantId) };
   }
@@ -2213,7 +2229,7 @@ export class Service {
 
   onboardingUsers(tenantId: string, input: { source?: string; upn?: string; policyId?: string; approverGroupId?: string }) {
     this.requireTenant(tenantId);
-    const policies = this.store.listPolicies(tenantId);
+    const policies = this.activePolicies(tenantId);
     const policy = policies.find((item) => item.id === input.policyId) || policies[0];
     const source = input.source === "ad" || input.source === "local" ? input.source : "entra";
     return userPreview({ source, upn: String(input.upn || ""), policy: policy?.document, directory: this.store.getDirectory(tenantId), approverGroupId: input.approverGroupId });
@@ -2412,8 +2428,6 @@ export type IncomingEvent = {
   detail?: string;
   device?: Device;
 };
-
-const ASSIGNED_ONLY_GROUP = "__portcrest_assigned_only__";
 
 function samePeripheral(rule: { vendorId?: string; productId?: string; serial?: string; class?: string }, device: { vendorId: string; productId: string; serial: string; className: string }): boolean {
   return (rule.vendorId || "").toLowerCase() === device.vendorId.toLowerCase()

@@ -5,6 +5,7 @@ export function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url");
   const headers = new Headers(request.headers);
   headers.set("x-pathname", request.nextUrl.pathname);
+  headers.set("x-search", request.nextUrl.search);
   headers.set("x-nonce", nonce);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set(

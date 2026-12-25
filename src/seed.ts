@@ -68,6 +68,17 @@ function policy(partial: Partial<PolicyDocument>, name: string, id: string, tena
   return { id, tenantId, name, priority, version: 1, updatedAt: nowIso(), document };
 }
 
+/** Existing sample databases seeded before the Demo Lab approvers group was set. */
+export function repairSampleLabApprovers(store: Store): void {
+  const policy = store.getPolicy("pol_lab");
+  if (!policy || policy.tenantId !== SAMPLE_LAB) return;
+  const document = completePolicy(policy.document);
+  if (document.jit.approverGroupId) return;
+  document.jit = { ...document.jit, enabled: true, approverGroupId: GROUP_APPROVERS, approval: document.jit.approval || "security" };
+  policy.document = document;
+  store.updatePolicy(policy);
+}
+
 export function seedDemo(store: Store): void {
   const created = nowIso();
   const tenants: Tenant[] = [
@@ -104,6 +115,7 @@ export function seedDemo(store: Store): void {
     }],
     dlp: { enabled: true, rules: defaultDlpRules() },
     catalog: ["LAB-01", "LAB-02", "LAB-03", "LAB-04", "LAB-05", "LAB-06", "LAB-07", "LAB-08", "LAB-09", "LAB-10"].map((serial, index) => ({ id: `cat_${serial}`, vendorId: "0b0d", productId: "5501", serial, class: "storage", comment: `Known lab drive ${index + 1}` })),
+    jit: { enabled: true, maxMinutes: 240, approverGroupId: GROUP_APPROVERS, approval: "security" },
   }, "Office baseline", "pol_lab", SAMPLE_LAB, 100));
   store.insertPolicy(policy({
     usb: { defaultAction: "block", rules: [] },

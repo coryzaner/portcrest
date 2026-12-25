@@ -1,5 +1,5 @@
 import { schemaSql, openPgSync, type PgSync } from "./pg-sync.js";
-import { seedDemo } from "./seed.js";
+import { repairSampleLabApprovers, seedDemo } from "./seed.js";
 import { RecordConflict, type DeviceRow, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type JsonRecord, type Membership, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
 
 type Row = { json: unknown };
@@ -14,6 +14,7 @@ export function openPostgres(connectionString: string): Store {
   db.exec(schemaSql());
   const store = new PostgresStore(db);
   if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
+  else repairSampleLabApprovers(store);
   return store;
 }
 

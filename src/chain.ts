@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { persistedSecret } from "./local-secret.js";
 
 export const GENESIS = "0".repeat(64);
 
@@ -6,8 +7,13 @@ function auditKey(): string {
   const fromEnv = process.env.USBC_AUDIT_KEY || process.env.USBC_SESSION_SECRET || "";
   if (fromEnv.length >= 16) return fromEnv;
   const box = globalThis as { __usbcAuditKey?: string };
-  if (!box.__usbcAuditKey) box.__usbcAuditKey = randomBytes(32).toString("base64url");
+  if (!box.__usbcAuditKey) box.__usbcAuditKey = persistedSecret("audit-key", fromEnv);
   return box.__usbcAuditKey;
+}
+
+export function resetAuditKeyCache(): void {
+  const box = globalThis as { __usbcAuditKey?: string };
+  delete box.__usbcAuditKey;
 }
 
 export const CANONICAL_FIELDS = [
