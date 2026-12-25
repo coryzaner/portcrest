@@ -74,6 +74,13 @@ func KeepLocalGrants(state State, now time.Time) []policy.Grant {
 	}
 	var kept []policy.Grant
 	for _, grant := range state.LocalGrants {
+		if grant.BreakGlass || grant.ID == "break-glass" {
+			until, parseErr := time.Parse(time.RFC3339, grant.ExpiresAt)
+			if parseErr == nil && until.After(now) {
+				kept = append(kept, grant)
+			}
+			continue
+		}
 		if grant.Token == "" {
 			continue
 		}

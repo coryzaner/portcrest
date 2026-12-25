@@ -23,6 +23,7 @@ import { verifyDeviceSignature } from "./device-key.js";
 export type HandleOptions = {
   clientCertFingerprint?: string;
   clientIp?: string;
+  mtls?: boolean;
   limiters?: { enroll?: Limiter; auth?: Limiter; unlock?: Limiter };
 };
 
@@ -694,7 +695,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       policy,
     });
   }
-  const endpoint = await agentEndpoint(service, store, request, url, options.clientCertFingerprint);
+  const endpoint = await agentEndpoint(service, store, request, url, options.clientCertFingerprint, Boolean(options.mtls));
   if (request.method === "GET" && pathname === "/api/v1/agent/update/manifest") {
     return json(service.agentUpdateManifest(endpoint));
   }
@@ -803,9 +804,12 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
   return json({ error: "Not found." }, 404);
 }
 
-async function agentEndpoint(service: Service, store: Store, request: Request, url: URL, fingerprint?: string) {
+async function agentEndpoint(service: Service, store: Store, request: Request, url: URL, fingerprint?: string, mtls = false) {
   const deviceId = (request.headers.get("x-portcrest-endpoint-id") || "").trim();
-  if (deviceId) {
+  if (mtls && deviceId && !fingerprint) {
+    throw new ServiceError(401, "A client certificate is required.");
+  }
+  if (!mtls && deviceId) {
     const endpoint = store.getEndpoint(deviceId);
     if (!endpoint || endpoint.revokedAt) throw new ServiceError(401, "Unauthorized");
     if (!endpoint.devicePublicKey) throw new ServiceError(401, "This computer has no registered device key.");

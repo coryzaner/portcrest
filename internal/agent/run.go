@@ -35,7 +35,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	}
 	state.LocalGrants = KeepLocalGrants(state, time.Now().UTC())
 	if BreakGlassActive(state, time.Now().UTC()) {
-		state.LocalGrants = append(state.LocalGrants, policy.Grant{ID: "break-glass", Class: "storage", ExpiresAt: state.BreakGlassUntil, Access: "write"})
+		state.LocalGrants = append(state.LocalGrants, BreakGlassGrant(state.BreakGlassUntil, ""))
 	}
 	remote := clientFrom(dir, state)
 	pinned := decodeKey(state.SigningKey)

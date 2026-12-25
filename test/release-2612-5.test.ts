@@ -5,7 +5,9 @@ import { issueBreakGlass, verifyBreakGlass } from "../src/breakglass.js";
 import { deviceSigningPayload, resetDeviceNonces, verifyDeviceSignature } from "../src/device-key.js";
 import { hashPin, publicPinState, verifyPin } from "../src/pin.js";
 import { publicKeyRaw } from "../src/signing.js";
-import { organizationFor } from "../src/http.js";
+import { handle, organizationFor } from "../src/http.js";
+import { decideStorage } from "../src/access.js";
+import { storeFor } from "../src/store.js";
 import { MemoryStore } from "../src/store.js";
 import { Service } from "../src/service.js";
 import { csvCell } from "../src/csv.js";
@@ -60,6 +62,57 @@ test("file forensics CSV uses the formula-injection guard", () => {
   const csv = service.forensicsCsv("ten_lab");
   assert.match(csv, /sha256/);
   assert.equal(csvCell("=cmd"), `"'=cmd"`);
+});
+
+test("an offline break-glass grant unlocks blocked removable storage until expiry", () => {
+  const now = Date.parse("2026-12-25T12:00:00Z");
+  const policy = completePolicy({ ...emptyPolicy(), storage: { defaultAccess: "block", groups: [] } });
+  const user = { upn: "alex@example.com", sid: "S-1-5-21-1", groupIds: [] as string[] };
+  const device = { vendorId: "0781", productId: "5581", serial: "LAB-1" };
+  const computer = { endpointId: "ep_lab", hostname: "lab-win11" };
+  const blocked = decideStorage({ policy, user, device, computer, now });
+  assert.equal(blocked.access, "block");
+  const grant = { id: "break-glass", breakGlass: true, upn: "*", expiresAt: "2026-12-25T12:15:00Z", access: "write" };
+  const allowed = decideStorage({ policy, user, device, computer, grants: [grant], now });
+  assert.equal(allowed.access, "write");
+  const expired = decideStorage({ policy, user, device, computer, grants: [grant], now: Date.parse("2026-12-25T12:16:00Z") });
+  assert.equal(expired.access, "block");
+});
+
+test("mTLS agent ports reject a device-key header without a client certificate", async () => {
+  const previous = process.env.USBC_STAGE;
+  process.env.USBC_STAGE = "preview";
+  try {
+    const store = await storeFor("preview");
+    const endpoint = store.getEndpoint("ep_lab_linux");
+    assert.ok(endpoint);
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    endpoint.devicePublicKey = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
+    store.updateEndpoint(endpoint);
+    const body = Buffer.from("{}");
+    const timestamp = String(Date.now());
+    const nonce = "nonce-mtls-bypass";
+    const payload = deviceSigningPayload("POST", "/api/v1/agent/heartbeat", "", timestamp, nonce, body);
+    const signature = sign(null, payload, privateKey).toString("base64url");
+    const request = new Request("https://127.0.0.1:8443/api/v1/agent/heartbeat", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-portcrest-endpoint-id": endpoint.id,
+        "x-portcrest-timestamp": timestamp,
+        "x-portcrest-nonce": nonce,
+        "x-portcrest-signature": signature,
+      },
+      body,
+    });
+    const denied = await handle(request, { mtls: true });
+    assert.equal(denied.status, 401);
+    const text = await denied.text();
+    assert.match(text, /client certificate/i);
+  } finally {
+    if (previous === undefined) delete process.env.USBC_STAGE;
+    else process.env.USBC_STAGE = previous;
+  }
 });
 
 test("completePolicy keeps compound, DLP packs, encryption, and forensics defaults", () => {

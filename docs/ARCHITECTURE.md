@@ -31,7 +31,7 @@ Enrollment and later calls are split on purpose. A new computer has no certifica
 3. It posts the request to the enroll port with the token. That port is server-authenticated TLS. The agent pins the CA passed with `--ca`, or uses the system roots only when `--system-roots` is set. It never skips verification.
 4. The server signs the request with a CA it creates on first start under the TLS directory. The private CA key is not in the repository.
 5. Later calls use the client certificate on the agent gateway. A bearer token is accepted only on a connection that presented that certificate. The token expires and can be revoked. The console's public HTTP route does not accept enroll or agent calls.
-6. On enrollment the agent also generates an Ed25519 device key, stores the private key with mode `0600`, and registers the public key. Over HTTPS `:443` the agent signs each request. The server checks the pinned key, a five-minute timestamp window, and a nonce replay cache. Revoked computers are refused. mTLS on `:8443` remains supported.
+6. On enrollment the agent also generates an Ed25519 device key, stores the private key with mode `0600`, and registers the public key. Over HTTPS `:443` the agent signs each request. The server checks the pinned key, a five-minute timestamp window, and a nonce replay cache. Revoked computers are refused. Ports `:8443` and `:8444` remain strict mTLS and reject a device-key header that arrives without a client certificate.
 
 The unlock key for offline codes is random, stored on the computer record, and returned once at enrollment.
 

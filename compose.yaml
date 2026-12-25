@@ -34,7 +34,7 @@ services:
       USBC_SECRETS_DIR: /var/lib/usb-control/secrets
       USBC_SESSION_SECRET: ${USBC_SESSION_SECRET:-}
       USBC_AUDIT_KEY: ${USBC_AUDIT_KEY:-}
-      USBC_HTTP_BIND: 0.0.0.0
+      USBC_HTTP_BIND: 127.0.0.1
     volumes:
       - tls-data:/var/lib/usb-control
     ports:
@@ -47,6 +47,7 @@ services:
       start_period: 25s
     restart: unless-stopped
   caddy:
+    profiles: ["caddy"]
     image: caddy:2.10.2-alpine
     depends_on:
       - console

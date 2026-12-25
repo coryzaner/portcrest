@@ -32,6 +32,11 @@ function serve(tlsOn: boolean) {
         res.end(JSON.stringify({ error: "Agents connect through the certificate gateway." }));
         return;
       }
+      if (tlsOn && agentGatewayPath(pathname) && !enroll && !fingerprintOf(req.socket)) {
+        res.writeHead(401, { "content-type": "application/json", "cache-control": "private, no-store" });
+        res.end(JSON.stringify({ error: "A client certificate is required." }));
+        return;
+      }
       const host = req.headers.host || "127.0.0.1";
       const cap = bodyLimit(path.split("?")[0]);
       const declared = Number(req.headers["content-length"] || 0);
@@ -53,7 +58,7 @@ function serve(tlsOn: boolean) {
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(body),
       });
-      const response = await handle(request, { clientCertFingerprint: fingerprintOf(req.socket), clientIp: req.socket.remoteAddress || "" });
+      const response = await handle(request, { clientCertFingerprint: fingerprintOf(req.socket), clientIp: req.socket.remoteAddress || "", mtls: tlsOn });
       const out = new Headers();
       response.headers.forEach((value, key) => {
         if (key.toLowerCase() !== "set-cookie") out.set(key, value);

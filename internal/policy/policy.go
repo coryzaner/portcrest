@@ -190,6 +190,7 @@ type Grant struct {
 	SubjectSID string `json:"subjectSid"`
 	Access     string `json:"access"`
 	Token      string `json:"token,omitempty"`
+	BreakGlass bool   `json:"breakGlass,omitempty"`
 }
 
 func Evaluate(doc Document, input Device) Decision {

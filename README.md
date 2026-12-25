@@ -59,7 +59,7 @@ docker compose up --build
 
 Open http://127.0.0.1:3000. The database password in `compose.yaml` is a development default. Override `POSTGRES_PASSWORD` before sharing the stack. Compose also persists `USBC_SESSION_SECRET` and `USBC_AUDIT_KEY` on the `tls-data` volume so the console and gateway share one audit chain. Set those variables yourself before exposing the stack.
 
-Caddy terminates HTTPS on `:443` and routes `/` to the console and `/api/agent/*` plus `/api/v1/agent/*` to the gateway. Set `PORTCREST_HOST` and `PORTCREST_ACME_EMAIL` for a public name. Lab stacks behind `cloudflared` keep `compose.override.yaml`, which publishes the console on loopback and leaves Caddy unpublished. Optional split hostnames are documented in `deploy/Caddyfile`. Agents can authenticate on `:443` with a per-computer Ed25519 device key. Strict mTLS on `:8443` stays available.
+The default Compose stack does not bind host `:80` or `:443`. Start the optional Caddy edge with `docker compose --profile caddy -f compose.yaml -f deploy/caddy.compose.yaml up --build`. Caddy terminates HTTPS on `:443` and routes `/` to the console and `/api/agent/*` plus `/api/v1/agent/*` to the gateway. Set `PORTCREST_HOST` and `PORTCREST_ACME_EMAIL` for a public name. Lab stacks behind `cloudflared` keep `compose.override.yaml`, which publishes the console on loopback and leaves Caddy unpublished. The plain-HTTP gateway bind stays on `127.0.0.1` unless the Caddy profile file opens it on the compose network. Optional split hostnames are documented in `deploy/Caddyfile`. Agents can authenticate on `:443` with a per-computer Ed25519 device key. Ports `:8443` and `:8444` stay strict mTLS and do not accept a device-key header in place of a client certificate.
 
 Without Docker:
 

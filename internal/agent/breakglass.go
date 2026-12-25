@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"usbcontrol.dev/agent/internal/policy"
 	"usbcontrol.dev/agent/internal/unlock"
 )
 
@@ -42,6 +43,7 @@ func ApplyBreakGlass(dir, token string, now time.Time) (string, error) {
 	}
 	until := time.Unix(claims.ExpiryUnix, 0).UTC().Format(time.RFC3339)
 	state.BreakGlassUntil = until
+	state.LocalGrants = append(KeepLocalGrants(state, now), BreakGlassGrant(until, token))
 	state.UsedBreakGlass = append(state.UsedBreakGlass, claims.Nonce)
 	if len(state.UsedBreakGlass) > nonceLimit {
 		state.UsedBreakGlass = state.UsedBreakGlass[len(state.UsedBreakGlass)-nonceLimit:]
@@ -52,6 +54,10 @@ func ApplyBreakGlass(dir, token string, now time.Time) (string, error) {
 		return "", err
 	}
 	return until, nil
+}
+
+func BreakGlassGrant(until, token string) policy.Grant {
+	return policy.Grant{ID: "break-glass", Class: "storage", ExpiresAt: until, Access: "write", SubjectUPN: "*", BreakGlass: true, Token: token}
 }
 
 func BreakGlassActive(state State, now time.Time) bool {
