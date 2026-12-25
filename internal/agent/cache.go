@@ -14,6 +14,7 @@ import (
 type Cache struct {
 	Version        int                 `json:"version"`
 	PolicyID       string              `json:"policyId"`
+	PolicyName     string              `json:"policyName,omitempty"`
 	PolicyHash     string              `json:"policyHash"`
 	SyncGeneration int                 `json:"syncGeneration"`
 	Policy         policy.Document     `json:"policy"`

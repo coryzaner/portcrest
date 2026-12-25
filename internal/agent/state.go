@@ -25,6 +25,9 @@ type State struct {
 	Keyboard                string          `json:"keyboard,omitempty"`
 	AppliedPolicyVersion    int             `json:"appliedPolicyVersion,omitempty"`
 	AppliedPolicyHash       string          `json:"appliedPolicyHash,omitempty"`
+	AppliedPolicyID         string          `json:"appliedPolicyId,omitempty"`
+	AppliedPolicyName       string          `json:"appliedPolicyName,omitempty"`
+	LastSyncAt              string          `json:"lastSyncAt,omitempty"`
 	AppliedSyncGeneration   int             `json:"appliedSyncGeneration,omitempty"`
 	AppliedSignatureSHA256  string          `json:"appliedSignatureSha256,omitempty"`
 	AppliedSignatureVersion string          `json:"appliedSignatureVersion,omitempty"`

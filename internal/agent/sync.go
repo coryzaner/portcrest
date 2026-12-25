@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"usbcontrol.dev/agent/internal/brand"
 	"usbcontrol.dev/agent/internal/client"
@@ -54,6 +55,9 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	state.AppliedPolicyVersion = version
 	state.AppliedPolicyHash = hash
 	state.AppliedSyncGeneration = generation
+	state.AppliedPolicyID = bundle.PolicyID
+	state.AppliedPolicyName = bundle.PolicyName
+	state.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
 	if err := Save(dir, *state); err != nil {
 		return ipc.Response{OK: false, Error: "The signed policy was stored but local state could not be saved."}
 	}
@@ -67,6 +71,7 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	return ipc.Response{
 		OK: true, EndpointID: state.EndpointID, PolicyVersion: version, PolicyHash: hash,
 		Detail: fmt.Sprintf("Policy applied. Version %d.", version), SyncStatus: "Synced",
+		LastSyncAt: state.LastSyncAt, PolicyID: state.AppliedPolicyID, PolicyName: state.AppliedPolicyName,
 	}
 }
 

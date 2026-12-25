@@ -5,6 +5,7 @@ go test ./...
 export CGO_ENABLED=0
 GOOS=windows GOARCH=amd64 go build -o /tmp/usbcontrol-agent-windows-amd64.exe ./cmd/usbcontrol-agent
 GOOS=windows GOARCH=arm64 go build -o /tmp/usbcontrol-agent-windows-arm64.exe ./cmd/usbcontrol-agent
+go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico cmd/usbcontrol-tray/portcrest.ico -manifest cmd/usbcontrol-tray/portcrest.manifest -o cmd/usbcontrol-tray/rsrc_windows_amd64.syso
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /tmp/PortCrest-Tray.exe ./cmd/usbcontrol-tray
 python3 - <<'PY'
 from pathlib import Path
@@ -14,12 +15,14 @@ assert data[:2] == b"MZ", "tray is not a PE"
 pe = int.from_bytes(data[0x3c:0x40], "little")
 subsystem = int.from_bytes(data[pe+0x5c:pe+0x5e], "little")
 assert subsystem == 2, f"tray subsystem is {subsystem}, want Windows GUI"
+assert b"PortCrest USB Control endpoint companion" in data, "tray manifest missing from PortCrest-Tray.exe"
 print("tray gui subsystem ok")
 PY
 mkdir -p cmd/usbcontrol-setup/payload
 cp /tmp/usbcontrol-agent-windows-amd64.exe cmd/usbcontrol-setup/payload/usbcontrol-agent.exe
 cp /tmp/PortCrest-Tray.exe cmd/usbcontrol-setup/payload/PortCrest-Tray.exe
 go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico cmd/usbcontrol-setup/portcrest.ico -manifest cmd/usbcontrol-setup/portcrest.manifest -o cmd/usbcontrol-setup/rsrc_windows_amd64.syso
+go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico cmd/usbcontrol-tray/portcrest.ico -manifest cmd/usbcontrol-tray/portcrest.manifest -o cmd/usbcontrol-tray/rsrc_windows_amd64.syso
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /tmp/PortCrest-Setup.exe ./cmd/usbcontrol-setup
 GOOS=windows GOARCH=amd64 go test -c -o /tmp/usbcontrol-agent-windows.test ./internal/platform
 python3 - <<'PY'

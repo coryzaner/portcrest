@@ -82,7 +82,7 @@ func handleConn(conn net.Conn, handler Handler) {
 		peer = Peer{}
 	}
 	var req Request
-	if err := json.NewDecoder(io.LimitReader(conn, 32*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxIPCBytes)).Decode(&req); err != nil {
 		_ = json.NewEncoder(conn).Encode(Response{OK: false, Error: "The request was not valid."})
 		return
 	}

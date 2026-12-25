@@ -68,6 +68,7 @@ test("the signed snapshot carries the policy hash and still verifies", () => {
   assert.equal(verifyCanonical(policy.signed, policy.signature), true);
   assert.match(policy.policyHash, /^[a-f0-9]{64}$/);
   assert.equal(policy.signed.includes(policy.policyHash), true);
+  assert.equal(policy.signed.includes("policyName"), true);
   assert.equal(policy.signed.includes("unlockKey"), false);
 });
 

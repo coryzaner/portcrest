@@ -32,9 +32,12 @@ func OfflineView(console string, connecting bool) View {
 	}
 	return View{
 		Connected: false,
-		Mode:      mode,
-		Tooltip:   tooltip,
-		Detail:    detail,
-		Console:   console,
+		Mode:          mode,
+		Tooltip:       tooltip,
+		Detail:        detail,
+		Console:       console,
+		Enrollment:    "Unknown",
+		SyncStatus:    mode,
+		LastSyncLabel: "Unavailable",
 	}
 }

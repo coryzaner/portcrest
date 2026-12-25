@@ -71,6 +71,9 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		state.AppliedPolicyVersion = version
 		state.AppliedPolicyHash = hash
 		state.AppliedSyncGeneration = generation
+		state.AppliedPolicyID = bundle.PolicyID
+		state.AppliedPolicyName = bundle.PolicyName
+		state.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
 		if err := reportSignatureSync(syncBundleSignatures(dir, bundle, remote, &state)); err != nil {
 			_ = Save(dir, state)
 			return err
@@ -91,6 +94,11 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	spool := OpenSpool(dir)
 	var events []client.Event
 	combined := append(platform.EventsFrom(doc, grants, devices, now, subjects, computer), extra...)
+	policyName := state.AppliedPolicyName
+	if policyName == "" {
+		policyName = state.AppliedPolicyID
+	}
+	RecordScan(dir, combined, state.AppliedPolicyID, policyName, LoadRuntime(dir).DryRun, now)
 	for _, event := range combined {
 		id, idErr := spool.MintID(state.EndpointID)
 		if idErr != nil {

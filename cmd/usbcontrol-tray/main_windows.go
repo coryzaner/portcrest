@@ -18,39 +18,43 @@ import (
 )
 
 const (
-	wmDestroy      = 0x0002
-	wmClose        = 0x0010
-	wmCommand      = 0x0111
-	wmApp          = 0x8000
-	wmTray         = wmApp + 1
-	wmLButtonUp    = 0x0202
-	wmRButtonUp    = 0x0205
-	nifMessage     = 0x0001
-	nifIcon        = 0x0002
-	nifTip         = 0x0004
-	nimAdd         = 0
-	nimModify      = 1
-	nimDelete      = 2
-	mfString       = 0
-	mfSeparator    = 0x0800
-	tpmRightAlign  = 0x0008
-	tpmBottomAlign = 0x0020
-	idStatus       = 1001
-	idConsole      = 1002
-	idRequest      = 1003
-	idUnlock       = 1004
-	idSync         = 1005
-	idExit         = 1006
+	wmDestroy   = 0x0002
+	wmClose     = 0x0010
+	wmCommand   = 0x0111
+	wmApp       = 0x8000
+	wmTray      = wmApp + 1
+	wmRefresh   = wmApp + 2
+	wmLButtonUp = 0x0202
+	wmRButtonUp = 0x0205
+	nifMessage  = 0x0001
+	nifIcon     = 0x0002
+	nifTip      = 0x0004
+	nimAdd      = 0
+	nimModify   = 1
+	nimDelete   = 2
+	mfString    = 0
+	mfSeparator = 0x0800
+	tpmRight    = 0x0008
+	tpmBottom   = 0x0020
+	idOpen      = 1001
+	idConsole   = 1002
+	idRequest   = 1003
+	idUnlock    = 1004
+	idSync      = 1005
+	idExit      = 1006
 )
 
 var (
 	user32     = windows.NewLazySystemDLL("user32.dll")
 	shell32    = windows.NewLazySystemDLL("shell32.dll")
 	kernel     = windows.NewLazySystemDLL("kernel32.dll")
+	gdi32      = windows.NewLazySystemDLL("gdi32.dll")
 	hwnd       uintptr
 	icon       uintptr
+	iconSmall  uintptr
 	nid        notifyIconData
 	wndProcRef = syscall.NewCallback(wndproc)
+	latest     tray.View
 )
 
 type point struct{ x, y int32 }
@@ -90,6 +94,7 @@ func call(d *windows.LazyDLL, name string, args ...uintptr) uintptr {
 	a, _, _ := d.NewProc(name).Call(args...)
 	return a
 }
+func ptr(p *uint16) uintptr { return uintptr(unsafe.Pointer(p)) }
 
 func runTray() {
 	runtime.LockOSThread()
@@ -97,12 +102,13 @@ func runTray() {
 		return
 	}
 	instance := call(kernel, "GetModuleHandleW", 0)
-	icon = call(user32, "LoadImageW", instance, 2, 1, 16, 16, 0)
-	if icon == 0 {
-		icon = call(user32, "LoadIconW", 0, 32512)
+	icon = loadBrandIcon(instance, 32)
+	iconSmall = loadBrandIcon(instance, 16)
+	if iconSmall == 0 {
+		iconSmall = icon
 	}
 	className := w("PortCrestTrayWindow")
-	wc := wndClass{instance: instance, wndProc: wndProcRef, cursor: call(user32, "LoadCursorW", 0, 32512), icon: icon, smallIcon: icon, class: className}
+	wc := wndClass{instance: instance, wndProc: wndProcRef, cursor: call(user32, "LoadCursorW", 0, 32512), icon: icon, smallIcon: iconSmall, class: className}
 	wc.size = uint32(unsafe.Sizeof(wc))
 	if call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc))) == 0 {
 		// A previous instance may already own the class. Keep going so this process can still host the icon.
@@ -111,10 +117,15 @@ func runTray() {
 	if hwnd == 0 {
 		return
 	}
+	createMainWindow(instance)
 	addIcon()
+	showMainWindow()
 	go poll()
 	var m message
 	for int32(call(user32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
+		if mainHwnd != 0 && call(user32, "IsDialogMessageW", mainHwnd, uintptr(unsafe.Pointer(&m))) != 0 {
+			continue
+		}
 		call(user32, "TranslateMessage", uintptr(unsafe.Pointer(&m)))
 		call(user32, "DispatchMessageW", uintptr(unsafe.Pointer(&m)))
 	}
@@ -122,8 +133,17 @@ func runTray() {
 	call(shell32, "Shell_NotifyIconW", nimDelete, uintptr(unsafe.Pointer(&nid)))
 }
 
+func loadBrandIcon(instance uintptr, size int) uintptr {
+	for _, id := range []uintptr{1, 2} {
+		if handle := call(user32, "LoadImageW", instance, id, 1, uintptr(size), uintptr(size), 0); handle != 0 {
+			return handle
+		}
+	}
+	return call(user32, "LoadIconW", 0, 32512)
+}
+
 func addIcon() {
-	nid = notifyIconData{hwnd: hwnd, id: 1, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmTray, icon: icon}
+	nid = notifyIconData{hwnd: hwnd, id: 1, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmTray, icon: iconSmall}
 	nid.size = uint32(unsafe.Sizeof(nid))
 	copyTip("PortCrest · starting")
 	call(shell32, "Shell_NotifyIconW", nimAdd, uintptr(unsafe.Pointer(&nid)))
@@ -161,10 +181,15 @@ func poll() {
 			}
 			wait = tray.NextBackoff(wait)
 		}
+		latest = view
 		copyTip(view.Tooltip)
 		nid.flags = nifMessage | nifIcon | nifTip
+		nid.icon = iconSmall
 		if call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid))) == 0 {
 			addIcon()
+		}
+		if mainHwnd != 0 {
+			call(user32, "PostMessageW", mainHwnd, wmRefresh, 0, 0)
 		}
 		time.Sleep(wait)
 	}
@@ -175,24 +200,29 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 	case wmTray:
 		switch lp {
 		case wmLButtonUp:
-			showStatus()
+			showMainWindow()
 		case wmRButtonUp:
 			showMenu()
 		}
 		return 0
 	case wmCommand:
 		switch wp & 0xffff {
-		case idStatus:
-			showStatus()
+		case idOpen:
+			showMainWindow()
 		case idConsole:
 			openConsole()
 		case idRequest:
-			requestAccess()
+			showMainWindow()
+			focusRequest()
 		case idUnlock:
-			checkUnlock()
+			showMainWindow()
+			focusUnlock()
 		case idSync:
 			syncPolicy()
 		case idExit:
+			if mainHwnd != 0 {
+				call(user32, "DestroyWindow", mainHwnd)
+			}
 			call(user32, "DestroyWindow", h)
 		}
 		return 0
@@ -208,18 +238,18 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 
 func showMenu() {
 	menu := call(user32, "CreatePopupMenu")
-	appendMenu(menu, mfString, idStatus, "Status details")
+	appendMenu(menu, mfString, idOpen, "Open PortCrest")
 	appendMenu(menu, mfString, idConsole, "Open console")
 	appendMenu(menu, mfSeparator, 0, "")
-	appendMenu(menu, mfString, idRequest, "Request unlock")
-	appendMenu(menu, mfString, idUnlock, "Check unlock status")
+	appendMenu(menu, mfString, idRequest, "Request USB access")
+	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
 	appendMenu(menu, mfString, idSync, "Sync policy now")
 	appendMenu(menu, mfSeparator, 0, "")
 	appendMenu(menu, mfString, idExit, "Exit tray")
 	var pt point
 	call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&pt)))
 	call(user32, "SetForegroundWindow", hwnd)
-	call(user32, "TrackPopupMenu", menu, tpmRightAlign|tpmBottomAlign, uintptr(pt.x), uintptr(pt.y), 0, hwnd, 0)
+	call(user32, "TrackPopupMenu", menu, tpmRight|tpmBottom, uintptr(pt.x), uintptr(pt.y), 0, hwnd, 0)
 	call(user32, "DestroyMenu", menu)
 }
 
@@ -231,57 +261,40 @@ func appendMenu(menu uintptr, flags, id uintptr, text string) {
 	call(user32, "AppendMenuW", menu, flags, id, uintptr(unsafe.Pointer(w(text))))
 }
 
-func showStatus() {
-	view := currentView()
-	modal(view.Detail)
-}
-
 func openConsole() {
-	view := currentView()
+	view := latest
+	if view.Console == "" {
+		view = currentView()
+	}
 	url := strings.TrimSpace(view.Console)
 	if url == "" {
-		modal("No console URL is configured on this computer.")
+		banner("No console URL is configured on this computer.")
 		return
 	}
 	call(shell32, "ShellExecuteW", hwnd, uintptr(unsafe.Pointer(w("open"))), uintptr(unsafe.Pointer(w(url))), 0, 0, 1)
 }
 
-func requestAccess() {
-	_, err := ipc.Call("", ipc.Request{Op: "request", Reason: "Requested from the PortCrest tray", Minutes: 60, ClassName: "storage", Name: "USB storage"})
-	if err != nil {
-		modal("Could not submit an unlock request: " + err.Error())
-		return
-	}
-	modal("Unlock request submitted. An administrator can approve it in the console.")
-}
-
-func checkUnlock() {
-	view := currentView()
-	if !view.Connected {
-		modal(view.Detail)
-		return
-	}
-	if view.Scan != "" {
-		modal("Current status\n" + view.Detail)
-		return
-	}
-	modal("No unlock is waiting on this computer.\n\n" + view.Detail)
-}
-
 func syncPolicy() {
 	resp, err := ipc.Call("", ipc.Request{Op: "sync"})
 	if err != nil {
-		modal("Policy sync failed: " + err.Error())
+		banner("Policy sync failed: " + err.Error())
+		refreshMain()
 		return
 	}
 	if resp.Detail != "" {
-		modal(resp.Detail)
-		return
+		banner(resp.Detail)
+	} else {
+		banner("Policy sync requested.")
 	}
-	modal("Policy sync requested.")
+	refreshMain()
 }
 
-func modal(text string) {
+func banner(text string) {
+	if mainHwnd != 0 {
+		setBanner(text)
+		showMainWindow()
+		return
+	}
 	call(user32, "MessageBoxW", hwnd, uintptr(unsafe.Pointer(w(text))), uintptr(unsafe.Pointer(w("PortCrest"))), 0x40)
 }
 

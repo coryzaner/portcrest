@@ -15,6 +15,8 @@ type Peer struct {
 	SID string
 }
 
+const maxIPCBytes = 256 * 1024
+
 type Request struct {
 	Op         string `json:"op"`
 	Reason     string `json:"reason,omitempty"`
@@ -29,24 +31,73 @@ type Request struct {
 	SubjectSID string `json:"subjectSid,omitempty"`
 }
 
+// TrayEvent is a recent USB decision the endpoint UI can show. It never carries secrets.
+type TrayEvent struct {
+	ObservedAt string `json:"observedAt"`
+	Name       string `json:"name,omitempty"`
+	VendorID   string `json:"vendorId,omitempty"`
+	ProductID  string `json:"productId,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	Class      string `json:"class,omitempty"`
+	Action     string `json:"action"`
+	Decision   string `json:"decision,omitempty"`
+	PolicyID   string `json:"policyId,omitempty"`
+	PolicyName string `json:"policyName,omitempty"`
+	RuleID     string `json:"ruleId,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// TrayGrant is an active temporary access grant without the unlock token.
+type TrayGrant struct {
+	ID        string `json:"id,omitempty"`
+	VendorID  string `json:"vendorId,omitempty"`
+	ProductID string `json:"productId,omitempty"`
+	Serial    string `json:"serial,omitempty"`
+	Class     string `json:"class,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	Access    string `json:"access,omitempty"`
+	Source    string `json:"source,omitempty"`
+}
+
+// TrayRequest is a local record of a just-in-time access request submitted from this computer.
+type TrayRequest struct {
+	SubmittedAt string `json:"submittedAt"`
+	Name        string `json:"name,omitempty"`
+	VendorID    string `json:"vendorId,omitempty"`
+	ProductID   string `json:"productId,omitempty"`
+	Serial      string `json:"serial,omitempty"`
+	Class       string `json:"class,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Minutes     int    `json:"minutes,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
 type Response struct {
-	OK            bool   `json:"ok"`
-	Error         string `json:"error,omitempty"`
-	EndpointID    string `json:"endpointId,omitempty"`
-	Hostname      string `json:"hostname,omitempty"`
-	Detail        string `json:"detail,omitempty"`
-	ExpiresAt     string `json:"expiresAt,omitempty"`
-	PolicyVersion int    `json:"policyVersion,omitempty"`
-	PolicyHash    string `json:"policyHash,omitempty"`
-	CachedAt      string `json:"cachedAt,omitempty"`
-	SyncStatus    string `json:"syncStatus,omitempty"`
-	ScanPhase     string `json:"scanPhase,omitempty"`
-	ScanMessage   string `json:"scanMessage,omitempty"`
-	ScanOutcome   string `json:"scanOutcome,omitempty"`
-	ScanThreat    string `json:"scanThreat,omitempty"`
-	ScanProgress  int    `json:"scanProgress,omitempty"`
-	DryRun        bool   `json:"dryRun,omitempty"`
-	ConsoleURL    string `json:"consoleUrl,omitempty"`
+	OK             bool          `json:"ok"`
+	Error          string        `json:"error,omitempty"`
+	EndpointID     string        `json:"endpointId,omitempty"`
+	Hostname       string        `json:"hostname,omitempty"`
+	Detail         string        `json:"detail,omitempty"`
+	ExpiresAt      string        `json:"expiresAt,omitempty"`
+	PolicyVersion  int           `json:"policyVersion,omitempty"`
+	PolicyHash     string        `json:"policyHash,omitempty"`
+	PolicyID       string        `json:"policyId,omitempty"`
+	PolicyName     string        `json:"policyName,omitempty"`
+	DefaultPosture string        `json:"defaultPosture,omitempty"`
+	RuleSummary    string        `json:"ruleSummary,omitempty"`
+	CachedAt       string        `json:"cachedAt,omitempty"`
+	LastSyncAt     string        `json:"lastSyncAt,omitempty"`
+	SyncStatus     string        `json:"syncStatus,omitempty"`
+	ScanPhase      string        `json:"scanPhase,omitempty"`
+	ScanMessage    string        `json:"scanMessage,omitempty"`
+	ScanOutcome    string        `json:"scanOutcome,omitempty"`
+	ScanThreat     string        `json:"scanThreat,omitempty"`
+	ScanProgress   int           `json:"scanProgress,omitempty"`
+	DryRun         bool          `json:"dryRun,omitempty"`
+	ConsoleURL     string        `json:"consoleUrl,omitempty"`
+	Events         []TrayEvent   `json:"events,omitempty"`
+	Grants         []TrayGrant   `json:"grants,omitempty"`
+	Requests       []TrayRequest `json:"requests,omitempty"`
 }
 
 type Handler func(Peer, Request) Response
@@ -67,7 +118,7 @@ func exchange(conn io.ReadWriteCloser, req Request) (Response, error) {
 		return Response{}, err
 	}
 	var resp Response
-	if err := json.NewDecoder(io.LimitReader(conn, 32*1024)).Decode(&resp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxIPCBytes)).Decode(&resp); err != nil {
 		return Response{}, err
 	}
 	if !resp.OK {

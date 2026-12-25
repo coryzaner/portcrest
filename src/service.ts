@@ -730,7 +730,7 @@ export class Service {
     const expected = this.expectedPolicy(endpoint);
     const notice = agentNotices(listSignatureRecords(this.store, endpoint.tenantId));
     const snapshot = {
-      version: expected.version, policyId: expected.policyId, policyHash: expected.hash, syncGeneration: endpoint.syncGeneration || 0,
+      version: expected.version, policyId: expected.policyId, policyName: expected.policyName, policyHash: expected.hash, syncGeneration: endpoint.syncGeneration || 0,
       policy: expected.document, grants, subjects, compliance: endpoint.intune || "",
       signatures: notice.signatures, yaraSignatures: notice.yaraSignatures,
     };
@@ -914,7 +914,7 @@ export class Service {
     const version = policy?.version || 1;
     const policyId = policy?.id || "";
     const syncGeneration = endpoint.syncGeneration || 0;
-    return { version, policyId, document, hash: policyFingerprint({ policyId, version, syncGeneration, document }) };
+    return { version, policyId, policyName: policy?.name || "", document, hash: policyFingerprint({ policyId, version, syncGeneration, document }) };
   }
 
   private assertNotSelf(actor: Actor, upn: string, sid: string) {

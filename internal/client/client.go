@@ -59,6 +59,8 @@ type PolicyBundle struct {
 	Grants         []policy.Grant
 	Subjects       []policy.AccessUser
 	Compliance     string
+	PolicyID       string
+	PolicyName     string
 	Signatures     *SignatureNotice
 	YaraSignatures *SignatureNotice
 	Signed         string
@@ -174,6 +176,8 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		Grants         []policy.Grant      `json:"grants"`
 		Subjects       []policy.AccessUser `json:"subjects"`
 		Compliance     string              `json:"compliance"`
+		PolicyID       string              `json:"policyId"`
+		PolicyName     string              `json:"policyName"`
 		Signatures     *SignatureNotice    `json:"signatures"`
 		YaraSignatures *SignatureNotice    `json:"yaraSignatures"`
 	}
@@ -182,6 +186,7 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 	}
 	return PolicyBundle{
 		Policy: signed.Policy, Grants: signed.Grants, Subjects: signed.Subjects, Compliance: signed.Compliance,
+		PolicyID: signed.PolicyID, PolicyName: signed.PolicyName,
 		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures,
 		Signed: payload.Signed, Signature: signature, SigningKey: key,
 	}, nil
