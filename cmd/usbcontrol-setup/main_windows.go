@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"usbcontrol.dev/agent/internal/brand"
 )
 
 var (
@@ -248,7 +249,7 @@ func main() {
 	}
 	titleLabel = ctl("STATIC", "PortCrest", 0, 91, 20, 500, 40, 0)
 	call(u, "SendMessageW", titleLabel, 0x30, titleFont, 1)
-	subLabel = ctl("STATIC", "USB Control   |   Endpoint setup", 0, 92, 62, 590, 24, 0)
+	subLabel = ctl("STATIC", "USB Control   |   Endpoint setup   |   "+brand.Load().Version, 0, 92, 62, 590, 24, 0)
 	call(u, "SendMessageW", subLabel, 0x30, smallFont, 1)
 	safetyLabel = ctl("STATIC", "PILOT MODE  •  Installs the agent service and tray icon. USB enforcement stays in dry-run.", 0, 28, 100, 680, 30, 0)
 	label("01   Enrollment gateway", 28, 146, 680, 24)

@@ -7,7 +7,10 @@ RUN go mod download
 RUN apk add --no-cache openssl
 COPY --link cmd ./cmd
 COPY --link internal ./internal
+COPY --link config ./config
 COPY --link scripts/build-windows-download.sh ./scripts/build-windows-download.sh
+COPY --link scripts/embed-windows-version.sh ./scripts/embed-windows-version.sh
+COPY --link scripts/windows-versioninfo ./scripts/windows-versioninfo
 RUN sh scripts/build-windows-download.sh
 
 FROM node:22.21.1-alpine@sha256:0340fa682d72068edf603c305bfbc10e23219fb0e40df58d9ea4d6f33a9798bf AS deps

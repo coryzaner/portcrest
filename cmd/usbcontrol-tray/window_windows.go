@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"usbcontrol.dev/agent/internal/brand"
 	"usbcontrol.dev/agent/internal/ipc"
 	"usbcontrol.dev/agent/internal/tray"
 )
@@ -69,19 +70,19 @@ const (
 )
 
 var (
-	mainHwnd                                           uintptr
-	mainProcRef                                        = syscall.NewCallback(mainWndProc)
-	titleFont, bodyFont, smallFont                     uintptr
-	bgBrush, cardBrush, editBrush                      uintptr
-	bannerLabel, modeLabel, hostLabel, endpointLabel   uintptr
-	enrollLabel, policyLabel, postureLabel, syncLabel  uintptr
-	rulesLabel, grantsLabel, requestsLabel, scanLabel  uintptr
-	activityList, reasonEdit, minutesBox, vendorEdit   uintptr
-	productEdit, serialEdit, classEdit, nameEdit       uintptr
-	unlockEdit                                         uintptr
-	filter                                             = "all"
-	visibleEvents                                      []ipc.TrayEvent
-	uiReady                                            bool
+	mainHwnd                                          uintptr
+	mainProcRef                                       = syscall.NewCallback(mainWndProc)
+	titleFont, bodyFont, smallFont                    uintptr
+	bgBrush, cardBrush, editBrush                     uintptr
+	bannerLabel, modeLabel, hostLabel, endpointLabel  uintptr
+	enrollLabel, policyLabel, postureLabel, syncLabel uintptr
+	rulesLabel, grantsLabel, requestsLabel, scanLabel uintptr
+	activityList, reasonEdit, minutesBox, vendorEdit  uintptr
+	productEdit, serialEdit, classEdit, nameEdit      uintptr
+	unlockEdit                                        uintptr
+	filter                                            = "all"
+	visibleEvents                                     []ipc.TrayEvent
+	uiReady                                           bool
 )
 
 type rect struct{ left, top, right, bottom int32 }
@@ -115,7 +116,7 @@ func createMainWindow(instance uintptr) {
 	}
 	title := ctl(mainHwnd, "STATIC", "PortCrest", 0, 76, 16, 280, 32, 0)
 	call(user32, "SendMessageW", title, wmSetFont, titleFont, 1)
-	sub := ctl(mainHwnd, "STATIC", "USB Control  ·  Endpoint", 0, 78, 48, 280, 20, 0)
+	sub := ctl(mainHwnd, "STATIC", "USB Control  ·  Endpoint  ·  "+brand.Load().Version, 0, 78, 48, 360, 20, 0)
 	call(user32, "SendMessageW", sub, wmSetFont, smallFont, 1)
 	modeLabel = ctl(mainHwnd, "STATIC", "Connecting...", 0, 700, 22, 140, 24, 0)
 	button(mainHwnd, "Sync policy now", 560, 18, 140, 32, idSyncNow)
