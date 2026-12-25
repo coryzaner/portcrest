@@ -1,3 +1,4 @@
+import { csvCell } from "./csv.js";
 import { classLabel, serialLabel, usbFriendlyName } from "./usb-ids.js";
 import type { DeviceRow, StoredEvent } from "./store.js";
 
@@ -54,11 +55,5 @@ export function deviceTypeReport(devices: DeviceRow[], events: StoredEvent[], cl
 
 export function deviceTypeCsv(rows: DeviceTypeRow[]): string {
   const header = "class,name,vid,pid,serial,endpoints,mounts,blocks,lastSeen";
-  return [header, ...rows.map((row) => [row.classLabel, row.friendlyName, row.vendorId, row.productId, row.serialLabel, String(row.endpointCount), String(row.mounts), String(row.blocks), row.lastSeen].map(csv).join(","))].join("\n");
-}
-
-function csv(value: string): string {
-  const text = value || "";
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, "\"\"")}"`;
-  return text;
+  return [header, ...rows.map((row) => [row.classLabel, row.friendlyName, row.vendorId, row.productId, row.serialLabel, String(row.endpointCount), String(row.mounts), String(row.blocks), row.lastSeen].map((value) => csvCell(value)).join(","))].join("\n");
 }

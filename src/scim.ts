@@ -85,12 +85,25 @@ export function groupFromBody(body: Record<string, unknown>, existing?: ScimGrou
   };
 }
 
+const UNSAFE_SCIM_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function scimPathBlocked(path: string): boolean {
+  return path.split(/[./[\]]+/).filter(Boolean).some((part) => UNSAFE_SCIM_KEYS.has(part));
+}
+
+function scimValueBlocked(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  return Object.keys(value as Record<string, unknown>).some((key) => UNSAFE_SCIM_KEYS.has(key) || scimValueBlocked((value as Record<string, unknown>)[key]));
+}
+
 export function applyPatch<T extends Record<string, unknown>>(resource: T, body: Record<string, unknown>): T {
   const ops = Array.isArray(body.Operations) ? body.Operations as { op?: string; path?: string; value?: unknown }[] : [];
   const next = { ...resource };
   for (const op of ops) {
     const verb = (op.op || "").toLowerCase();
     const path = (op.path || "").replace(/^\//, "");
+    if (path && scimPathBlocked(path)) throw new Error("That SCIM patch path is not allowed.");
+    if (scimValueBlocked(op.value)) throw new Error("That SCIM patch path is not allowed.");
     if (verb === "replace" || verb === "add") {
       if (!path && op.value && typeof op.value === "object") Object.assign(next, op.value);
       else if (path) (next as Record<string, unknown>)[path] = op.value;

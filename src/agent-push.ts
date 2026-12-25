@@ -1,3 +1,11 @@
+export function safeGatewayUrl(raw: string): string {
+  const value = (raw || "").trim().replace(/\/$/, "");
+  if (!/^https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?$/.test(value)) {
+    throw new Error("The server URL must be an http or https host with no extra characters.");
+  }
+  return value;
+}
+
 export function intuneDetectionScript(): string {
   return [
     "$path = Join-Path $env:ProgramFiles 'USB Control\\usbcontrol-agent.exe'",

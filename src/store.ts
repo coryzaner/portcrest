@@ -241,6 +241,7 @@ export interface Store {
   listMemberships(memberId: string): Membership[];
   membership(tenantId: string, memberId: string): Membership | undefined;
   insertMembership(row: Membership): void;
+  deleteMembership(tenantId: string, memberId: string): void;
   claimToken(hash: string, at: string): EnrollToken | undefined;
   listRecords(tenantId: string, kind: string): JsonRecord[];
   putRecord(row: JsonRecord): void;
@@ -347,6 +348,9 @@ export class MemoryStore implements Store {
     const existing = this.membership(row.tenantId, row.memberId);
     if (existing) { existing.role = row.role; return; }
     this.memberships.push(row);
+  }
+  deleteMembership(tenantId: string, memberId: string) {
+    this.memberships = this.memberships.filter((row) => !(row.tenantId === tenantId && row.memberId === memberId));
   }
   listRecords(tenantId: string, kind: string) { return this.records.filter((row) => row.tenantId === tenantId && row.kind === kind); }
   putRecord(row: JsonRecord) {
@@ -519,6 +523,9 @@ class SqliteStore implements Store {
       return;
     }
     this.db.prepare("INSERT INTO memberships (id, tenant_id, member_id, json) VALUES (?, ?, ?, ?)").run(row.id, row.tenantId, row.memberId, JSON.stringify(row));
+  }
+  deleteMembership(tenantId: string, memberId: string) {
+    this.db.prepare("DELETE FROM memberships WHERE tenant_id = ? AND member_id = ?").run(tenantId, memberId);
   }
   listGrants(tenantId: string) { return this.rows<Grant>("SELECT json FROM grants WHERE tenant_id = ?", tenantId); }
   getGrant(id: string) { return this.one<Grant>("SELECT json FROM grants WHERE id = ?", id); }

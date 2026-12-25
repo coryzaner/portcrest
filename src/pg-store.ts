@@ -123,6 +123,9 @@ class PostgresStore implements Store {
     }
     this.db.query("INSERT INTO memberships (id, tenant_id, member_id, json) VALUES ($1, $2, $3, $4::jsonb)", [row.id, row.tenantId, row.memberId, JSON.stringify(row)]);
   }
+  deleteMembership(tenantId: string, memberId: string) {
+    this.db.query("DELETE FROM memberships WHERE tenant_id = $1 AND member_id = $2", [tenantId, memberId]);
+  }
   listGrants(tenantId: string) { return this.rows<Grant>("SELECT json FROM grants WHERE tenant_id = $1", tenantId); }
   getGrant(id: string) { return this.one<Grant>("SELECT json FROM grants WHERE id = $1", id); }
   insertGrant(row: Grant) {

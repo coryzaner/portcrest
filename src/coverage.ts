@@ -1,3 +1,4 @@
+import { csvCell } from "./csv.js";
 import type { DirectorySnapshot, Endpoint } from "./store.js";
 
 export type CoverageRow = {
@@ -89,12 +90,6 @@ export function coverageReport(endpoints: Endpoint[], snapshot: DirectorySnapsho
 
 export function coverageCsv(report: CoverageReport): string {
   const header = "hostname,os,source,lastSeen,enrolled,endpointId";
-  const lines = report.rows.map((row) => [row.hostname, row.os, row.source, row.lastSeen, row.enrolled ? "yes" : "no", row.endpointId].map(csv).join(","));
+  const lines = report.rows.map((row) => [row.hostname, row.os, row.source, row.lastSeen, row.enrolled ? "yes" : "no", row.endpointId].map((value) => csvCell(value)).join(","));
   return [header, ...lines].join("\n");
-}
-
-function csv(value: string): string {
-  const text = value || "";
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, "\"\"")}"`;
-  return text;
 }

@@ -650,6 +650,8 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       agentVersion: String(body.agentVersion || ""),
       csrPem: String(body.csrPem || ""),
       machineId: String(body.machineId || ""),
+      agentToken: String(body.agentToken || request.headers.get("x-portcrest-agent-token") || ""),
+      certFingerprint: options.clientCertFingerprint || "",
     });
     const signed = await signCsr(enrolled.csrPem);
     enrolled.endpoint.certFingerprint = signed.fingerprint;

@@ -236,5 +236,6 @@ func registerTray(trayPath string) error {
 	}
 	task := exec.Command("schtasks.exe", "/Create", "/TN", "PortCrestTray", "/SC", "ONLOGON", "/RL", "LIMITED", "/F", "/IT", "/TR", `"`+trayPath+`"`)
 	_ = task.Run()
+	_ = exec.Command("powershell.exe", "-NoProfile", "-Command", "$task = Get-ScheduledTask -TaskName 'PortCrestTray' -ErrorAction SilentlyContinue; if ($task) { $task.Settings.RestartCount = 3; $task.Settings.RestartInterval = 'PT1M'; Set-ScheduledTask -InputObject $task | Out-Null }").Run()
 	return nil
 }

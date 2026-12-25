@@ -40,7 +40,7 @@ import { publicKeyRaw, signCanonical } from "./signing.js";
 import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
 import { coverageCsv, coverageReport } from "./coverage.js";
 import { deviceTypeCsv, deviceTypeReport } from "./device-types.js";
-import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, winrmPushScript } from "./agent-push.js";
+import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, safeGatewayUrl, winrmPushScript } from "./agent-push.js";
 import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas, scimList, serviceProviderConfig, userFromBody, type ScimGroup, type ScimUser } from "./scim.js";
 import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, normalizeRoleMaps, publicOidc, publicSaml, publicScimToken, type OidcConfig, type SamlConfig, type ScimTokenRecord } from "./sso.js";
 import { DateRangeError } from "./date-range.js";
@@ -237,7 +237,12 @@ export class Service {
 
   pushAgentBundle(tenantId: string, hostnames: string[], origin: string) {
     this.requireTenant(tenantId);
-    const gateway = origin.replace(/\/$/, "") || "https://portcrest.example.com";
+    let gateway = "https://portcrest.example.com";
+    try {
+      gateway = safeGatewayUrl(origin || gateway);
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "The server URL is not allowed.");
+    }
     const setupUrl = `${gateway}/downloads/PortCrest-Setup.exe`;
     return {
       hostnames,
@@ -825,15 +830,23 @@ export class Service {
     return { tenant: tenant.name, generatedAt: nowIso(), chain: verifyChain(events), events };
   }
 
-  enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string; machineId?: string }) {
+  enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string; machineId?: string; agentToken?: string; certFingerprint?: string }) {
     const hash = sha256(rawToken);
     const existing = this.store.tokenByHash(hash);
     if (!existing || existing.usedAt || existing.revokedAt || Date.parse(existing.expiresAt) < Date.now()) throw new ServiceError(401, "That enrollment token is not valid.");
+    const machineId = clip(meta.machineId || "", 120);
+    const rebound = machineId ? this.store.listEndpoints(existing.tenantId).find((row) => row.machineId === machineId && !row.sample) : undefined;
+    if (rebound?.revokedAt) {
+      this.audit(existing.tenantId, rebound.id, "endpoint.enroll.revoked_rejected", "block", rebound.hostname, `${rebound.hostname} enrollment was refused because the endpoint is revoked (${machineId})`, {}, deviceBlank());
+      throw new ServiceError(409, "This computer is revoked. An administrator must un-revoke or delete the stale endpoint before it can enroll again.");
+    }
+    if (rebound && !this.provesEndpoint(rebound, meta.agentToken || "", meta.certFingerprint || "")) {
+      this.audit(existing.tenantId, rebound.id, "endpoint.enroll.conflict", "block", rebound.hostname, `${rebound.hostname} enrollment was refused because the hardware identity is already enrolled (${machineId})`, {}, deviceBlank());
+      throw new ServiceError(409, "This hardware identity is already enrolled. An administrator must re-enroll or revoke and delete the stale endpoint, or this computer must prove its current agent credential.");
+    }
     const token = this.store.claimToken(hash, nowIso());
     if (!token) throw new ServiceError(401, "That enrollment token is not valid.");
     const plainToken = newToken("usbc_ep");
-    const machineId = clip(meta.machineId || "", 120);
-    const rebound = machineId ? this.store.listEndpoints(token.tenantId).find((row) => row.machineId === machineId && !row.sample) : undefined;
     if (rebound) {
       rebound.hostname = clip(meta.hostname, 120) || rebound.hostname;
       rebound.os = clip(meta.os, 40) || rebound.os;
@@ -842,10 +855,9 @@ export class Service {
       rebound.tokenHash = sha256(plainToken);
       rebound.tokenExpiresAt = new Date(Date.now() + AGENT_TOKEN_MS).toISOString();
       rebound.lastSeenAt = nowIso();
-      rebound.revokedAt = "";
       rebound.machineId = machineId;
       this.store.updateEndpoint(rebound);
-      this.audit(token.tenantId, rebound.id, "endpoint.reenrolled", "allow", rebound.hostname, `${rebound.hostname} re-enrolled by hardware identity`, {}, deviceBlank());
+      this.audit(token.tenantId, rebound.id, "endpoint.reenrolled", "allow", rebound.hostname, `${rebound.hostname} re-enrolled after proving its agent credential`, {}, deviceBlank());
       return { endpoint: rebound, plainToken, csrPem: meta.csrPem };
     }
     const endpoint: Endpoint = {
@@ -865,6 +877,24 @@ export class Service {
     if (!endpoint) throw new ServiceError(404, "That computer was not found.");
     endpoint.certFingerprint = fingerprint;
     this.store.updateEndpoint(endpoint);
+  }
+
+  private provesEndpoint(endpoint: Endpoint, agentToken: string, certFingerprint: string): boolean {
+    if (certFingerprint && endpoint.certFingerprint && endpoint.certFingerprint === certFingerprint) return true;
+    if (!agentToken || !endpoint.tokenHash || endpoint.revokedAt) return false;
+    if (!endpoint.tokenExpiresAt || Date.parse(endpoint.tokenExpiresAt) <= Date.now()) return false;
+    return sameHash(endpoint.tokenHash, sha256(agentToken));
+  }
+
+  private bindMachineId(endpoint: Endpoint, raw: string) {
+    const machineId = clip(raw, 120);
+    if (!machineId) return;
+    if (endpoint.machineId && endpoint.machineId !== machineId) {
+      throw new ServiceError(409, "This computer's hardware identity does not match the enrolled record.");
+    }
+    const owner = this.store.listEndpoints(endpoint.tenantId).find((row) => row.machineId === machineId && row.id !== endpoint.id && !row.sample);
+    if (owner) throw new ServiceError(409, "That hardware identity already belongs to another enrolled computer.");
+    if (!endpoint.machineId) endpoint.machineId = machineId;
   }
 
   agentFromToken(raw: string): Endpoint {
@@ -1005,7 +1035,7 @@ export class Service {
 
   heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
     endpoint.lastSeenAt = nowIso();
-    if (info.machineId) endpoint.machineId = clip(info.machineId, 120);
+    if (info.machineId) this.bindMachineId(endpoint, info.machineId);
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
     if (info.trayVersion) endpoint.trayVersion = clip(info.trayVersion, 40);
     const reported = normalizeUpdateStatus(info.updateStatus || "");
@@ -2728,7 +2758,7 @@ export class Service {
     for (const tenant of this.store.listTenants()) {
       for (const row of this.store.listRecords(tenant.id, "scim-token")) {
         const token = row.json as ScimTokenRecord;
-        if (!token.revokedAt && token.hash === hash) {
+        if (!token.revokedAt && sameHash(token.hash, hash)) {
           this.store.putRecord({ ...row, json: { ...token, lastUsedAt: nowIso() } });
           return { tenantId: tenant.id, token };
         }
@@ -2759,7 +2789,7 @@ export class Service {
   patchScimUser(tenantId: string, id: string, body: Record<string, unknown>) {
     const existing = this.scimUsers(tenantId).find((row) => row.id === id);
     if (!existing) throw new ServiceError(404, "That SCIM user was not found.");
-    return this.saveScimUser(tenantId, applyPatch(existing as unknown as Record<string, unknown>, body), id);
+    return this.saveScimUser(tenantId, this.scimPatch(existing as unknown as Record<string, unknown>, body), id);
   }
 
   deleteScimUser(tenantId: string, id: string) {
@@ -2786,7 +2816,7 @@ export class Service {
   patchScimGroup(tenantId: string, id: string, body: Record<string, unknown>) {
     const existing = this.scimGroups(tenantId).find((row) => row.id === id);
     if (!existing) throw new ServiceError(404, "That SCIM group was not found.");
-    return this.saveScimGroup(tenantId, applyPatch(existing as unknown as Record<string, unknown>, body), id);
+    return this.saveScimGroup(tenantId, this.scimPatch(existing as unknown as Record<string, unknown>, body), id);
   }
 
   deleteScimGroup(tenantId: string, id: string) {
@@ -2805,10 +2835,18 @@ export class Service {
     const memberId = user.userName.toLowerCase();
     const current = this.store.membership(tenantId, memberId);
     if (!user.active) {
-      if (current) this.store.insertMembership({ ...current, role: "requester" });
+      if (current) this.store.deleteMembership(tenantId, memberId);
       return;
     }
     this.store.insertMembership({ id: current?.id || newId("mem"), tenantId, memberId, role });
+  }
+
+  private scimPatch(resource: Record<string, unknown>, body: Record<string, unknown>) {
+    try {
+      return applyPatch(resource, body);
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "That SCIM patch was refused.");
+    }
   }
 
   private assertAdminActor(actor: Actor) {

@@ -130,10 +130,10 @@ type drawItem struct {
 }
 
 type lvColumn struct {
-	mask, fmt, cx          int32
-	pszText                *uint16
-	cchTextMax, iSubItem   int32
-	iImage, iOrder         int32
+	mask, fmt, cx             int32
+	pszText                   *uint16
+	cchTextMax, iSubItem      int32
+	iImage, iOrder            int32
 	cxMin, cxDefault, cxIdeal int32
 }
 
@@ -686,13 +686,30 @@ func setClipboard(text string) error {
 	return nil
 }
 
+func csvCell(value string) string {
+	if value != "" {
+		switch value[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			value = "'" + value
+		}
+	}
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+}
+
 func exportActivity() {
 	dir := os.TempDir()
 	path := filepath.Join(dir, "portcrest-activity.csv")
 	var b strings.Builder
 	b.WriteString("device,hardware,status,policy,time\n")
 	for _, event := range visibleEvents {
-		b.WriteString(fmt.Sprintf("%q,%q,%q,%q,%q\n", event.Name, event.VendorID+":"+event.ProductID, event.Action, event.PolicyName, event.ObservedAt))
+		b.WriteString(strings.Join([]string{
+			csvCell(event.Name),
+			csvCell(event.VendorID + ":" + event.ProductID),
+			csvCell(event.Action),
+			csvCell(event.PolicyName),
+			csvCell(event.ObservedAt),
+		}, ","))
+		b.WriteString("\n")
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		setBanner("Could not export activity.")
