@@ -5,11 +5,46 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"usbcontrol.dev/agent/internal/client"
 )
+
+type stubUpdateDownloader struct {
+	agent []byte
+	tray  []byte
+}
+
+func (s stubUpdateDownloader) DownloadUpdate(path string) ([]byte, error) {
+	if strings.Contains(path, "tray") {
+		return s.tray, nil
+	}
+	return s.agent, nil
+}
+
+func peBytes(label string) []byte {
+	return append([]byte("MZ"), []byte(label)...)
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func prepareStageOrSkip(t *testing.T, dataDir, version string) string {
+	t.Helper()
+	stage, err := prepareUpdateStage(dataDir, version)
+	if err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows update path lockdown requires SYSTEM or Administrator: " + err.Error())
+		}
+		t.Fatal(err)
+	}
+	return stage
+}
 
 func TestVerifyUpdateBinaryRejectsBadHashSizeAndNonPE(t *testing.T) {
 	good := append([]byte("MZ"), []byte("portcrest-agent")...)
@@ -156,5 +191,152 @@ func TestUpdateStatusLabel(t *testing.T) {
 	}
 	if got := UpdateStatusLabel("2612.2", "2612.3", "applying", ""); got != "Updating to 2612.3..." {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestUpdateStageDirUsesProtectedDataDir(t *testing.T) {
+	dataDir := t.TempDir()
+	stage, err := updateStageDir(dataDir, "2612.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dataDir, "updates", "2612.3")
+	if stage != want {
+		t.Fatalf("stage dir = %q, want %q", stage, want)
+	}
+	if strings.Contains(stage, string(os.PathSeparator)+"PortCrest"+string(os.PathSeparator)) {
+		t.Fatalf("stage dir fell back to an unprotected ProgramData sibling: %s", stage)
+	}
+	if _, err := updateStageDir("", "2612.3"); err == nil {
+		t.Fatal("empty data dir must not fall back to ProgramData")
+	}
+
+	agent := peBytes("staged-agent")
+	tray := peBytes("staged-tray")
+	manifest := client.UpdateManifest{
+		TargetVersion: "2612.3",
+		Binaries: client.UpdateBinaries{
+			Agent: client.UpdateBinary{SHA256: sha256Hex(agent), Size: int64(len(agent)), Path: "/api/v1/agent/update/binary/agent"},
+			Tray:  client.UpdateBinary{SHA256: sha256Hex(tray), Size: int64(len(tray)), Path: "/api/v1/agent/update/binary/tray"},
+		},
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := prepareUpdateStage(dataDir, "2612.3"); err != nil {
+			t.Skip("Windows update path lockdown requires SYSTEM or Administrator: " + err.Error())
+		}
+	}
+	got, err := stageUpdate(dataDir, stubUpdateDownloader{agent: agent, tray: tray}, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("staged update at %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(want, "usbcontrol-agent.exe")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReverifyStagedBinaryBlocksSwapOnHashMismatch(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	install := filepath.Join(root, "install")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(install, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stage := prepareStageOrSkip(t, dataDir, "2612.3")
+	oldAgent := peBytes("old-agent")
+	oldTray := peBytes("old-tray")
+	newAgent := peBytes("new-agent")
+	newTray := peBytes("new-tray")
+	if err := os.WriteFile(filepath.Join(install, "usbcontrol-agent.exe"), oldAgent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "PortCrest-Tray.exe"), oldTray, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "usbcontrol-agent.exe"), newAgent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "PortCrest-Tray.exe"), newTray, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReverifyStagedFile(filepath.Join(stage, "usbcontrol-agent.exe"), sha256Hex(newAgent)); err != nil {
+		t.Fatal(err)
+	}
+	tampered := peBytes("tampered-agent")
+	if err := os.WriteFile(filepath.Join(stage, "usbcontrol-agent.exe"), tampered, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReverifyStagedFile(filepath.Join(stage, "usbcontrol-agent.exe"), sha256Hex(newAgent)); err == nil {
+		t.Fatal("tampered staged agent must fail SHA-256 re-verification")
+	}
+	if err := ApplyPendingUpdate(install, dataDir, stage, "2612.3", sha256Hex(newAgent), sha256Hex(newTray)); err == nil {
+		t.Fatal("hash mismatch must block apply-update")
+	}
+	gotAgent, _ := os.ReadFile(filepath.Join(install, "usbcontrol-agent.exe"))
+	gotTray, _ := os.ReadFile(filepath.Join(install, "PortCrest-Tray.exe"))
+	if string(gotAgent) != string(oldAgent) || string(gotTray) != string(oldTray) {
+		t.Fatalf("installed binaries changed after failed re-verification: %q %q", gotAgent, gotTray)
+	}
+}
+
+func TestPartialSwapRollsBackFirstBinary(t *testing.T) {
+	root := t.TempDir()
+	install := filepath.Join(root, "install")
+	stage := filepath.Join(root, "stage")
+	if err := os.MkdirAll(install, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldAgent := peBytes("old-agent")
+	oldTray := peBytes("old-tray")
+	newAgent := peBytes("new-agent")
+	if err := os.WriteFile(filepath.Join(install, "usbcontrol-agent.exe"), oldAgent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "PortCrest-Tray.exe"), oldTray, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "usbcontrol-agent.exe"), newAgent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SwapInstalledBinaries(install, stage); err == nil {
+		t.Fatal("missing tray binary must fail the swap")
+	}
+	gotAgent, _ := os.ReadFile(filepath.Join(install, "usbcontrol-agent.exe"))
+	gotTray, _ := os.ReadFile(filepath.Join(install, "PortCrest-Tray.exe"))
+	if string(gotAgent) != string(oldAgent) {
+		t.Fatalf("first binary was not restored after partial swap: %q", gotAgent)
+	}
+	if string(gotTray) != string(oldTray) {
+		t.Fatalf("tray binary changed after partial swap: %q", gotTray)
+	}
+}
+
+func TestShouldApplyUpdateRejectsYYMMDowngradeUnlessForced(t *testing.T) {
+	dir := t.TempDir()
+	manifest := client.UpdateManifest{
+		TargetVersion: "2612.2",
+		RolloutMode:   "auto",
+		Binaries: client.UpdateBinaries{
+			Agent: client.UpdateBinary{SHA256: "aa", Size: 2, Path: "/api/v1/agent/update/binary/agent"},
+			Tray:  client.UpdateBinary{SHA256: "bb", Size: 2, Path: "/api/v1/agent/update/binary/tray"},
+		},
+	}
+	if ShouldApplyUpdate("2612.3", "2612.3", manifest, dir, time.Now().UTC()) {
+		t.Fatal("a stale 2612.2 manifest must not downgrade a 2612.3 agent")
+	}
+	if !ShouldApplyUpdate("2612.2", "2612.2", client.UpdateManifest{TargetVersion: "2612.3", RolloutMode: "auto"}, dir, time.Now().UTC()) {
+		t.Fatal("2612.3 must be newer than 2612.2")
+	}
+	manifest.ForceUpdate = true
+	if !ShouldApplyUpdate("2612.3", "2612.3", manifest, dir, time.Now().UTC()) {
+		t.Fatal("an explicit force flag may apply an older manifest")
 	}
 }

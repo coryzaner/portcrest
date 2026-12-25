@@ -63,13 +63,15 @@ func applyUpdate(args []string) error {
 	data := flags.String("data", "", "agent state directory")
 	stage := flags.String("stage", "", "directory with the verified update binaries")
 	version := flags.String("version", "", "target version")
+	agentSHA := flags.String("agent-sha256", "", "expected SHA-256 of the staged agent")
+	traySHA := flags.String("tray-sha256", "", "expected SHA-256 of the staged tray")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *install == "" || *data == "" || *stage == "" {
-		return fmt.Errorf("apply-update needs --install, --data, and --stage")
+	if *install == "" || *data == "" || *stage == "" || *agentSHA == "" || *traySHA == "" {
+		return fmt.Errorf("apply-update needs --install, --data, --stage, --agent-sha256, and --tray-sha256")
 	}
-	return agent.ApplyPendingUpdate(*install, *data, *stage, *version)
+	return agent.ApplyPendingUpdate(*install, *data, *stage, *version, *agentSHA, *traySHA)
 }
 
 func enrollmentToken(flagValue, file string) (string, error) {

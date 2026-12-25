@@ -18,6 +18,25 @@ func TestDisplayVersionStripsTrailingSemverZero(t *testing.T) {
 	}
 }
 
+func TestCompareProductVersionOrdersYYMMNNumerically(t *testing.T) {
+	cmp, err := CompareProductVersion("2612.3", "2612.2")
+	if err != nil || cmp != 1 {
+		t.Fatalf("2612.3 vs 2612.2 = %d %v", cmp, err)
+	}
+	cmp, err = CompareProductVersion("2612.2", "2612.3")
+	if err != nil || cmp != -1 {
+		t.Fatalf("2612.2 vs 2612.3 = %d %v", cmp, err)
+	}
+	cmp, err = CompareProductVersion("2612.10", "2612.9")
+	if err != nil || cmp != 1 {
+		t.Fatalf("2612.10 vs 2612.9 = %d %v", cmp, err)
+	}
+	cmp, err = CompareProductVersion("2612.3.0", "2612.3")
+	if err != nil || cmp != 0 {
+		t.Fatalf("2612.3.0 vs 2612.3 = %d %v", cmp, err)
+	}
+}
+
 func TestWindowsVersionUsesFourPartNumericAndShortProductString(t *testing.T) {
 	info, err := WindowsVersion("2612.3")
 	if err != nil {

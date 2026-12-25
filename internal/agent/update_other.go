@@ -11,7 +11,11 @@ func applyDownloadedUpdate(dataDir, stage string, manifest client.UpdateManifest
 	return nil
 }
 
-func ApplyPendingUpdate(installDir, dataDir, stage, version string) error {
+func ApplyPendingUpdate(installDir, dataDir, stage, version, agentSHA256, traySHA256 string) error {
+	if err := ReverifyStagedBinaries(dataDir, stage, agentSHA256, traySHA256); err != nil {
+		_ = SaveUpdateStatus(dataDir, UpdateStatus{Status: "failed", Error: err.Error(), TargetVersion: version})
+		return err
+	}
 	if err := SwapInstalledBinaries(installDir, stage); err != nil {
 		_ = RestorePreviousBinaries(installDir)
 		_ = SaveUpdateStatus(dataDir, UpdateStatus{Status: "rolled_back", Error: err.Error(), TargetVersion: version})

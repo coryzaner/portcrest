@@ -82,6 +82,12 @@ func ShouldApplyUpdate(agentVersion, trayVersion string, manifest client.UpdateM
 	if agentVersion == target && (trayVersion == "" || trayVersion == target) {
 		return false
 	}
+	if !manifest.ForceUpdate {
+		cmp, err := brand.CompareProductVersion(target, agentVersion)
+		if err != nil || cmp < 0 {
+			return false
+		}
+	}
 	if manifest.RolloutMode == "paused" && !manifest.ForceUpdate {
 		return false
 	}
@@ -166,11 +172,13 @@ func SwapInstalledBinaries(installDir, stageDir string) error {
 		staged := filepath.Join(stageDir, name)
 		backup := current + ".prev"
 		if _, err := os.Stat(staged); err != nil {
+			_ = RestorePreviousBinaries(installDir)
 			return fmt.Errorf("staged %s is missing", name)
 		}
 		if _, err := os.Stat(current); err == nil {
 			_ = os.Remove(backup)
 			if err := os.Rename(current, backup); err != nil {
+				_ = RestorePreviousBinaries(installDir)
 				return err
 			}
 		}
@@ -244,11 +252,8 @@ func MaybeApplyUpdate(dir string, state *State, remote updateDownloader, manifes
 }
 
 func stageUpdate(dir string, remote updateDownloader, manifest client.UpdateManifest) (string, error) {
-	stage := updateStageDir(manifest.TargetVersion)
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		return "", err
-	}
-	if err := protectPath(stage); err != nil {
+	stage, err := prepareUpdateStage(dir, manifest.TargetVersion)
+	if err != nil {
 		return "", err
 	}
 	agentBytes, err := remote.DownloadUpdate(manifest.Binaries.Agent.Path)
@@ -265,20 +270,41 @@ func stageUpdate(dir string, remote updateDownloader, manifest client.UpdateMani
 	if err := VerifyUpdateBinary(trayBytes, manifest.Binaries.Tray); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(stage, "usbcontrol-agent.exe"), agentBytes, 0o700); err != nil {
+	agentPath := filepath.Join(stage, "usbcontrol-agent.exe")
+	trayPath := filepath.Join(stage, "PortCrest-Tray.exe")
+	if err := os.WriteFile(agentPath, agentBytes, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(stage, "PortCrest-Tray.exe"), trayBytes, 0o700); err != nil {
+	if err := os.WriteFile(trayPath, trayBytes, 0o700); err != nil {
 		return "", err
 	}
-	_ = dir
+	if err := protectPath(agentPath); err != nil {
+		return "", err
+	}
+	if err := protectPath(trayPath); err != nil {
+		return "", err
+	}
+	if err := ReverifyStagedBinaries(dir, stage, manifest.Binaries.Agent.SHA256, manifest.Binaries.Tray.SHA256); err != nil {
+		return "", err
+	}
 	return stage, nil
 }
 
-func updateStageDir(version string) string {
-	root := os.Getenv("ProgramData")
-	if root == "" {
-		root = os.TempDir()
+func prepareUpdateStage(dataDir, version string) (string, error) {
+	stage, err := updateStageDir(dataDir, version)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureProtectedUpdateTree(dataDir, stage); err != nil {
+		return "", err
+	}
+	return stage, nil
+}
+
+func updateStageDir(dataDir, version string) (string, error) {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return "", fmt.Errorf("the protected data directory is required to stage an update")
 	}
 	safe := strings.Map(func(r rune) rune {
 		if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '.' || r == '-' {
@@ -289,7 +315,33 @@ func updateStageDir(version string) string {
 	if safe == "" {
 		safe = "unknown"
 	}
-	return filepath.Join(root, "PortCrest", "updates", safe)
+	stage := filepath.Join(dataDir, "updates", safe)
+	rel, err := filepath.Rel(dataDir, stage)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("the update staging path escaped the protected data directory")
+	}
+	return stage, nil
+}
+
+func ReverifyStagedBinaries(dataDir, stage, agentSHA256, traySHA256 string) error {
+	if err := verifyProtectedUpdateTree(dataDir, stage); err != nil {
+		return err
+	}
+	if err := ReverifyStagedFile(filepath.Join(stage, "usbcontrol-agent.exe"), agentSHA256); err != nil {
+		return err
+	}
+	return ReverifyStagedFile(filepath.Join(stage, "PortCrest-Tray.exe"), traySHA256)
+}
+
+func ReverifyStagedFile(path, wantSHA256 string) error {
+	if err := rejectUpdateReparse(path); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return VerifyUpdateBinary(raw, client.UpdateBinary{SHA256: wantSHA256, Size: int64(len(raw))})
 }
 
 func loadUpdateGuard(dir string) updateGuard {
