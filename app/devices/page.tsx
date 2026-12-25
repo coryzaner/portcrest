@@ -5,6 +5,7 @@ import { consoleLock, loadConsole, ready } from "../lib/context";
 import { actionLabel } from "../lib/text";
 import { pageOf } from "../../src/paging";
 import { completePolicy, ruleCovers } from "../../src/policy";
+import { serialLabel, usbFriendlyName } from "../../src/usb-ids";
 
 export default async function DevicesPage({ searchParams }: { searchParams: Promise<{ q?: string; cursor?: string }> }) {
   const ctx = await loadConsole();
@@ -43,9 +44,9 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                 const storage = row.className === "storage" || row.className === "volume";
                 return (
                 <tr key={row.id}>
-                  <td>{row.name || "USB device"}<div className="note">{row.className}</div></td>
+                  <td>{usbFriendlyName({ vendorId: row.vendorId, productId: row.productId, name: row.name, className: row.className }).label}<div className="note">{row.name || "USB device"}</div></td>
                   <td>{row.hostname}</td>
-                  <td className="mono">{row.vendorId}:{row.productId}<div className="note">{row.serial || "No serial"}</div></td>
+                  <td className="mono">{row.vendorId}:{row.productId}<div className="note">{serialLabel(row.serial)}</div></td>
                   <td>{row.encrypted === true ? "Encrypted" : row.encrypted === false ? "Not encrypted" : "Unknown"}</td>
                   <td><span className={row.lastDecision === "block" ? "pill stop" : "pill"}>{actionLabel(row.lastDecision)}</span><div className="note"><a href={`/investigations?device=${encodeURIComponent(row.serial)}&endpoint=${encodeURIComponent(row.endpointId)}`}>Activity</a></div></td>
                   <td>
@@ -79,7 +80,10 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
               })}
             </tbody>
           </table>
-          {page.next ? <p><a href={`/devices?q=${encodeURIComponent(query.q || "")}&cursor=${encodeURIComponent(page.next)}`}>Next page</a></p> : null}
+          <div className="pager">
+            {page.start > 0 ? <a className="button ghost small" href={`/devices?q=${encodeURIComponent(query.q || "")}`}>Previous</a> : null}
+            {page.next ? <a className="button ghost small" href={`/devices?q=${encodeURIComponent(query.q || "")}&cursor=${encodeURIComponent(page.next)}`}>Next</a> : null}
+          </div>
           <p className="note" style={{ marginTop: 10 }}>A drive exception is added to the policy that covers all computers. <Link href="/policy">Edit the policy</Link> to limit it to a person or a group, or to mark it scan exempt.</p>
         </div>
       )}

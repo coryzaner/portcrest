@@ -96,8 +96,33 @@ export function toCef(event: SiemEvent): string {
   return `CEF:0|USB Control|USB Control|1|${cefEscape(event.type)}|${cefEscape(event.type)}|${severity(event.decision)}|${fields.join(" ")}`;
 }
 
-export function toSyslog(event: SiemEvent, hostname = "usb-control"): string {
-  return `<134>1 ${event.eventTime} ${hostname} usbcontrol - - - ${JSON.stringify(event)}`;
+export function toLeef(event: SiemEvent): string {
+  const fields = [
+    `devTime=${leefEscape(event.eventTime)}`,
+    `usrName=${leefEscape(event.user)}`,
+    `identHostName=${leefEscape(event.computer)}`,
+    `src=${leefEscape(event.serial)}`,
+    `msg=${leefEscape(event.detail)}`,
+    `sev=${severity(event.decision)}`,
+  ];
+  return `LEEF:2.0|USB Control|USB Control|1.0|${leefEscape(event.type)}|${fields.join("\t")}`;
+}
+
+export type SiemFormat = "json" | "cef" | "leef";
+
+export function siemFormat(value: unknown): SiemFormat {
+  if (value === "cef" || value === "leef") return value;
+  return "json";
+}
+
+export function formatSiemPayload(event: SiemEvent, format: SiemFormat = "json"): string {
+  if (format === "cef") return toCef(event);
+  if (format === "leef") return toLeef(event);
+  return JSON.stringify(event);
+}
+
+export function toSyslog(event: SiemEvent, hostname = "usb-control", format: SiemFormat = "json"): string {
+  return `<134>1 ${event.eventTime} ${hostname} usbcontrol - - - ${formatSiemPayload(event, format)}`;
 }
 
 export function toHec(event: SiemEvent): { time: number; sourcetype: string; event: SiemEvent } {
@@ -145,6 +170,7 @@ export type SiemDestination = {
   sentinelRuleId: string;
   sentinelStream: string;
   useManagedIdentity: boolean;
+  format?: SiemFormat;
   lastError: string;
   lastSuccessAt: string;
   updatedAt: string;
@@ -162,7 +188,7 @@ export function maskSecret(value: string): string {
 
 export function publicDestination(row: SiemDestination): PublicSiemDestination {
   const { token, ...rest } = row;
-  return { ...rest, tokenSet: Boolean(token), tokenMasked: maskSecret(token) };
+  return { ...rest, format: siemFormat(row.format), tokenSet: Boolean(token), tokenMasked: maskSecret(token) };
 }
 
 export function destinationKind(value: string): SiemDestinationKind {
@@ -209,7 +235,7 @@ export async function deliverDestination(event: SiemEvent, destination: SiemDest
   if (!destination.enabled) return true;
   try {
     if (destination.kind === "syslog") {
-      const payload = toSyslog(event);
+      const payload = toSyslog(event, "usb-control", siemFormat(destination.format));
       if (transport.syslogTo) return await transport.syslogTo(destination.host, destination.port, payload);
       return await transport.syslog(payload);
     }
@@ -219,7 +245,10 @@ export async function deliverDestination(event: SiemEvent, destination: SiemDest
       const request = sentinelRequest(token, destination.url, destination.sentinelRuleId, destination.sentinelStream, [event]);
       return await transport.sentinel({ url: request.url, headers: request.headers, body: request.body });
     }
-    const body = destination.kind === "splunk" ? JSON.stringify(toHec(event)) : JSON.stringify(event);
+    const format = siemFormat(destination.format);
+    const body = destination.kind === "splunk"
+      ? JSON.stringify(format === "json" ? toHec(event) : { time: Math.floor(Date.now() / 1000), sourcetype: "usbcontrol:audit", event: formatSiemPayload(event, format) })
+      : format === "json" ? JSON.stringify(event) : formatSiemPayload(event, format);
     const header = destination.kind === "splunk" && destination.token ? `Splunk ${destination.token}` : destination.token;
     return await transport.webhook(destination.url, header, body);
   } catch {
@@ -276,6 +305,10 @@ async function imdsToken(): Promise<string> {
 
 function cefEscape(value: string): string {
   return (value || "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/=/g, "\\=").replace(/\n/g, " ");
+}
+
+function leefEscape(value: string): string {
+  return (value || "").replace(/\\/g, "\\\\").replace(/\t/g, " ").replace(/\n/g, " ").replace(/=/g, "\\=");
 }
 
 function severity(decision: string): number {

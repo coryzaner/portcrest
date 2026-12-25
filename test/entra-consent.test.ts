@@ -60,12 +60,12 @@ test("consent callback requires a signed-in admin and saves the returned tenant"
       headers: { cookie: `usbc_session=${admin}; usbc_entra_consent=other` },
     }));
     assert.equal(bad.status, 303);
-    assert.match(bad.headers.get("location") || "", /consent=error/);
+    assert.match(bad.headers.get("location") || "", /\/connectors\?consent=error/);
     const ok = await handle(new Request(`https://console.example/api/v1/auth/entra/consent/callback?admin_consent=True&tenant=11111111-2222-4333-8444-555555555555&state=${encodeURIComponent(state)}`, {
       headers: { cookie: `usbc_session=${admin}; usbc_entra_consent=${encodeURIComponent(state)}` },
     }));
     assert.equal(ok.status, 303);
-    assert.match(ok.headers.get("location") || "", /consent=ok/);
+    assert.match(ok.headers.get("location") || "", /\/connectors\?consent=ok/);
     assert.equal(store.getTenant("ten_lab")?.entraTenantId, "11111111-2222-4333-8444-555555555555");
   } finally {
     if (previous.auth === undefined) delete process.env.USBC_AUTH; else process.env.USBC_AUTH = previous.auth;

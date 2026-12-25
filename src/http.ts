@@ -17,6 +17,7 @@ import type { DlpSettings, PolicyDocument } from "./types.js";
 import { dlpCsv, unusedCsv, unusedJson, windowDays } from "./wave2.js";
 import { safeFileName } from "./signatures.js";
 import { agentUpdatePath } from "./updates.js";
+import { scimList, scimResourceTypes, scimSchemas, serviceProviderConfig } from "./scim.js";
 
 export type HandleOptions = {
   clientCertFingerprint?: string;
@@ -29,6 +30,9 @@ const product = loadProduct();
 export async function handle(request: Request, options: HandleOptions = {}): Promise<Response> {
   const url = new URL(request.url);
   try {
+    if (url.pathname === "/api/scim/v2" || url.pathname.startsWith("/api/scim/v2/")) {
+      return await scimApi(request, url);
+    }
     if (url.pathname === "/api/health") {
       const stage = deploymentStage();
       const mode = storeMode(stage);
@@ -68,7 +72,7 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
       headers.append("set-cookie", setCookie("usbc_oidc", "", request, 0));
       return new Response(null, { status: 303, headers });
     }
-    if (url.pathname === "/api/v1/directory/entra/consent" && request.method === "GET") {
+    if ((url.pathname === "/api/v1/directory/entra/consent" || url.pathname === "/api/v1/auth/entra/consent") && request.method === "GET") {
       const viewer = await resolveViewer(request);
       if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
       requireRole(viewer, "admin");
@@ -84,14 +88,14 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
         return new Response(null, { status: 302, headers });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Microsoft Entra is not configured.";
-        return new Response(null, { status: 303, headers: { location: `/directory?consent=error&detail=${encodeURIComponent(message)}`, "cache-control": "private, no-store" } });
+        return new Response(null, { status: 303, headers: { location: `/connectors?consent=error&detail=${encodeURIComponent(message)}`, "cache-control": "private, no-store" } });
       }
     }
     if (url.pathname === "/api/v1/auth/entra/consent/callback" && request.method === "GET") {
       const viewer = await resolveViewer(request);
       if ("error" in viewer) return json({ error: viewer.error, entraLogin: viewer.entraLogin }, viewer.status);
       requireRole(viewer, "admin");
-      const fail = (detail: string) => new Response(null, { status: 303, headers: { location: `/directory?consent=error&detail=${encodeURIComponent(detail)}`, "cache-control": "private, no-store" } });
+      const fail = (detail: string) => new Response(null, { status: 303, headers: { location: `/connectors?consent=error&detail=${encodeURIComponent(detail)}`, "cache-control": "private, no-store" } });
       try {
         const parsed = parseConsentCallback(url.searchParams);
         const cookie = readCookie(request.headers.get("cookie"), "usbc_entra_consent");
@@ -108,7 +112,12 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
         } catch {
           synced = false;
         }
-        const headers = new Headers({ location: `/directory?consent=ok&synced=${synced ? "1" : "0"}`, "cache-control": "private, no-store" });
+        try {
+          await service.syncPurview(state.orgId, viewer.stage, toActor(viewer));
+        } catch {
+          // Directory consent still succeeds when Purview labels cannot be read yet.
+        }
+        const headers = new Headers({ location: `/connectors?consent=ok&synced=${synced ? "1" : "0"}`, "cache-control": "private, no-store" });
         headers.append("set-cookie", setCookie("usbc_entra_consent", "", request, 0));
         return new Response(null, { status: 303, headers });
       } catch (error) {
@@ -209,6 +218,40 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requireRole(viewer, "admin");
     return json(service.siemStatus(tenantIdFor(tenantOf(request, url))));
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/connectors") {
+    if (viewer.role === "requester" || viewer.role === "manager") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+    const payload = service.connectorsView(tenantIdFor(tenantOf(request, url)), viewer.stage);
+    const text = JSON.stringify(payload).toLowerCase();
+    if (text.includes("ad_bind_password") || /"password"\s*:/.test(JSON.stringify(payload))) {
+      return json({ error: "Connector status could not be returned." }, 500);
+    }
+    return json(payload);
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/reports/coverage") {
+    requireRole(viewer, "approver");
+    return json(service.coverageView(tenantIdFor(tenantOf(request, url))));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/reports/coverage.csv") {
+    requireRole(viewer, "approver");
+    return file(service.coverageCsv(tenantIdFor(tenantOf(request, url))), "text/csv; charset=utf-8", "portcrest-coverage.csv");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/reports/device-types") {
+    requireRole(viewer, "approver");
+    return json(service.deviceTypeView(tenantIdFor(tenantOf(request, url)), url.searchParams.get("class") || ""));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/reports/device-types.csv") {
+    requireRole(viewer, "approver");
+    return file(service.deviceTypeCsv(tenantIdFor(tenantOf(request, url)), url.searchParams.get("class") || ""), "text/csv; charset=utf-8", "portcrest-device-types.csv");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/reports/compliance.json") {
+    requireRole(viewer, "approver");
+    const tenantId = tenantIdFor(tenantOf(request, url));
+    return json({ coverage: service.coverageView(tenantId), operations: service.operationsDashboard(tenantId), devices: service.deviceTypeView(tenantId) });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/settings/sso") {
+    requireRole(viewer, "admin");
+    return json(service.publicSso(tenantIdFor(tenantOf(request, url)), requestOrigin(request)));
+  }
   if (request.method === "GET" && url.pathname === "/api/v1/investigations") {
     requireRole(viewer, "approver");
     const types = (url.searchParams.get("types") || "").split(",").map((item) => item.trim()).filter(Boolean);
@@ -282,7 +325,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   const body = await readBody(request);
   const requestedTenant = String(body.tenantId || tenantOf(request, url) || "");
   const tenantId = url.pathname === "/api/v1/tenants" ? "" : tenantIdFor(requestedTenant);
-  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users"].includes(url.pathname)) {
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent"].includes(url.pathname)) {
     requireRole(viewer, "admin");
   }
   if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer);
@@ -303,7 +346,8 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     }
     case "/api/v1/tenants/settings": {
       const tenant = service.updateTenant(tenantId, { name: body.name as string | undefined, entraTenantId: body.entraTenantId as string | undefined, adBaseDn: body.adBaseDn as string | undefined });
-      return done(request, "/directory", { tenant });
+      const next = String(body.next || "") === "/connectors" ? "/connectors" : "/directory";
+      return done(request, next, { tenant });
     }
     case "/api/v1/policies": {
       const policy = service.createPolicy(tenantId, String(body.name || "Group policy"), actor, {
@@ -369,7 +413,30 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     }
     case "/api/v1/directory/sync": {
       const snapshot = await service.sync(tenantId, viewer.stage, actor);
-      return done(request, "/directory", snapshot);
+      return done(request, String(body.next || "") === "/connectors" ? "/connectors" : "/directory", snapshot);
+    }
+    case "/api/v1/connectors/ad": {
+      const saved = service.saveAdConnector(tenantId, body, actor);
+      return done(request, "/connectors", { connector: saved });
+    }
+    case "/api/v1/settings/oidc": {
+      return done(request, "/settings", { oidc: service.saveOidc(tenantId, body, actor, requestOrigin(request)) });
+    }
+    case "/api/v1/settings/saml": {
+      return done(request, "/settings", { saml: service.saveSaml(tenantId, body, actor, requestOrigin(request)) });
+    }
+    case "/api/v1/settings/oidc/test": {
+      return json(await service.testOidc(tenantId, actor));
+    }
+    case "/api/v1/settings/scim/token": {
+      return json(service.rotateScimToken(tenantId, actor));
+    }
+    case "/api/v1/settings/scim/revoke": {
+      return json(service.revokeScimToken(tenantId, String(body.id || ""), actor));
+    }
+    case "/api/v1/reports/push-agent": {
+      const hostnames = Array.isArray(body.hostnames) ? body.hostnames.map((item) => String(item)) : String(body.hostnames || "").split(",").map((item) => item.trim()).filter(Boolean);
+      return json(service.pushAgentBundle(tenantId, hostnames, requestOrigin(request)));
     }
     case "/api/v1/grants/approve": {
       const grant = await service.approve(tenantId, String(body.grantId || ""), body.minutes ? Number(body.minutes) : undefined, actor, viewer.stage, String(body.comment || ""));
@@ -439,15 +506,15 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       return json(service.retrySiem(tenantId, actor));
     }
     case "/api/v1/siem/test": {
-      return done(request, "/integrations", await service.testSiem(tenantId, actor));
+      return done(request, "/connectors", await service.testSiem(tenantId, actor));
     }
     case "/api/v1/siem/destinations": {
       const saved = service.saveDestination(tenantId, body, actor);
-      return done(request, "/integrations", { destination: saved });
+      return done(request, "/connectors", { destination: saved });
     }
     case "/api/v1/siem/destinations/delete": {
       const deleted = service.deleteDestination(tenantId, String(body.id || ""), actor);
-      return done(request, "/integrations", { deleted });
+      return done(request, "/connectors", { deleted });
     }
     case "/api/v1/quick/device": {
       const result = service.quickDeviceAction(tenantId, {
@@ -523,7 +590,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     }
     case "/api/v1/purview/sync": {
       const snapshot = await service.syncPurview(tenantId, viewer.stage, actor);
-      return done(request, "/dlp", snapshot);
+      return done(request, String(body.next || "") === "/dlp" ? "/dlp" : "/connectors", snapshot);
     }
     case "/api/v1/purview/labels/custom": {
       const label = service.addCustomPurviewLabel(tenantId, {
@@ -582,6 +649,9 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       osVersion: String(body.osVersion || ""),
       agentVersion: String(body.agentVersion || ""),
       csrPem: String(body.csrPem || ""),
+      machineId: String(body.machineId || ""),
+      agentToken: String(body.agentToken || request.headers.get("x-portcrest-agent-token") || ""),
+      certFingerprint: options.clientCertFingerprint || "",
     });
     const signed = await signCsr(enrolled.csrPem);
     enrolled.endpoint.certFingerprint = signed.fingerprint;
@@ -652,6 +722,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
     return json(service.heartbeat(endpoint, {
       agentVersion: String(body.agentVersion || ""),
       entraDeviceId: String(body.entraDeviceId || ""),
+      machineId: String(body.machineId || ""),
       adGroups: Array.isArray(body.adGroups) ? body.adGroups.map((item) => String(item)) : undefined,
       appliedPolicyVersion: body.appliedPolicyVersion === undefined ? undefined : Number(body.appliedPolicyVersion),
       appliedPolicyHash: body.appliedPolicyHash === undefined ? undefined : String(body.appliedPolicyHash || ""),
@@ -928,6 +999,49 @@ function sameBrowserOrigin(left: string, right: string): boolean {
   }
 }
 
+async function scimApi(request: Request, url: URL): Promise<Response> {
+  const store = await storeFor(deploymentStage());
+  const service = new Service(store);
+  try {
+    const { tenantId } = service.scimTenant(request.headers.get("authorization"));
+    const base = `${requestOrigin(request)}/api/scim/v2`;
+    const path = url.pathname.replace(/\/$/, "") || "/api/scim/v2";
+    if (request.method === "GET" && (path === "/api/scim/v2" || path === "/api/scim/v2/ServiceProviderConfig")) return json(serviceProviderConfig());
+    if (request.method === "GET" && path === "/api/scim/v2/Schemas") return json(scimSchemas());
+    if (request.method === "GET" && path === "/api/scim/v2/ResourceTypes") return json(scimResourceTypes(base));
+    const userMatch = path.match(/^\/api\/scim\/v2\/Users(?:\/([^/]+))?$/);
+    if (userMatch) {
+      const id = userMatch[1] ? decodeURIComponent(userMatch[1]) : "";
+      if (request.method === "GET" && !id) return json(scimList(service.scimUsers(tenantId), Number(url.searchParams.get("startIndex") || 1), Number(url.searchParams.get("count") || 100)));
+      if (request.method === "GET" && id) {
+        const user = service.scimUsers(tenantId).find((row) => row.id === id);
+        return user ? json(user) : json({ error: "Not found." }, 404);
+      }
+      const body = request.method === "GET" ? {} : await readJson(request);
+      if (request.method === "POST" && !id) return json(service.saveScimUser(tenantId, body), 201);
+      if ((request.method === "PUT" || request.method === "PATCH") && id) return json(request.method === "PATCH" ? service.patchScimUser(tenantId, id, body) : service.saveScimUser(tenantId, body, id));
+      if (request.method === "DELETE" && id) return json(service.deleteScimUser(tenantId, id));
+    }
+    const groupMatch = path.match(/^\/api\/scim\/v2\/Groups(?:\/([^/]+))?$/);
+    if (groupMatch) {
+      const id = groupMatch[1] ? decodeURIComponent(groupMatch[1]) : "";
+      if (request.method === "GET" && !id) return json(scimList(service.scimGroups(tenantId), Number(url.searchParams.get("startIndex") || 1), Number(url.searchParams.get("count") || 100)));
+      if (request.method === "GET" && id) {
+        const group = service.scimGroups(tenantId).find((row) => row.id === id);
+        return group ? json(group) : json({ error: "Not found." }, 404);
+      }
+      const body = request.method === "GET" ? {} : await readJson(request);
+      if (request.method === "POST" && !id) return json(service.saveScimGroup(tenantId, body), 201);
+      if ((request.method === "PUT" || request.method === "PATCH") && id) return json(request.method === "PATCH" ? service.patchScimGroup(tenantId, id, body) : service.saveScimGroup(tenantId, body, id));
+      if (request.method === "DELETE" && id) return json(service.deleteScimGroup(tenantId, id));
+    }
+    return json({ error: "Not found." }, 404);
+  } catch (error) {
+    const status = error instanceof ServiceError ? error.status : 400;
+    return json({ schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"], detail: error instanceof Error ? error.message : "SCIM request failed.", status: String(status) }, status);
+  }
+}
+
 function requestOrigin(request: Request): string {
   const url = new URL(request.url);
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || url.host;
@@ -936,10 +1050,11 @@ function requestOrigin(request: Request): string {
 }
 
 const FORM_FALLBACK: Record<string, string> = {
-  "/api/v1/siem/test": "/integrations",
-  "/api/v1/siem/retry": "/integrations",
-  "/api/v1/siem/destinations": "/integrations",
-  "/api/v1/siem/destinations/delete": "/integrations",
+  "/api/v1/siem/test": "/connectors",
+  "/api/v1/siem/retry": "/connectors",
+  "/api/v1/siem/destinations": "/connectors",
+  "/api/v1/siem/destinations/delete": "/connectors",
+  "/api/v1/connectors/ad": "/connectors",
   "/api/v1/setup/download": "/setup",
   "/api/v1/tokens/revoke": "/setup",
   "/api/v1/grants/approve": "/access",

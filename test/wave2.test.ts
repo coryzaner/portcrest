@@ -58,6 +58,8 @@ test("device onboarding verifies a rule and logs the scan exception", () => {
 test("insight window is 30, 60, or 90", () => {
   const empty = insights({ policies: [], usage: [], events: [], devices: [], windowDays: 45 });
   assert.equal(empty.windowDays, 30);
+  assert.equal(insights({ policies: [], usage: [], events: [], devices: [], windowDays: 1 }).windowDays, 1);
+  assert.equal(insights({ policies: [], usage: [], events: [], devices: [], windowDays: 7 }).windowDays, 7);
 });
 
 test("anomaly ids include the organization and a foreign record cannot be overwritten", () => {

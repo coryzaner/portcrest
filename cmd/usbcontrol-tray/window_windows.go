@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -24,8 +26,6 @@ const (
 	wsClipChildren     = 0x02000000
 	esAutoHScroll      = 0x0080
 	esPassword         = 0x0020
-	lbsNotify          = 0x0001
-	cbsDropdownList    = 0x0003
 	bsOwnerDraw        = 0x0000000B
 	swHide             = 0
 	swShow             = 5
@@ -38,74 +38,86 @@ const (
 	wmCtlColorEdit     = 0x0133
 	wmCtlColorListbox  = 0x0134
 	wmCtlColorBtn      = 0x0135
+	wmNotify           = 0x004E
 	wmSetFont          = 0x0030
 	wmDpiChanged       = 0x02E0
 	stmSetIcon         = 0x0170
-	lbAddString        = 0x0180
-	lbResetContent     = 0x0184
-	lbGetCurSel        = 0x0188
-	lbSetCurSel        = 0x0186
-	cbAddString        = 0x0143
-	cbGetCurSel        = 0x0147
-	cbSetCurSel        = 0x014E
-	cbResetContent     = 0x014B
-	lbnSelChange       = 1
+	enChange           = 0x0300
 	scClose            = 0xF060
 	scMinimize         = 0xF020
 	wmSysCommand       = 0x0112
-	odsSelected        = 0x0001
+	lvsReport          = 0x0001
+	lvsSingleSel       = 0x0004
+	lvsShowSelAlways   = 0x0008
+	lvmFirst           = 0x1000
+	lvmDeleteAllItems  = lvmFirst + 9
+	lvmGetNextItem     = lvmFirst + 12
+	lvmSetBkColor      = lvmFirst + 1
+	lvmSetTextColor    = lvmFirst + 36
+	lvmSetTextBkColor  = lvmFirst + 38
+	lvmInsertItem      = lvmFirst + 77
+	lvmSetItemText     = lvmFirst + 116
+	lvmInsertColumn    = lvmFirst + 97
+	lvmSetExtStyle     = lvmFirst + 54
+	lvsExFullRowSelect = 0x00000020
+	lvniSelected       = 0x0002
+	lvifText           = 0x0001
+	lvcfFmtWidthText   = 0x0007
 	idSyncNow          = 2001
-	idOpenConsole      = 2002
-	idHideWindow       = 2003
+	idExport           = 2002
+	idCopyID           = 2003
+	idSearch           = 2004
 	idFilterAll        = 2010
 	idFilterBlocked    = 2011
 	idFilterAllowed    = 2012
 	idActivity         = 2020
-	idRequestSelected  = 2021
 	idReason           = 2030
-	idMinutes          = 2031
-	idVendor           = 2032
-	idProduct          = 2033
-	idSerial           = 2034
-	idClass            = 2035
-	idDeviceName       = 2036
-	idSubmitRequest    = 2037
-	idDevicePicker     = 2038
 	idUnlockCode       = 2040
 	idApplyUnlock      = 2041
+	idSubmitRequest    = 2037
+	idOpenWizard       = 2039
 	idTabOverview      = 2050
 	idTabActivity      = 2051
 	idTabRequest       = 2052
 	idTabUnlock        = 2053
+	idTabPolicy        = 2054
+	idDur15            = 2070
+	idDur30            = 2071
+	idDur60            = 2072
+	idDur4h            = 2073
 	tabOverview        = 0
 	tabActivity        = 1
 	tabRequest         = 2
 	tabUnlock          = 3
+	tabPolicy          = 4
 )
 
 var (
-	mainHwnd                                                    uintptr
-	mainProcRef                                                 = syscall.NewCallback(mainWndProc)
-	titleFont, bodyFont, smallFont, tabFont, logFont            uintptr
-	bgBrush, cardBrush, editBrush, goldBrush, tabBrush          uintptr
-	bannerLabel, modeLabel, hostLabel, endpointLabel            uintptr
-	enrollLabel, policyLabel, postureLabel, syncLabel           uintptr
-	rulesLabel, grantsLabel, requestsLabel, scanLabel           uintptr
-	updateLabel                                                 uintptr
-	activityList, reasonEdit, minutesBox, vendorEdit            uintptr
-	productEdit, serialEdit, classEdit, nameEdit                uintptr
-	unlockEdit, devicePicker, requestStatus, unlockStatus       uintptr
-	overviewHeader, activityHeader, requestHeader, unlockHeader uintptr
-	captionFor                                                  map[uintptr]uintptr
-	requestCaptions                                             map[string]uintptr
-	tabButtons                                                  [4]uintptr
-	overviewCtrls, activityCtrls, requestCtrls, unlockCtrls     []uintptr
-	filter                                                      = "all"
-	visibleEvents                                               []ipc.TrayEvent
-	uiReady                                                     bool
-	currentTab                                                  = tabOverview
-	currentDPI                                                  = 96
-	layout                                                      tray.Layout
+	mainHwnd                                                         uintptr
+	mainProcRef                                                      = syscall.NewCallback(mainWndProc)
+	titleFont, bodyFont, smallFont, tabFont, logFont                 uintptr
+	bgBrush, cardBrush, editBrush, goldBrush, sideBrush, borderBrush uintptr
+	brandTitle, titleLabel, subtitleLabel, modeLabel, versionLabel   uintptr
+	hostLabel, endpointLabel, enrollLabel, statusLabel               uintptr
+	kpiTitle                                                         [3]uintptr
+	kpiValue                                                         [3]uintptr
+	kpiHint                                                          [3]uintptr
+	searchEdit, activityList, reasonEdit, unlockEdit                 uintptr
+	deviceNameLabel, deviceMetaLabel, requestStatus, unlockStatus    uintptr
+	policyDetail                                                     uintptr
+	navButtons                                                       [5]uintptr
+	overviewCtrls, activityCtrls, requestCtrls, unlockCtrls          []uintptr
+	policyCtrls                                                      []uintptr
+	filter                                                           = "all"
+	searchQuery                                                      string
+	visibleEvents                                                    []ipc.TrayEvent
+	selectedDevice                                                   ipc.TrayEvent
+	requestMinutes                                                   = 60
+	uiReady                                                          bool
+	currentTab                                                       = tabOverview
+	currentDPI                                                       = 96
+	layout                                                           tray.Layout
+	comctl32                                                         = windows.NewLazySystemDLL("comctl32.dll")
 )
 
 type rect struct{ left, top, right, bottom int32 }
@@ -117,16 +129,35 @@ type drawItem struct {
 	itemData                                      uintptr
 }
 
+type lvColumn struct {
+	mask, fmt, cx             int32
+	pszText                   *uint16
+	cchTextMax, iSubItem      int32
+	iImage, iOrder            int32
+	cxMin, cxDefault, cxIdeal int32
+}
+
+type lvItem struct {
+	mask, iItem, iSubItem uint32
+	state, stateMask      uint32
+	pszText               *uint16
+	cchTextMax, iImage    int32
+	lParam                uintptr
+	iIndent               int32
+	iGroupID              int32
+	cColumns              uint32
+	puColumns             uintptr
+	piColFmt              uintptr
+	iGroup                int32
+}
+
+type initCC struct{ size, icc uint32 }
+
 func rgb(r, g, b uint8) uintptr { return uintptr(r) | uintptr(g)<<8 | uintptr(b)<<16 }
 
 func font(size, weight int) uintptr {
 	scaled := tray.Scale(size, currentDPI)
-	return call(gdi32, "CreateFontW", uintptr(int64(-scaled)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(w("Segoe UI")))
-}
-
-func logFace() uintptr {
-	scaled := tray.Scale(14, currentDPI)
-	return call(gdi32, "CreateFontW", uintptr(int64(-scaled)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ptr(w("Consolas")))
+	return call(gdi32, "CreateFontW", uintptr(int64(-scaled)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(w("Segoe UI Variable")))
 }
 
 func systemDPI() int {
@@ -147,98 +178,95 @@ func windowDPI(hwnd uintptr) int {
 
 func createMainWindow(instance uintptr) {
 	currentDPI = systemDPI()
-	titleFont = font(26, 650)
-	bodyFont = font(16, 400)
-	smallFont = font(13, 400)
-	tabFont = font(15, 600)
-	logFont = logFace()
-	bgBrush = call(gdi32, "CreateSolidBrush", rgb(9, 19, 33))
-	cardBrush = call(gdi32, "CreateSolidBrush", rgb(18, 31, 50))
-	editBrush = call(gdi32, "CreateSolidBrush", rgb(13, 25, 43))
-	goldBrush = call(gdi32, "CreateSolidBrush", rgb(196, 154, 74))
-	tabBrush = call(gdi32, "CreateSolidBrush", rgb(24, 42, 68))
-	captionFor = map[uintptr]uintptr{}
-	requestCaptions = map[string]uintptr{}
+	titleFont = font(22, 650)
+	bodyFont = font(15, 400)
+	smallFont = font(12, 400)
+	tabFont = font(14, 600)
+	logFont = font(13, 400)
+	bgBrush = call(gdi32, "CreateSolidBrush", rgb(15, 17, 21))
+	cardBrush = call(gdi32, "CreateSolidBrush", rgb(22, 25, 32))
+	editBrush = call(gdi32, "CreateSolidBrush", rgb(22, 25, 32))
+	goldBrush = call(gdi32, "CreateSolidBrush", rgb(229, 184, 75))
+	sideBrush = call(gdi32, "CreateSolidBrush", rgb(18, 20, 26))
+	borderBrush = call(gdi32, "CreateSolidBrush", rgb(38, 43, 53))
+	icc := initCC{size: 8, icc: 1}
+	call(comctl32, "InitCommonControlsEx", uintptr(unsafe.Pointer(&icc)))
 	className := w("PortCrestMainWindow")
 	wc := wndClass{instance: instance, wndProc: mainProcRef, cursor: call(user32, "LoadCursorW", 0, 32512), background: bgBrush, icon: icon, smallIcon: iconSmall, class: className}
 	wc.size = uint32(unsafe.Sizeof(wc))
 	if call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc))) == 0 {
 		return
 	}
-	width, height := tray.Scale(1040, currentDPI), tray.Scale(760, currentDPI)
+	width, height := tray.Scale(1280, currentDPI), tray.Scale(800, currentDPI)
 	mainHwnd = call(user32, "CreateWindowExW", 0, ptr(className), ptr(w("PortCrest")), wsOverlappedWindow|wsClipChildren, 0x80000000, 0x80000000, uintptr(width), uintptr(height), 0, 0, instance, 0)
 	if mainHwnd == 0 {
 		return
 	}
 	currentDPI = windowDPI(mainHwnd)
 	if icon != 0 {
-		mark := ctl(mainHwnd, "STATIC", "", 3, tray.Scale(24, currentDPI), tray.Scale(18, currentDPI), tray.Scale(40, currentDPI), tray.Scale(40, currentDPI), 0)
+		mark := ctl(mainHwnd, "STATIC", "", 3, tray.Scale(18, currentDPI), tray.Scale(16, currentDPI), tray.Scale(28, currentDPI), tray.Scale(28, currentDPI), 0)
 		call(user32, "SendMessageW", mark, stmSetIcon, icon, 0)
 	}
-	title := ctl(mainHwnd, "STATIC", "PortCrest", 0, tray.Scale(76, currentDPI), tray.Scale(16, currentDPI), tray.Scale(280, currentDPI), tray.Scale(32, currentDPI), 0)
-	call(user32, "SendMessageW", title, wmSetFont, titleFont, 1)
-	sub := ctl(mainHwnd, "STATIC", "USB Control  ·  Endpoint  ·  "+brand.Load().Version, 0, tray.Scale(78, currentDPI), tray.Scale(48, currentDPI), tray.Scale(360, currentDPI), tray.Scale(20, currentDPI), 0)
-	call(user32, "SendMessageW", sub, wmSetFont, smallFont, 1)
+	brandTitle = ctl(mainHwnd, "STATIC", "PortCrest", 0, 0, 0, 10, 10, 0)
+	call(user32, "SendMessageW", brandTitle, wmSetFont, titleFont, 1)
+	versionLabel = ctl(mainHwnd, "STATIC", brand.Load().Version, 0, 0, 0, 10, 10, 0)
+	call(user32, "SendMessageW", versionLabel, wmSetFont, smallFont, 1)
+	navButtons[0] = navButton(mainHwnd, "Overview", idTabOverview)
+	navButtons[1] = navButton(mainHwnd, "Activity Log", idTabActivity)
+	navButtons[2] = navButton(mainHwnd, "Access Requests", idTabRequest)
+	navButtons[3] = navButton(mainHwnd, "Offline Unlock", idTabUnlock)
+	navButtons[4] = navButton(mainHwnd, "Policy Details", idTabPolicy)
+	hostLabel = ctl(mainHwnd, "STATIC", "This computer", 0, 0, 0, 10, 10, 0)
+	endpointLabel = ctl(mainHwnd, "STATIC", "ep_…", 0, 0, 0, 10, 10, 0)
+	enrollLabel = ctl(mainHwnd, "STATIC", "● Not enrolled", 0, 0, 0, 10, 10, 0)
+	button(mainHwnd, "Copy", 0, 0, 10, 10, idCopyID)
+
+	titleLabel = ctl(mainHwnd, "STATIC", "Overview", 0, 0, 0, 10, 10, 0)
+	call(user32, "SendMessageW", titleLabel, wmSetFont, titleFont, 1)
+	subtitleLabel = ctl(mainHwnd, "STATIC", "Waiting for policy", 0, 0, 0, 10, 10, 0)
 	modeLabel = ctl(mainHwnd, "STATIC", "Connecting...", 0, 0, 0, 10, 10, 0)
-	button(mainHwnd, "Sync policy now", 0, 0, 10, 10, idSyncNow)
-	button(mainHwnd, "Open console", 0, 0, 10, 10, idOpenConsole)
-	button(mainHwnd, "Hide to tray", 0, 0, 10, 10, idHideWindow)
+	button(mainHwnd, "Sync policy", 0, 0, 10, 10, idSyncNow)
+	button(mainHwnd, "Export", 0, 0, 10, 10, idExport)
 
-	tabButtons[0] = tabButton(mainHwnd, "Overview", idTabOverview)
-	tabButtons[1] = tabButton(mainHwnd, "Activity Log", idTabActivity)
-	tabButtons[2] = tabButton(mainHwnd, "Request Access", idTabRequest)
-	tabButtons[3] = tabButton(mainHwnd, "Offline Unlock", idTabUnlock)
-
-	hostLabel = labeled(mainHwnd, "Hostname", 0, 0, &overviewCtrls)
-	endpointLabel = labeled(mainHwnd, "Endpoint ID", 0, 0, &overviewCtrls)
-	enrollLabel = labeled(mainHwnd, "Enrollment", 0, 0, &overviewCtrls)
-	policyLabel = labeled(mainHwnd, "Active policy", 0, 0, &overviewCtrls)
-	postureLabel = labeled(mainHwnd, "Default USB posture", 0, 0, &overviewCtrls)
-	syncLabel = labeled(mainHwnd, "Last sync", 0, 0, &overviewCtrls)
-	rulesLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Which policy applies: waiting for the agent service", 0, 0, 0, 10, 10, 0))
-	scanLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
-	updateLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Client: waiting for the agent service", 0, 0, 0, 10, 10, 0))
-	grantsLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Temporary access: none", 0, 0, 0, 10, 10, 0))
-	requestsLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Access requests: none", 0, 0, 0, 10, 10, 0))
-
-	activityHeader = track(&activityCtrls, section(mainHwnd, "Recent USB activity and block log"))
-	track(&activityCtrls, button(mainHwnd, "All", 0, 0, 10, 10, idFilterAll))
-	track(&activityCtrls, button(mainHwnd, "Blocked", 0, 0, 10, 10, idFilterBlocked))
-	track(&activityCtrls, button(mainHwnd, "Allowed", 0, 0, 10, 10, idFilterAllowed))
-	track(&activityCtrls, button(mainHwnd, "Request access for selected", 0, 0, 10, 10, idRequestSelected))
-	activityList = track(&activityCtrls, ctl(mainHwnd, "LISTBOX", "", wsBorder|wsVScroll|lbsNotify|wsTabstop, 0, 0, 10, 10, idActivity))
-	call(user32, "SendMessageW", activityList, wmSetFont, logFont, 1)
-
-	requestHeader = track(&requestCtrls, section(mainHwnd, "Request USB access"))
-	requestCaptions["Device"] = track(&requestCtrls, labelAt(mainHwnd, "Device", 0, 0))
-	devicePicker = track(&requestCtrls, ctl(mainHwnd, "COMBOBOX", "", cbsDropdownList|wsTabstop|wsVScroll, 0, 0, 10, 10, idDevicePicker))
-	nameEdit = track(&requestCtrls, edit(mainHwnd, "USB storage", 0, 0, 10, 10, idDeviceName))
-	requestCaptions["VID"] = track(&requestCtrls, labelAt(mainHwnd, "VID", 0, 0))
-	vendorEdit = track(&requestCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idVendor))
-	requestCaptions["PID"] = track(&requestCtrls, labelAt(mainHwnd, "PID", 0, 0))
-	productEdit = track(&requestCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idProduct))
-	requestCaptions["Serial"] = track(&requestCtrls, labelAt(mainHwnd, "Serial", 0, 0))
-	serialEdit = track(&requestCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idSerial))
-	requestCaptions["Class"] = track(&requestCtrls, labelAt(mainHwnd, "Class", 0, 0))
-	classEdit = track(&requestCtrls, edit(mainHwnd, "storage", 0, 0, 10, 10, idClass))
-	requestCaptions["Reason"] = track(&requestCtrls, labelAt(mainHwnd, "Reason", 0, 0))
-	reasonEdit = track(&requestCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idReason))
-	requestCaptions["Minutes"] = track(&requestCtrls, labelAt(mainHwnd, "Minutes", 0, 0))
-	minutesBox = track(&requestCtrls, ctl(mainHwnd, "COMBOBOX", "", cbsDropdownList|wsTabstop|wsVScroll, 0, 0, 10, 120, idMinutes))
-	for _, item := range []string{"15", "30", "60", "120", "240"} {
-		call(user32, "SendMessageW", minutesBox, cbAddString, 0, ptr(w(item)))
+	kpiNames := []string{"USB POSTURE", "TEMP ACCESS", "LAST SYNC"}
+	for i := 0; i < 3; i++ {
+		kpiTitle[i] = track(&overviewCtrls, ctl(mainHwnd, "STATIC", kpiNames[i], 0, 0, 0, 10, 10, 0))
+		kpiValue[i] = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "—", 0, 0, 0, 10, 10, 0))
+		call(user32, "SendMessageW", kpiValue[i], wmSetFont, titleFont, 1)
+		kpiHint[i] = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
 	}
-	call(user32, "SendMessageW", minutesBox, cbSetCurSel, 2, 0)
-	track(&requestCtrls, button(mainHwnd, "Submit request", 0, 0, 10, 10, idSubmitRequest))
-	requestStatus = track(&requestCtrls, ctl(mainHwnd, "STATIC", "Submitted requests appear here after you send one.", 0, 0, 0, 10, 10, 0))
+	searchEdit = track(&overviewCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idSearch))
+	track(&overviewCtrls, navButton(mainHwnd, "All", idFilterAll))
+	track(&overviewCtrls, navButton(mainHwnd, "Blocked", idFilterBlocked))
+	track(&overviewCtrls, navButton(mainHwnd, "Allowed", idFilterAllowed))
+	activityList = track(&overviewCtrls, ctl(mainHwnd, "SysListView32", "", lvsReport|lvsSingleSel|lvsShowSelAlways|wsTabstop, 0, 0, 10, 10, idActivity))
+	setupActivityColumns()
 
-	unlockHeader = track(&unlockCtrls, section(mainHwnd, "Offline unlock code"))
-	unlockEdit = track(&unlockCtrls, ctl(mainHwnd, "EDIT", "", wsBorder|wsTabstop|esAutoHScroll|esPassword, 0, 0, 10, 10, idUnlockCode))
+	track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Request USB access", 0, 0, 0, 10, 10, 0))
+	deviceNameLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Select a device", 0, 0, 0, 10, 10, 0))
+	deviceMetaLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "VID/PID/SN appear after you pick a row.", 0, 0, 0, 10, 10, 0))
+	reasonEdit = track(&overviewCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idReason))
+	track(&overviewCtrls, navButton(mainHwnd, "15m", idDur15))
+	track(&overviewCtrls, navButton(mainHwnd, "30m", idDur30))
+	track(&overviewCtrls, navButton(mainHwnd, "60m", idDur60))
+	track(&overviewCtrls, navButton(mainHwnd, "4h", idDur4h))
+	track(&overviewCtrls, navButton(mainHwnd, "Submit request", idSubmitRequest))
+	unlockEdit = track(&overviewCtrls, ctl(mainHwnd, "EDIT", "", wsBorder|wsTabstop|esAutoHScroll|esPassword, 0, 0, 10, 10, idUnlockCode))
 	call(user32, "SendMessageW", unlockEdit, wmSetFont, bodyFont, 1)
-	track(&unlockCtrls, button(mainHwnd, "Apply unlock code", 0, 0, 10, 10, idApplyUnlock))
-	unlockStatus = track(&unlockCtrls, ctl(mainHwnd, "STATIC", "Paste the one-time code from an administrator. The device fields on Request Access are used when present.", 0, 0, 0, 10, 10, 0))
+	track(&overviewCtrls, navButton(mainHwnd, "Apply unlock code", idApplyUnlock))
+	track(&overviewCtrls, navButton(mainHwnd, "Request USB Exception", idOpenWizard))
+	requestStatus = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
+	unlockStatus = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
 
-	bannerLabel = ctl(mainHwnd, "STATIC", "Left-click the tray icon to reopen this window. Closing hides PortCrest to the tray.", 0, 0, 0, 10, 10, 0)
+	activityHeader := track(&activityCtrls, ctl(mainHwnd, "STATIC", "Activity Log", 0, 0, 0, 10, 10, 0))
+	call(user32, "SendMessageW", activityHeader, wmSetFont, titleFont, 1)
+	requestHeader := track(&requestCtrls, ctl(mainHwnd, "STATIC", "Access Requests", 0, 0, 0, 10, 10, 0))
+	call(user32, "SendMessageW", requestHeader, wmSetFont, titleFont, 1)
+	unlockHeader := track(&unlockCtrls, ctl(mainHwnd, "STATIC", "Offline Unlock", 0, 0, 0, 10, 10, 0))
+	call(user32, "SendMessageW", unlockHeader, wmSetFont, titleFont, 1)
+	policyDetail = track(&policyCtrls, ctl(mainHwnd, "STATIC", "Policy details appear after the first sync.", 0, 0, 0, 10, 10, 0))
+
+	statusLabel = ctl(mainHwnd, "STATIC", "● Waiting for policy.", 0, 0, 0, 10, 10, 0)
 	uiReady = true
 	layoutMain()
 	showTab(tabOverview)
@@ -248,27 +276,6 @@ func createMainWindow(instance uintptr) {
 func track(group *[]uintptr, hwnd uintptr) uintptr {
 	*group = append(*group, hwnd)
 	return hwnd
-}
-
-func labeled(parent uintptr, caption string, x, y int, group *[]uintptr) uintptr {
-	label := track(group, ctl(parent, "STATIC", caption, 0, x, y, 220, 18, 0))
-	call(user32, "SendMessageW", label, wmSetFont, smallFont, 1)
-	value := track(group, ctl(parent, "STATIC", "—", 0, x, y+18, 280, 22, 0))
-	call(user32, "SendMessageW", value, wmSetFont, bodyFont, 1)
-	captionFor[value] = label
-	return value
-}
-
-func section(parent uintptr, text string) uintptr {
-	h := ctl(parent, "STATIC", text, 0, 0, 0, 420, 22, 0)
-	call(user32, "SendMessageW", h, wmSetFont, bodyFont, 1)
-	return h
-}
-
-func labelAt(parent uintptr, text string, x, y int) uintptr {
-	h := ctl(parent, "STATIC", text, 0, x, y, 80, 20, 0)
-	call(user32, "SendMessageW", h, wmSetFont, smallFont, 1)
-	return h
 }
 
 func ctl(parent uintptr, kind, text string, style uint32, x, y, width, height, id int) uintptr {
@@ -281,7 +288,7 @@ func button(parent uintptr, text string, x, y, width, height, id int) uintptr {
 	return ctl(parent, "BUTTON", text, wsTabstop, x, y, width, height, id)
 }
 
-func tabButton(parent uintptr, text string, id int) uintptr {
+func navButton(parent uintptr, text string, id int) uintptr {
 	h := ctl(parent, "BUTTON", text, wsTabstop|bsOwnerDraw, 0, 0, 10, 10, id)
 	call(user32, "SendMessageW", h, wmSetFont, tabFont, 1)
 	return h
@@ -297,6 +304,10 @@ func move(h uintptr, b tray.Box) {
 	}
 }
 
+func boxAt(x, y, w, h int) tray.Box {
+	return tray.Box{Left: x, Top: y, Right: x + w, Bottom: y + h, Width: w, Height: h}
+}
+
 func layoutMain() {
 	if mainHwnd == 0 {
 		return
@@ -309,105 +320,67 @@ func layoutMain() {
 	}
 	currentDPI = windowDPI(mainHwnd)
 	layout = tray.ComputeLayout(width, height, currentDPI)
+	move(brandTitle, layout.Brand)
+	move(versionLabel, layout.Version)
+	for i, nav := range layout.Nav {
+		move(navButtons[i], nav)
+	}
+	move(hostLabel, boxAt(layout.EndpointCard.Left+tray.Scale(12, currentDPI), layout.EndpointCard.Top+tray.Scale(10, currentDPI), layout.EndpointCard.Width-tray.Scale(24, currentDPI), tray.Scale(20, currentDPI)))
+	move(endpointLabel, boxAt(layout.EndpointCard.Left+tray.Scale(12, currentDPI), layout.EndpointCard.Top+tray.Scale(34, currentDPI), layout.EndpointCard.Width-tray.Scale(48, currentDPI), tray.Scale(20, currentDPI)))
+	move(enrollLabel, boxAt(layout.EndpointCard.Left+tray.Scale(12, currentDPI), layout.EndpointCard.Top+tray.Scale(58, currentDPI), layout.EndpointCard.Width-tray.Scale(24, currentDPI), tray.Scale(20, currentDPI)))
+	move(findButton(idCopyID), layout.CopyID)
+	move(titleLabel, layout.Title)
+	move(subtitleLabel, layout.Subtitle)
 	move(modeLabel, layout.Mode)
 	move(findButton(idSyncNow), layout.Sync)
-	move(findButton(idOpenConsole), layout.Console)
-	move(findButton(idHideWindow), layout.Hide)
-	for i, tab := range layout.Tabs {
-		move(tabButtons[i], tab)
-	}
+	move(findButton(idExport), layout.Export)
 	placeOverview()
-	placeActivity()
-	placeRequest()
-	placeUnlock()
-	banner := tray.Box{Left: layout.Margin, Top: height - tray.Scale(36, currentDPI), Width: width - 2*layout.Margin, Height: tray.Scale(22, currentDPI)}
-	banner.Right = banner.Left + banner.Width
-	banner.Bottom = banner.Top + banner.Height
-	move(bannerLabel, banner)
+	placePages()
+	move(statusLabel, boxAt(layout.StatusBar.Left+layout.Margin, layout.StatusBar.Top+tray.Scale(8, currentDPI), layout.StatusBar.Width-2*layout.Margin, tray.Scale(20, currentDPI)))
 }
 
-func findButton(id int) uintptr {
-	return call(user32, "GetDlgItem", mainHwnd, uintptr(id))
-}
+func findButton(id int) uintptr { return call(user32, "GetDlgItem", mainHwnd, uintptr(id)) }
 
 func placeOverview() {
-	top := layout.Tabs[0].Bottom + layout.Gap + tray.Scale(8, currentDPI)
-	colW := (layout.Width - 2*layout.Margin - 2*layout.Gap) / 3
-	placeLabeled(hostLabel, layout.Margin, top, colW)
-	placeLabeled(endpointLabel, layout.Margin+colW+layout.Gap, top, colW)
-	placeLabeled(enrollLabel, layout.Margin+2*(colW+layout.Gap), top, colW)
-	row2 := top + tray.Scale(64, currentDPI)
-	placeLabeled(policyLabel, layout.Margin, row2, colW)
-	placeLabeled(postureLabel, layout.Margin+colW+layout.Gap, row2, colW)
-	placeLabeled(syncLabel, layout.Margin+2*(colW+layout.Gap), row2, colW)
-	y := row2 + tray.Scale(72, currentDPI)
-	full := layout.Width - 2*layout.Margin
-	move(rulesLabel, boxAt(layout.Margin, y, full, tray.Scale(40, currentDPI)))
-	move(scanLabel, boxAt(layout.Margin, y+tray.Scale(44, currentDPI), full, tray.Scale(24, currentDPI)))
-	move(updateLabel, boxAt(layout.Margin, y+tray.Scale(68, currentDPI), full, tray.Scale(24, currentDPI)))
-	move(grantsLabel, boxAt(layout.Margin, y+tray.Scale(96, currentDPI), full, tray.Scale(56, currentDPI)))
-	move(requestsLabel, boxAt(layout.Margin, y+tray.Scale(160, currentDPI), full, tray.Scale(72, currentDPI)))
-}
-
-func placeLabeled(value uintptr, x, y, width int) {
-	if value == 0 {
-		return
+	for i := 0; i < 3; i++ {
+		card := layout.KPI[i]
+		move(kpiTitle[i], boxAt(card.Left+tray.Scale(14, currentDPI), card.Top+tray.Scale(10, currentDPI), card.Width-tray.Scale(28, currentDPI), tray.Scale(16, currentDPI)))
+		move(kpiValue[i], boxAt(card.Left+tray.Scale(14, currentDPI), card.Top+tray.Scale(30, currentDPI), card.Width-tray.Scale(28, currentDPI), tray.Scale(28, currentDPI)))
+		move(kpiHint[i], boxAt(card.Left+tray.Scale(14, currentDPI), card.Top+tray.Scale(62, currentDPI), card.Width-tray.Scale(28, currentDPI), tray.Scale(18, currentDPI)))
 	}
-	move(captionFor[value], boxAt(x, y, width, tray.Scale(18, currentDPI)))
-	move(value, boxAt(x, y+tray.Scale(20, currentDPI), width, tray.Scale(24, currentDPI)))
-}
-
-func placeActivity() {
-	move(activityHeader, boxAt(layout.Margin, layout.Tabs[0].Bottom+layout.Gap, tray.Scale(420, currentDPI), tray.Scale(24, currentDPI)))
+	move(searchEdit, layout.Search)
 	move(findButton(idFilterAll), layout.FilterAll)
 	move(findButton(idFilterBlocked), layout.FilterBlocked)
 	move(findButton(idFilterAllowed), layout.FilterAllowed)
-	move(findButton(idRequestSelected), layout.RequestSelected)
 	move(activityList, layout.Activity)
-}
-
-func placeRequest() {
-	top := layout.Tabs[0].Bottom + layout.Gap + tray.Scale(8, currentDPI)
-	full := layout.Width - 2*layout.Margin
-	move(requestHeader, boxAt(layout.Margin, top, full, tray.Scale(24, currentDPI)))
-	y := top + tray.Scale(40, currentDPI)
-	placeField("Device", layout.Margin, y, tray.Scale(70, currentDPI), devicePicker, tray.Scale(280, currentDPI))
-	placeField("", layout.Margin+tray.Scale(360, currentDPI), y, 0, nameEdit, tray.Scale(240, currentDPI))
-	y += tray.Scale(44, currentDPI)
-	placeField("VID", layout.Margin, y, tray.Scale(40, currentDPI), vendorEdit, tray.Scale(90, currentDPI))
-	placeField("PID", layout.Margin+tray.Scale(150, currentDPI), y, tray.Scale(40, currentDPI), productEdit, tray.Scale(90, currentDPI))
-	placeField("Serial", layout.Margin+tray.Scale(300, currentDPI), y, tray.Scale(56, currentDPI), serialEdit, tray.Scale(180, currentDPI))
-	placeField("Class", layout.Margin+tray.Scale(560, currentDPI), y, tray.Scale(50, currentDPI), classEdit, tray.Scale(120, currentDPI))
-	y += tray.Scale(44, currentDPI)
-	placeField("Reason", layout.Margin, y, tray.Scale(70, currentDPI), reasonEdit, full-tray.Scale(280, currentDPI))
-	placeField("Minutes", layout.Width-layout.Margin-tray.Scale(190, currentDPI), y, tray.Scale(70, currentDPI), minutesBox, tray.Scale(110, currentDPI))
-	y += tray.Scale(52, currentDPI)
-	move(findButton(idSubmitRequest), boxAt(layout.Margin, y, tray.Scale(180, currentDPI), tray.Scale(34, currentDPI)))
-	move(requestStatus, boxAt(layout.Margin, y+tray.Scale(50, currentDPI), full, tray.Scale(120, currentDPI)))
-}
-
-func placeUnlock() {
-	top := layout.Tabs[0].Bottom + layout.Gap + tray.Scale(8, currentDPI)
-	full := layout.Width - 2*layout.Margin
-	move(unlockHeader, boxAt(layout.Margin, top, full, tray.Scale(24, currentDPI)))
-	y := top + tray.Scale(48, currentDPI)
-	move(unlockEdit, boxAt(layout.Margin, y, full-tray.Scale(220, currentDPI), tray.Scale(32, currentDPI)))
-	move(findButton(idApplyUnlock), boxAt(layout.Width-layout.Margin-tray.Scale(200, currentDPI), y, tray.Scale(200, currentDPI), tray.Scale(32, currentDPI)))
-	move(unlockStatus, boxAt(layout.Margin, y+tray.Scale(52, currentDPI), full, tray.Scale(80, currentDPI)))
-}
-
-func placeField(caption string, x, y, capW int, field uintptr, fieldW int) {
-	if caption != "" {
-		if hwnd := requestCaptions[caption]; hwnd != 0 {
-			move(hwnd, boxAt(x, y+tray.Scale(4, currentDPI), capW, tray.Scale(20, currentDPI)))
-		}
-		x += capW + tray.Scale(8, currentDPI)
+	move(deviceNameLabel, boxAt(layout.DeviceBox.Left, layout.DeviceBox.Top, layout.DeviceBox.Width, tray.Scale(22, currentDPI)))
+	move(deviceMetaLabel, boxAt(layout.DeviceBox.Left, layout.DeviceBox.Top+tray.Scale(24, currentDPI), layout.DeviceBox.Width, tray.Scale(36, currentDPI)))
+	move(reasonEdit, layout.Reason)
+	for i, id := range []int{idDur15, idDur30, idDur60, idDur4h} {
+		move(findButton(id), layout.Duration[i])
 	}
-	move(field, boxAt(x, y, fieldW, tray.Scale(28, currentDPI)))
+	move(findButton(idSubmitRequest), layout.Submit)
+	move(unlockEdit, layout.Unlock)
+	move(findButton(idApplyUnlock), layout.ApplyUnlock)
+	move(findButton(idOpenWizard), boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.ApplyUnlock.Bottom+tray.Scale(10, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(28, currentDPI)))
+	move(requestStatus, boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.Quick.Bottom-tray.Scale(48, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(20, currentDPI)))
+	move(unlockStatus, boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.Quick.Bottom-tray.Scale(26, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(20, currentDPI)))
 }
 
-func boxAt(x, y, w, h int) tray.Box {
-	return tray.Box{Left: x, Top: y, Right: x + w, Bottom: y + h, Width: w, Height: h}
+func placePages() {
+	body := boxAt(layout.Sidebar.Right+layout.Margin, tray.Scale(88, currentDPI), layout.Width-layout.Sidebar.Right-2*layout.Margin, layout.StatusBar.Top-tray.Scale(108, currentDPI))
+	if len(activityCtrls) > 0 {
+		move(activityCtrls[0], body)
+	}
+	if len(requestCtrls) > 0 {
+		move(requestCtrls[0], body)
+	}
+	if len(unlockCtrls) > 0 {
+		move(unlockCtrls[0], body)
+	}
+	if policyDetail != 0 {
+		move(policyDetail, body)
+	}
 }
 
 func showTab(tab int) {
@@ -416,9 +389,15 @@ func showTab(tab int) {
 	setGroupVisible(activityCtrls, tab == tabActivity)
 	setGroupVisible(requestCtrls, tab == tabRequest)
 	setGroupVisible(unlockCtrls, tab == tabUnlock)
-	for _, hwnd := range tabButtons {
+	setGroupVisible(policyCtrls, tab == tabPolicy)
+	titles := []string{"Overview", "Activity Log", "Access Requests", "Offline Unlock", "Policy Details"}
+	if tab >= 0 && tab < len(titles) {
+		setText(titleLabel, titles[tab])
+	}
+	for _, hwnd := range navButtons {
 		call(user32, "InvalidateRect", hwnd, 0, 1)
 	}
+	call(user32, "InvalidateRect", mainHwnd, 0, 1)
 }
 
 func setGroupVisible(group []uintptr, visible bool) {
@@ -466,22 +445,18 @@ func hideMainWindow() {
 }
 
 func focusRequest() {
-	showTab(tabRequest)
-	if reasonEdit != 0 {
-		call(user32, "SetFocus", reasonEdit)
-	}
+	showTab(tabOverview)
+	openRequestWizard()
 }
 
 func focusUnlock() {
-	showTab(tabUnlock)
+	showTab(tabOverview)
 	if unlockEdit != 0 {
 		call(user32, "SetFocus", unlockEdit)
 	}
 }
 
-func setBanner(text string) {
-	setText(bannerLabel, text)
-}
+func setBanner(text string) { setText(statusLabel, text) }
 
 func refreshMain() {
 	if !uiReady || mainHwnd == 0 {
@@ -499,36 +474,42 @@ func refreshMain() {
 	setText(modeLabel, mode)
 	setText(hostLabel, emptyDash(view.Hostname))
 	setText(endpointLabel, emptyDash(view.Endpoint))
-	setText(enrollLabel, emptyDash(view.Enrollment))
-	policy := view.PolicyName
+	if view.Enrolled {
+		setText(enrollLabel, "● Enrolled")
+	} else {
+		setText(enrollLabel, "● Not enrolled")
+	}
+	sub := emptyDash(view.PolicyName)
 	if view.PolicyVersion > 0 {
-		policy = fmt.Sprintf("%s  ·  v%d", emptyDash(view.PolicyName), view.PolicyVersion)
+		sub = fmt.Sprintf("%s · v%d", emptyDash(view.PolicyName), view.PolicyVersion)
 	}
-	setText(policyLabel, emptyDash(policy))
-	setText(postureLabel, emptyDash(view.DefaultPosture))
-	syncText := view.LastSyncLabel
-	if view.SyncStatus != "" {
-		syncText = view.SyncStatus + "  ·  " + emptyDash(view.LastSyncLabel)
-	}
-	setText(syncLabel, emptyDash(syncText))
 	if view.RuleSummary != "" {
-		setText(rulesLabel, "Which policy applies: "+view.RuleSummary)
-	} else if view.Connected {
-		setText(rulesLabel, "Which policy applies: waiting for the first signed policy.")
-	} else {
-		setText(rulesLabel, view.Detail)
+		sub = view.RuleSummary
 	}
-	setText(scanLabel, view.Scan)
-	if view.UpdateStatus != "" {
-		setText(updateLabel, "Client: "+view.UpdateStatus)
+	setText(subtitleLabel, sub)
+	setText(kpiValue[0], emptyDash(view.DefaultPosture))
+	setText(kpiHint[0], "Default policy")
+	if len(view.Grants) == 0 {
+		setText(kpiValue[1], "None active")
+		setText(kpiHint[1], "Temporary access")
 	} else {
-		setText(updateLabel, "Client: waiting for the agent service")
+		setText(kpiValue[1], fmt.Sprintf("%d active", len(view.Grants)))
+		setText(kpiHint[1], tray.FormatLocalTime(view.Grants[0].ExpiresAt))
 	}
-	setText(grantsLabel, grantSummary(view))
-	setText(requestsLabel, requestSummary(view))
-	setText(requestStatus, requestSummary(view))
+	setText(kpiValue[2], tray.FormatLocalTime(view.LastSyncAt))
+	setText(kpiHint[2], emptyDash(view.SyncStatus))
+	if view.PolicyVersion > 0 {
+		setText(statusLabel, fmt.Sprintf("● Policy applied. Version %d.", view.PolicyVersion))
+	} else {
+		setText(statusLabel, "● Waiting for policy.")
+	}
+	detail := view.Detail
+	if view.RuleSummary != "" {
+		detail = view.RuleSummary + "\n" + emptyDash(view.Scan) + "\n" + emptyDash(view.UpdateStatus)
+	}
+	setText(policyDetail, detail)
 	fillActivity(view)
-	fillDevicePicker(view)
+	call(user32, "InvalidateRect", mainHwnd, 0, 1)
 }
 
 func emptyDash(value string) string {
@@ -538,79 +519,56 @@ func emptyDash(value string) string {
 	return value
 }
 
-func grantSummary(view tray.View) string {
-	if len(view.Grants) == 0 {
-		return "Temporary access: none active"
+func fillActivity(view tray.View) {
+	visibleEvents = tray.SearchEvents(tray.FilterEvents(view.Events, filter), searchQuery)
+	call(user32, "SendMessageW", activityList, lvmDeleteAllItems, 0, 0)
+	if len(visibleEvents) == 0 {
+		insertActivityRow(0, "No USB activity recorded yet on this computer.", "", "", "", "")
+		return
 	}
-	parts := make([]string, 0, len(view.Grants))
-	for _, grant := range view.Grants {
-		item := strings.TrimSpace(grant.VendorID + ":" + grant.ProductID)
-		if grant.Serial != "" {
-			item += " " + grant.Serial
-		}
-		if grant.ExpiresAt != "" {
-			item += " until " + tray.FormatSyncTime(grant.ExpiresAt)
-		}
-		if grant.Source != "" {
-			item += " (" + grant.Source + ")"
-		}
-		parts = append(parts, item)
-	}
-	return "Temporary access: " + strings.Join(parts, "  ·  ")
-}
-
-func requestSummary(view tray.View) string {
-	if len(view.Requests) == 0 {
-		return "Access requests: none submitted from this computer"
-	}
-	parts := make([]string, 0, len(view.Requests))
-	for i, req := range view.Requests {
-		if i >= 5 {
-			break
-		}
-		name := req.Name
+	for i, event := range visibleEvents {
+		name := strings.TrimSpace(event.Name)
 		if name == "" {
 			name = "USB device"
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s, %d min)", name, emptyDash(req.Status), req.Minutes))
-	}
-	return "Access requests: " + strings.Join(parts, "  ·  ")
-}
-
-func fillActivity(view tray.View) {
-	visibleEvents = tray.FilterEvents(view.Events, filter)
-	call(user32, "SendMessageW", activityList, lbResetContent, 0, 0)
-	if len(visibleEvents) == 0 {
-		call(user32, "SendMessageW", activityList, lbAddString, 0, ptr(w("No USB activity recorded yet on this computer.")))
-		return
-	}
-	for _, event := range visibleEvents {
-		call(user32, "SendMessageW", activityList, lbAddString, 0, ptr(w(tray.EventLine(event))))
+		ids := strings.TrimSpace(event.VendorID + ":" + event.ProductID)
+		if event.Serial != "" {
+			ids += "  " + event.Serial
+		}
+		_, _, _, action, match := tray.EventColumns(event)
+		insertActivityRow(i, name, ids, action, match, tray.FormatLocalTime(event.ObservedAt))
 	}
 }
 
-func fillDevicePicker(view tray.View) {
-	if devicePicker == 0 {
-		return
+func setupActivityColumns() {
+	call(user32, "SendMessageW", activityList, lvmSetExtStyle, 0, lvsExFullRowSelect)
+	call(user32, "SendMessageW", activityList, lvmSetBkColor, 0, rgb(22, 25, 32))
+	call(user32, "SendMessageW", activityList, lvmSetTextBkColor, 0, rgb(22, 25, 32))
+	call(user32, "SendMessageW", activityList, lvmSetTextColor, 0, rgb(243, 244, 246))
+	headers := []string{"DEVICE", "HARDWARE ID", "STATUS", "POLICY / CONTEXT", "TIME"}
+	widths := []int{220, 180, 110, 240, 80}
+	for i, header := range headers {
+		col := lvColumn{mask: lvcfFmtWidthText, cx: int32(tray.Scale(widths[i], currentDPI)), pszText: w(header)}
+		call(user32, "SendMessageW", activityList, lvmInsertColumn, uintptr(i), uintptr(unsafe.Pointer(&col)))
 	}
-	call(user32, "SendMessageW", devicePicker, cbResetContent, 0, 0)
-	seen := map[string]bool{}
-	for _, event := range view.Events {
-		label := strings.TrimSpace(event.Name)
-		if label == "" {
-			label = "USB device"
-		}
-		key := label + "|" + event.VendorID + "|" + event.ProductID + "|" + event.Serial
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		call(user32, "SendMessageW", devicePicker, cbAddString, 0, ptr(w(label+"  "+event.VendorID+":"+event.ProductID)))
-	}
+}
+
+func insertActivityRow(index int, device, hardware, status, policy, when string) {
+	item := lvItem{mask: lvifText, iItem: uint32(index), pszText: w(device)}
+	call(user32, "SendMessageW", activityList, lvmInsertItem, 0, uintptr(unsafe.Pointer(&item)))
+	setActivityText(index, 1, hardware)
+	setActivityText(index, 2, status)
+	setActivityText(index, 3, policy)
+	setActivityText(index, 4, when)
+}
+
+func setActivityText(index, sub int, text string) {
+	item := lvItem{iSubItem: uint32(sub), pszText: w(text)}
+	call(user32, "SendMessageW", activityList, lvmSetItemText, uintptr(index), uintptr(unsafe.Pointer(&item)))
 }
 
 func selectedEvent() (ipc.TrayEvent, bool) {
-	index := int(int32(call(user32, "SendMessageW", activityList, lbGetCurSel, 0, 0)))
+	index := int(int32(call(user32, "SendMessageW", activityList, lvmGetNextItem, ^uintptr(0), lvniSelected)))
 	if index < 0 || index >= len(visibleEvents) {
 		return ipc.TrayEvent{}, false
 	}
@@ -620,47 +578,66 @@ func selectedEvent() (ipc.TrayEvent, bool) {
 func applySelectedDevice() {
 	event, ok := selectedEvent()
 	if !ok {
-		setBanner("Select a USB activity row first.")
-		showTab(tabActivity)
 		return
 	}
-	setText(nameEdit, event.Name)
-	setText(vendorEdit, event.VendorID)
-	setText(productEdit, event.ProductID)
-	setText(serialEdit, event.Serial)
-	setText(classEdit, emptyDashClass(event.Class))
-	setBanner("Device copied into the access request form.")
-	focusRequest()
+	selectedDevice = event
+	name := strings.TrimSpace(event.Name)
+	if name == "" {
+		name = "USB device"
+	}
+	setText(deviceNameLabel, name)
+	setText(deviceMetaLabel, fmt.Sprintf("VID %s  PID %s  SN %s", emptyDash(event.VendorID), emptyDash(event.ProductID), emptyDash(event.Serial)))
 }
 
-func applyPickedDevice() {
-	index := int(int32(call(user32, "SendMessageW", devicePicker, cbGetCurSel, 0, 0)))
-	if index < 0 || index >= len(latest.Events) {
+func submitRequest() {
+	reason := strings.TrimSpace(getText(reasonEdit))
+	if reason == "" {
+		setText(requestStatus, "Add a short reason so an administrator knows why this USB device is needed.")
 		return
 	}
-	seen := map[string]int{}
-	order := []ipc.TrayEvent{}
-	for _, event := range latest.Events {
-		label := strings.TrimSpace(event.Name)
-		if label == "" {
-			label = "USB device"
-		}
-		key := label + "|" + event.VendorID + "|" + event.ProductID + "|" + event.Serial
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = len(order)
-		order = append(order, event)
+	if selectedDevice.VendorID == "" && selectedDevice.ProductID == "" {
+		applySelectedDevice()
 	}
-	if index >= len(order) {
+	_, err := ipc.Call("", ipc.Request{
+		Op: "request", Reason: reason, Minutes: requestMinutes, Access: "write",
+		VendorID: selectedDevice.VendorID, ProductID: selectedDevice.ProductID,
+		Serial: selectedDevice.Serial, ClassName: emptyDashClass(selectedDevice.Class),
+		Name: selectedDevice.Name,
+	})
+	if err != nil {
+		setText(requestStatus, "Could not submit the access request: "+err.Error())
 		return
 	}
-	event := order[index]
-	setText(nameEdit, event.Name)
-	setText(vendorEdit, event.VendorID)
-	setText(productEdit, event.ProductID)
-	setText(serialEdit, event.Serial)
-	setText(classEdit, emptyDashClass(event.Class))
+	setText(requestStatus, "Access request submitted.")
+	refreshMain()
+}
+
+func applyUnlock() {
+	code := strings.TrimSpace(getText(unlockEdit))
+	if code == "" {
+		setText(unlockStatus, "Enter the one-time offline unlock code.")
+		return
+	}
+	if selectedDevice.VendorID == "" {
+		applySelectedDevice()
+	}
+	resp, err := ipc.Call("", ipc.Request{
+		Op: "unlock", Code: code,
+		VendorID: selectedDevice.VendorID, ProductID: selectedDevice.ProductID,
+		Serial: selectedDevice.Serial, ClassName: emptyDashClass(selectedDevice.Class),
+		Name: selectedDevice.Name,
+	})
+	setText(unlockEdit, "")
+	if err != nil {
+		setText(unlockStatus, "Unlock code was not accepted: "+err.Error())
+		return
+	}
+	until := resp.ExpiresAt
+	if until == "" {
+		until = resp.Detail
+	}
+	setText(unlockStatus, "Device unlocked until "+until)
+	refreshMain()
 }
 
 func emptyDashClass(value string) string {
@@ -670,103 +647,135 @@ func emptyDashClass(value string) string {
 	return value
 }
 
-func submitRequest() {
-	reason := strings.TrimSpace(getText(reasonEdit))
-	if reason == "" {
-		setBanner("Add a short reason so an administrator knows why this USB device is needed.")
-		setText(requestStatus, "Add a short reason so an administrator knows why this USB device is needed.")
-		focusRequest()
+func copyEndpointID() {
+	text := strings.TrimSpace(getText(endpointLabel))
+	if text == "" || text == "—" {
 		return
 	}
-	minutes := 60
-	if index := int(int32(call(user32, "SendMessageW", minutesBox, cbGetCurSel, 0, 0))); index >= 0 {
-		switch index {
-		case 0:
-			minutes = 15
-		case 1:
-			minutes = 30
-		case 2:
-			minutes = 60
-		case 3:
-			minutes = 120
-		case 4:
-			minutes = 240
+	if err := setClipboard(text); err != nil {
+		setBanner("Could not copy the endpoint ID.")
+		return
+	}
+	setBanner("Endpoint ID copied.")
+}
+
+func setClipboard(text string) error {
+	if call(user32, "OpenClipboard", mainHwnd) == 0 {
+		return fmt.Errorf("clipboard busy")
+	}
+	defer call(user32, "CloseClipboard")
+	call(user32, "EmptyClipboard")
+	utf, err := windows.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	bytes := len(utf) * 2
+	handle := call(kernel, "GlobalAlloc", 0x0002, uintptr(bytes))
+	if handle == 0 {
+		return fmt.Errorf("alloc")
+	}
+	locked := call(kernel, "GlobalLock", handle)
+	if locked == 0 {
+		return fmt.Errorf("lock")
+	}
+	copy((*[1 << 20]uint16)(unsafe.Pointer(locked))[:len(utf):len(utf)], utf)
+	call(kernel, "GlobalUnlock", handle)
+	if call(user32, "SetClipboardData", 13, handle) == 0 {
+		return fmt.Errorf("set")
+	}
+	return nil
+}
+
+func csvCell(value string) string {
+	if value != "" {
+		switch value[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			value = "'" + value
 		}
 	}
-	_, err := ipc.Call("", ipc.Request{
-		Op: "request", Reason: reason, Minutes: minutes,
-		VendorID: strings.TrimSpace(getText(vendorEdit)), ProductID: strings.TrimSpace(getText(productEdit)),
-		Serial: strings.TrimSpace(getText(serialEdit)), ClassName: emptyDashClass(getText(classEdit)),
-		Name: strings.TrimSpace(getText(nameEdit)),
-	})
-	if err != nil {
-		msg := "Could not submit the access request: " + err.Error()
-		setBanner(msg)
-		setText(requestStatus, msg)
-		return
-	}
-	msg := "Access request submitted. An administrator can approve it in the console."
-	setBanner(msg)
-	setText(requestStatus, msg)
-	refreshMain()
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
-func applyUnlock() {
-	code := strings.TrimSpace(getText(unlockEdit))
-	if code == "" {
-		setBanner("Enter the one-time offline unlock code.")
-		setText(unlockStatus, "Enter the one-time offline unlock code.")
-		focusUnlock()
+func exportActivity() {
+	dir := os.TempDir()
+	path := filepath.Join(dir, "portcrest-activity.csv")
+	var b strings.Builder
+	b.WriteString("device,hardware,status,policy,time\n")
+	for _, event := range visibleEvents {
+		b.WriteString(strings.Join([]string{
+			csvCell(event.Name),
+			csvCell(event.VendorID + ":" + event.ProductID),
+			csvCell(event.Action),
+			csvCell(event.PolicyName),
+			csvCell(event.ObservedAt),
+		}, ","))
+		b.WriteString("\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		setBanner("Could not export activity.")
 		return
 	}
-	resp, err := ipc.Call("", ipc.Request{
-		Op: "unlock", Code: code,
-		VendorID: strings.TrimSpace(getText(vendorEdit)), ProductID: strings.TrimSpace(getText(productEdit)),
-		Serial: strings.TrimSpace(getText(serialEdit)), ClassName: emptyDashClass(getText(classEdit)),
-		Name: strings.TrimSpace(getText(nameEdit)),
-	})
-	setText(unlockEdit, "")
-	if err != nil {
-		msg := "Unlock code was not accepted: " + err.Error()
-		setBanner(msg)
-		setText(unlockStatus, msg)
-		return
-	}
-	until := resp.ExpiresAt
-	if until == "" {
-		until = resp.Detail
-	}
-	msg := "Device unlocked until " + until
-	setBanner(msg)
-	setText(unlockStatus, msg)
-	refreshMain()
+	call(shell32, "ShellExecuteW", mainHwnd, ptr(w("open")), ptr(w(path)), 0, 0, 1)
 }
 
-func drawTab(item *drawItem) {
+func drawOwner(item *drawItem) {
 	if item == nil {
 		return
 	}
 	active := false
-	for i, hwnd := range tabButtons {
+	for i, hwnd := range navButtons {
 		if hwnd == item.hwndItem && currentTab == i {
 			active = true
-			break
 		}
 	}
-	brush := tabBrush
-	text := rgb(237, 243, 252)
-	if active {
-		brush = goldBrush
-		text = rgb(9, 19, 33)
+	if item.ctlID == idFilterAll && filter == "all" || item.ctlID == idFilterBlocked && filter == "blocked" || item.ctlID == idFilterAllowed && filter == "allowed" {
+		active = true
 	}
-	call(user32, "FillRect", item.hdc, uintptr(unsafe.Pointer(&item.rcItem)), brush)
+	if item.ctlID == idDur15 && requestMinutes == 15 || item.ctlID == idDur30 && requestMinutes == 30 || item.ctlID == idDur60 && requestMinutes == 60 || item.ctlID == idDur4h && requestMinutes == 240 {
+		active = true
+	}
+	primary := item.ctlID == idSubmitRequest || item.ctlID == idApplyUnlock || item.ctlID == idOpenWizard
+	brush := cardBrush
+	text := rgb(243, 244, 246)
+	if active || primary {
+		brush = goldBrush
+		text = rgb(15, 17, 21)
+	}
+	roundFill(item.hdc, item.rcItem, brush, tray.Scale(10, currentDPI))
 	call(gdi32, "SetBkMode", item.hdc, 1)
 	call(gdi32, "SetTextColor", item.hdc, text)
 	call(gdi32, "SelectObject", item.hdc, tabFont)
 	label := windows.StringToUTF16(getText(item.hwndItem))
 	if len(label) > 0 {
-		call(user32, "DrawTextW", item.hdc, uintptr(unsafe.Pointer(&label[0])), uintptr(len(label)-1), uintptr(unsafe.Pointer(&item.rcItem)), 0x25) // DT_CENTER|DT_VCENTER|DT_SINGLELINE
+		call(user32, "DrawTextW", item.hdc, uintptr(unsafe.Pointer(&label[0])), uintptr(len(label)-1), uintptr(unsafe.Pointer(&item.rcItem)), 0x25)
 	}
+}
+
+func roundFill(hdc uintptr, rc rect, brush uintptr, radius int) {
+	pen := call(gdi32, "CreatePen", 0, 1, rgb(38, 43, 53))
+	oldBrush := call(gdi32, "SelectObject", hdc, brush)
+	oldPen := call(gdi32, "SelectObject", hdc, pen)
+	call(gdi32, "RoundRect", hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom), uintptr(radius), uintptr(radius))
+	call(gdi32, "SelectObject", hdc, oldBrush)
+	call(gdi32, "SelectObject", hdc, oldPen)
+	call(gdi32, "DeleteObject", pen)
+}
+
+func paintChrome(hdc uintptr) {
+	if layout.Width == 0 {
+		return
+	}
+	side := rect{0, 0, int32(layout.Sidebar.Right), int32(layout.Height)}
+	call(user32, "FillRect", hdc, uintptr(unsafe.Pointer(&side)), sideBrush)
+	if currentTab == tabOverview {
+		for _, card := range layout.KPI {
+			roundFill(hdc, rect{int32(card.Left), int32(card.Top), int32(card.Right), int32(card.Bottom)}, cardBrush, tray.Scale(12, currentDPI))
+		}
+		roundFill(hdc, rect{int32(layout.Quick.Left), int32(layout.Quick.Top), int32(layout.Quick.Right), int32(layout.Quick.Bottom)}, cardBrush, tray.Scale(12, currentDPI))
+		roundFill(hdc, rect{int32(layout.EndpointCard.Left), int32(layout.EndpointCard.Top), int32(layout.EndpointCard.Right), int32(layout.EndpointCard.Bottom)}, cardBrush, tray.Scale(12, currentDPI))
+	}
+	bar := rect{int32(layout.StatusBar.Left), int32(layout.StatusBar.Top), int32(layout.StatusBar.Right), int32(layout.StatusBar.Bottom)}
+	call(user32, "FillRect", hdc, uintptr(unsafe.Pointer(&bar)), cardBrush)
 }
 
 func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
@@ -786,49 +795,58 @@ func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 		layoutMain()
 		return 0
 	case wmDrawItem:
-		drawTab((*drawItem)(unsafe.Pointer(lp)))
+		drawOwner((*drawItem)(unsafe.Pointer(lp)))
 		return 1
 	case wmEraseBkgnd:
 		var rc rect
 		call(user32, "GetClientRect", h, uintptr(unsafe.Pointer(&rc)))
 		call(user32, "FillRect", wp, uintptr(unsafe.Pointer(&rc)), bgBrush)
+		paintChrome(wp)
 		return 1
 	case wmCtlColorStatic, wmCtlColorBtn:
-		call(gdi32, "SetTextColor", wp, rgb(237, 243, 252))
+		call(gdi32, "SetTextColor", wp, rgb(243, 244, 246))
 		call(gdi32, "SetBkMode", wp, 1)
-		if lp == modeLabel {
-			if latest.DryRun || !latest.Connected {
-				call(gdi32, "SetTextColor", wp, rgb(228, 190, 104))
-			} else {
-				call(gdi32, "SetTextColor", wp, rgb(94, 196, 176))
-			}
+		if lp == subtitleLabel || lp == deviceMetaLabel || lp == requestStatus || lp == unlockStatus || lp == kpiTitle[0] || lp == kpiTitle[1] || lp == kpiTitle[2] || lp == kpiHint[0] || lp == kpiHint[1] || lp == kpiHint[2] {
+			call(gdi32, "SetTextColor", wp, rgb(156, 163, 175))
 		}
-		if lp == bannerLabel || lp == requestStatus || lp == unlockStatus {
-			call(gdi32, "SetTextColor", wp, rgb(184, 199, 218))
+		if lp == versionLabel || lp == modeLabel {
+			call(gdi32, "SetTextColor", wp, rgb(229, 184, 75))
 		}
-		return cardBrush
-	case wmCtlColorEdit, wmCtlColorListbox:
-		call(gdi32, "SetTextColor", wp, rgb(237, 243, 252))
-		call(gdi32, "SetBkColor", wp, rgb(13, 25, 43))
+		if lp == enrollLabel || lp == statusLabel {
+			call(gdi32, "SetTextColor", wp, rgb(34, 197, 94))
+		}
+		if lp == hostLabel || lp == endpointLabel || lp == enrollLabel {
+			return cardBrush
+		}
+		return bgBrush
+	case wmCtlColorEdit:
+		call(gdi32, "SetTextColor", wp, rgb(243, 244, 246))
+		call(gdi32, "SetBkColor", wp, rgb(22, 25, 32))
 		return editBrush
+	case wmNotify:
+		applySelectedDevice()
+		return 0
 	case wmCommand:
 		id := wp & 0xffff
 		notify := (wp >> 16) & 0xffff
 		switch id {
 		case idSyncNow:
 			syncPolicy()
-		case idOpenConsole:
-			openConsole()
-		case idHideWindow:
-			hideMainWindow()
+		case idExport:
+			exportActivity()
+		case idCopyID:
+			copyEndpointID()
 		case idTabOverview:
 			showTab(tabOverview)
 		case idTabActivity:
 			showTab(tabActivity)
 		case idTabRequest:
 			showTab(tabRequest)
+			openRequestWizard()
 		case idTabUnlock:
 			showTab(tabUnlock)
+		case idTabPolicy:
+			showTab(tabPolicy)
 		case idFilterAll:
 			filter = "all"
 			fillActivity(latest)
@@ -838,22 +856,28 @@ func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 		case idFilterAllowed:
 			filter = "allowed"
 			fillActivity(latest)
-		case idRequestSelected:
-			applySelectedDevice()
+		case idDur15:
+			requestMinutes = 15
+		case idDur30:
+			requestMinutes = 30
+		case idDur60:
+			requestMinutes = 60
+		case idDur4h:
+			requestMinutes = 240
 		case idSubmitRequest:
 			submitRequest()
 		case idApplyUnlock:
 			applyUnlock()
-		case idDevicePicker:
-			if notify == 1 { // CBN_SELCHANGE
-				applyPickedDevice()
+		case idOpenWizard:
+			openRequestWizard()
+		case idSearch:
+			if notify == enChange {
+				searchQuery = getText(searchEdit)
+				fillActivity(latest)
 			}
-		case idActivity:
-			if notify == lbnSelChange {
-				if event, ok := selectedEvent(); ok {
-					setBanner(tray.EventLine(event))
-				}
-			}
+		}
+		for _, hwnd := range []uintptr{findButton(idDur15), findButton(idDur30), findButton(idDur60), findButton(idDur4h), findButton(idFilterAll), findButton(idFilterBlocked), findButton(idFilterAllowed)} {
+			call(user32, "InvalidateRect", hwnd, 0, 1)
 		}
 		return 0
 	case wmSysCommand:

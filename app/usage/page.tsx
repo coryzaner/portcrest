@@ -19,7 +19,7 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
           <p className="lede">Who used a USB drive, on which computer, and whether it was read or write. Drive capacity is the size of the volume the agent saw. It is not bytes transferred, and it does not list files.</p>
         </div>
         <div className="row">
-          <a className="button" href={`/api/v1/usage.csv?${exportQuery.toString()}`}>Download CSV</a>
+          <a className="button" href={`/api/v1/usage.csv?${exportQuery.toString()}`}>Export CSV</a>
           <a className="button ghost" href="/usage?view=insights">Unused permissions, top devices, anomalies</a>
         </div>
       </div>

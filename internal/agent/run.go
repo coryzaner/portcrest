@@ -96,7 +96,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	computer := policy.AccessComputer{EndpointID: state.EndpointID, Hostname: host, Compliance: compliance}
 	spool := OpenSpool(dir)
 	var events []client.Event
-	combined := append(platform.EventsFrom(doc, grants, devices, now, subjects, computer), extra...)
+	combined := append(platform.EventsOnChange(platform.EventsFrom(doc, grants, devices, now, subjects, computer)), extra...)
 	policyName := state.AppliedPolicyName
 	if policyName == "" {
 		policyName = state.AppliedPolicyID

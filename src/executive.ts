@@ -27,7 +27,7 @@ export function executiveSummary(input: {
   reviews: ReviewRow[];
   endpointNames?: Map<string, string>;
 }): ExecutiveSummary {
-  const days = input.range === "7d" ? 7 : input.range === "90d" ? 90 : 30;
+  const days = input.range === "24h" ? 1 : input.range === "7d" ? 7 : input.range === "90d" ? 90 : 30;
   const to = input.now;
   const from = to - days * 86400000;
   const standing = input.exceptions.filter((item) => item.access !== "deny");

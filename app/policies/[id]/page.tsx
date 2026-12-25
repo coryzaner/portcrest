@@ -65,7 +65,7 @@ export default async function PolicyDetailPage({ params, searchParams }: { param
             </form>
           ))}
         </div>
-        <PolicyWizard readOnly={readOnly} tenantId={ctx.tenant.id} policyId={policy.id} name={policy.name} priority={policy.priority} document={completePolicy(policy.document)} groups={groups} users={(directory?.users || []).map((user) => ({ upn: user.upn, sid: user.sid, name: user.name }))} computers={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname }))} owner={ctx.viewer.label || "Admin"} labels={ctx.service.purviewLabels(ctx.tenant.id).labels} />
+        <PolicyWizard readOnly={readOnly} tenantId={ctx.tenant.id} policyId={policy.id} name={policy.name} priority={policy.priority} document={completePolicy(policy.document)} groups={groups} users={(directory?.users || []).map((user) => ({ upn: user.upn, sid: user.sid, name: user.name }))} computers={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname, agentVersion: row.agentVersion, online: row.online, lastSeenAt: row.lastSeenAt }))} owner={ctx.viewer.label || "Admin"} labels={ctx.service.purviewLabels(ctx.tenant.id).labels} />
       </article>
     </div>
   );

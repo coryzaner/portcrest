@@ -235,7 +235,7 @@ export function insights(input: {
   tenantId?: string;
 }) {
   const now = input.now ?? Date.now();
-  const days = input.windowDays === 60 || input.windowDays === 90 ? input.windowDays : 30;
+  const days = input.windowDays === 1 || input.windowDays === 7 || input.windowDays === 60 || input.windowDays === 90 ? input.windowDays : 30;
   const start = now - days * 86400000;
   const usage = input.usage.filter((row) => inRange(row.at, start, now));
   const events = input.events.filter((event) => inRange(event.observedAt || event.recordedAt || "", start, now));
@@ -518,7 +518,7 @@ function cell(value: string): string {
 
 export function windowDays(value: string | null | undefined): number {
   const number = Number(value);
-  if (number === 60 || number === 90) return number;
+  if (number === 1 || number === 7 || number === 60 || number === 90) return number;
   return 30;
 }
 

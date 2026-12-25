@@ -17,6 +17,7 @@ export type DestinationView = {
   sentinelRuleId: string;
   sentinelStream: string;
   useManagedIdentity: boolean;
+  format?: string;
   lastError: string;
   lastSuccessAt: string;
 };
@@ -69,7 +70,7 @@ export function SiemDestinations({ tenantId, readOnly, destinations }: { tenantI
             {destinations.map((row) => (
               <tr key={row.id}>
                 <td>{row.name}</td>
-                <td>{KINDS.find(([value]) => value === row.kind)?.[1] || row.kind}</td>
+                <td>{KINDS.find(([value]) => value === row.kind)?.[1] || row.kind}<div className="note">{(row.format || "json").toUpperCase()}</div></td>
                 <td className="mono">{row.kind === "syslog" ? `${row.host}:${row.port}` : row.url}</td>
                 <td>{row.tokenSet ? row.tokenMasked : "—"}</td>
                 <td>{row.enabled ? (row.lastError || "Enabled") : "Disabled"}{row.lastSuccessAt ? <div className="note">Last success {row.lastSuccessAt.slice(0, 16).replace("T", " ")}</div> : null}</td>
@@ -100,6 +101,7 @@ export function SiemDestinations({ tenantId, readOnly, destinations }: { tenantI
           sentinelRuleId: form.get("sentinelRuleId"),
           sentinelStream: form.get("sentinelStream"),
           useManagedIdentity: form.get("useManagedIdentity") === "on",
+          format: form.get("format") || "json",
           enabled: true,
         });
         if (saved) { setOk("Destination saved."); setEditing(null); event.currentTarget.reset(); }
@@ -108,6 +110,13 @@ export function SiemDestinations({ tenantId, readOnly, destinations }: { tenantI
         <label className="field">Type
           <select value={kind} onChange={(event) => setKind(event.target.value)}>
             {KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="field">Format
+          <select name="format" defaultValue={editing?.format || "json"}>
+            <option value="json">JSON</option>
+            <option value="cef">CEF</option>
+            <option value="leef">LEEF</option>
           </select>
         </label>
         {kind === "syslog" ? (

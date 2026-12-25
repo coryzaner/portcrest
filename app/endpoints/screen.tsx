@@ -1,5 +1,6 @@
 import { consoleLock, loadConsole, ready } from "../lib/context";
 import { managementLabel } from "../lib/text";
+import { ConnectorStatusPill } from "../../components/ops/connector-status-pill";
 import { EndpointsBoard, type EndpointRecord } from "../../components/ops/endpoints-board";
 
 export async function EndpointsScreen({ heading, lede, open }: { heading: string; lede: string; open?: string }) {
@@ -56,7 +57,10 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
     };
   });
   const updatePolicy = ctx.service.updatePolicy(ctx.tenant.id);
+  const connectors = ctx.service.connectorsView(ctx.tenant.id, ctx.viewer.stage);
   return (
+    <div className="stack">
+    <ConnectorStatusPill label="Microsoft 365" badge={connectors.microsoft.badge} />
     <EndpointsBoard
       rows={rows}
       tenantId={ctx.tenant.id}
@@ -68,5 +72,6 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
       lede={lede}
       updatePolicy={updatePolicy}
     />
+    </div>
   );
 }

@@ -7,11 +7,76 @@ import { PurviewLabelPicker, type PurviewLabelOption } from "./ops/purview-label
 import { Button } from "./ui/button";
 import { ASSIGNED_ONLY_GROUP } from "../src/policy";
 import { clampWizardStep, POLICY_WIZARD_STEPS } from "../src/policy-wizard";
-import type { AccessException, PolicyDocument, StorageAccess } from "../src/types";
+import type { AccessException, PolicyDocument, StorageAccess, USBRule } from "../src/types";
+
+function emptyPosture() {
+  return { enabled: false, outdatedOs: "off" as const, outdatedAgent: "off" as const, missingAv: "off" as const, staleSignatures: "off" as const, missingEncryption: "off" as const, intuneNoncompliant: "off" as const };
+}
+function emptyReview() {
+  return { required: false, cadenceDays: 0 as const, reviewerRole: "approver", owner: "" };
+}
+function emptyInspect() {
+  return { magicBytes: "off" as const, authenticode: "off" as const, trustedPublishers: [] as string[] };
+}
+function postureLabel(key: string) {
+  return ({ outdatedOs: "Out-of-date OS", outdatedAgent: "Outdated PortCrest agent", missingAv: "Missing or disabled AV", staleSignatures: "Stale Defender or ClamAV definitions", missingEncryption: "Missing disk encryption", intuneNoncompliant: "Non-compliant Intune device" } as Record<string, string>)[key] || key;
+}
+
+function RuleBuilder({ doc, readOnly, onChange, owner }: { doc: PolicyDocument; readOnly: boolean; onChange: (doc: PolicyDocument) => void; owner: string }) {
+  const [klass, setKlass] = useState("storage");
+  const [action, setAction] = useState("block");
+  const [vendorId, setVendorId] = useState("");
+  const [productId, setProductId] = useState("");
+  const [serial, setSerial] = useState("");
+  return (
+    <div className="stack">
+      <div className="fields">
+        <label className="field">Device class
+          <select value={klass} disabled={readOnly} onChange={(event) => setKlass(event.target.value)}>
+            <option value="storage">Mass Storage</option>
+            <option value="mtp">MTP/Phones</option>
+            <option value="bluetooth">Bluetooth</option>
+            <option value="printer">Printers</option>
+            <option value="camera">Cameras</option>
+            <option value="usbNetwork">Network/USB-Ethernet</option>
+            <option value="hid">HID</option>
+            <option value="">Specific VID/PID or serial</option>
+          </select>
+        </label>
+        <label className="field">Action
+          <select value={action} disabled={readOnly} onChange={(event) => setAction(event.target.value)}>
+            <option value="block">Block</option>
+            <option value="read">Read-Only</option>
+            <option value="allow">Allow</option>
+            <option value="approval">Require Approval</option>
+          </select>
+        </label>
+        <label className="field">Vendor ID<input value={vendorId} disabled={readOnly} onChange={(event) => setVendorId(event.target.value)} placeholder="046d" /></label>
+        <label className="field">Product ID<input value={productId} disabled={readOnly} onChange={(event) => setProductId(event.target.value)} placeholder="c52b" /></label>
+        <label className="field">Serial<input value={serial} disabled={readOnly} onChange={(event) => setSerial(event.target.value)} /></label>
+      </div>
+      <Button type="button" disabled={readOnly} onClick={() => {
+        const rule: USBRule = { id: `rule_${Date.now()}`, action: action === "allow" || action === "read" ? "allow" : "block", vendorId, productId, serial, class: klass, comment: action === "approval" ? "require-approval" : action, readOnly: action === "read" };
+        const next = { ...doc, usb: { ...doc.usb, rules: [...doc.usb.rules, rule] } };
+        if (action === "approval") next.jit = { ...doc.jit, enabled: true };
+        onChange(next);
+      }}>Add rule</Button>
+      <ul className="stack p-0 m-0 list-none">
+        {doc.usb.rules.map((rule) => (
+          <li key={rule.id} className="spread">
+            <span>{rule.comment === "require-approval" ? "Require Approval" : rule.readOnly ? "Read-Only" : rule.action} · {rule.class || "any class"} · {rule.vendorId || "*"}:{rule.productId || "*"} {rule.serial}</span>
+            <Button type="button" variant="outline" size="sm" disabled={readOnly} onClick={() => onChange({ ...doc, usb: { ...doc.usb, rules: doc.usb.rules.filter((item) => item.id !== rule.id) } })}>Remove</Button>
+          </li>
+        ))}
+        {(doc.exceptions || []).map((item: AccessException) => <li key={item.id}>{item.kind} · {item.access} · {item.reason} · {item.owner || owner}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 type Group = { id: string; name: string; source?: string };
 type Person = { upn: string; sid: string; name: string };
-type Computer = { id: string; hostname: string };
+type Computer = { id: string; hostname: string; agentVersion?: string; online?: boolean; lastSeenAt?: string };
 
 export function PolicyWizard({ tenantId, policyId, name, priority, document, groups, users, computers, owner, readOnly = false, labels = [] }: {
   tenantId: string;
@@ -136,17 +201,54 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
       {step === 2 ? (
         <section className="card stack">
           <h3>Device and exception rules</h3>
-          <p className="note">{(doc.usb.rules || []).length} peripheral rules · {(doc.exceptions || []).length} exceptions. Use the advanced editor below for full rule details.</p>
-          <ul>
-            {(doc.usb.rules || []).slice(0, 8).map((rule) => <li key={rule.id}>{rule.action} · {rule.vendorId}:{rule.productId} {rule.serial}</li>)}
-            {(doc.exceptions || []).slice(0, 8).map((item: AccessException) => <li key={item.id}>{item.kind} · {item.access} · {item.reason}</li>)}
-          </ul>
+          <p className="note">Add peripheral rules and posture conditions here before saving. Require Approval blocks the device until a just-in-time request is approved.</p>
+          <RuleBuilder doc={doc} readOnly={readOnly} onChange={setDoc} owner={owner} />
+          <h3>Endpoint posture</h3>
+          <label className="check"><input type="checkbox" checked={Boolean(doc.posture?.enabled)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), enabled: event.target.checked } })} /> Restrict removable media when posture checks fail</label>
+          {(["outdatedOs", "outdatedAgent", "missingAv", "staleSignatures", "missingEncryption", "intuneNoncompliant"] as const).map((key) => (
+            <label className="field" key={key}>{postureLabel(key)}
+              <select value={doc.posture?.[key] || "off"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), [key]: event.target.value as "off" | "block" | "read" } })}>
+                <option value="off">Leave unchanged</option>
+                <option value="read">Read-only</option>
+                <option value="block">Block</option>
+              </select>
+            </label>
+          ))}
+          <h3>Periodic access reviews</h3>
+          <label className="check"><input type="checkbox" checked={Boolean(doc.review?.required)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, review: { ...(doc.review || emptyReview()), required: event.target.checked, cadenceDays: event.target.checked ? (doc.review?.cadenceDays || 90) : 0 } })} /> Require periodic access reviews</label>
+          <label className="field">Cadence
+            <select value={String(doc.review?.cadenceDays || 0)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, review: { ...(doc.review || emptyReview()), cadenceDays: Number(event.target.value) as 0 | 90 | 180 | 365, required: event.target.value !== "0" } })}>
+              <option value="0">None</option>
+              <option value="90">Quarterly / 90 days</option>
+              <option value="180">Semi-annual / 180 days</option>
+              <option value="365">Annual / 365 days</option>
+            </select>
+          </label>
+          <label className="field">Reviewer role<input value={doc.review?.reviewerRole || "approver"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, review: { ...(doc.review || emptyReview()), reviewerRole: event.target.value } })} /></label>
+          <label className="field">Review owner<input value={doc.review?.owner || owner} disabled={readOnly} onChange={(event) => setDoc({ ...doc, review: { ...(doc.review || emptyReview()), owner: event.target.value } })} /></label>
         </section>
       ) : null}
       {step === 3 ? (
         <section className="card stack">
           <label className="check"><input type="checkbox" checked={Boolean(doc.scan.forceBeforeMount)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, scan: { ...doc.scan, forceBeforeMount: event.target.checked } })} /> Require an antivirus scan before a USB drive is mounted</label>
           <label className="check"><input type="checkbox" checked={doc.dlp.enabled} disabled={readOnly} onChange={(event) => setDoc({ ...doc, dlp: { ...doc.dlp, enabled: event.target.checked } })} /> Inspect files with DLP before a USB transfer</label>
+          <label className="field">Magic-byte file type check
+            <select value={doc.inspect?.magicBytes || "off"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, inspect: { ...(doc.inspect || emptyInspect()), magicBytes: event.target.value as "off" | "audit" | "block" } })}>
+              <option value="off">Off</option>
+              <option value="audit">Alert on extension spoofing</option>
+              <option value="block">Block extension spoofing</option>
+            </select>
+          </label>
+          <label className="field">Authenticode signature check
+            <select value={doc.inspect?.authenticode || "off"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, inspect: { ...(doc.inspect || emptyInspect()), authenticode: event.target.value as "off" | "audit" | "block" } })}>
+              <option value="off">Off</option>
+              <option value="audit">Alert on unsigned or invalid signatures</option>
+              <option value="block">Require a valid signature</option>
+            </select>
+          </label>
+          <label className="field">Trusted publishers
+            <input value={(doc.inspect?.trustedPublishers || []).join(", ")} disabled={readOnly} onChange={(event) => setDoc({ ...doc, inspect: { ...(doc.inspect || emptyInspect()), trustedPublishers: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) } })} placeholder="CN=Example Publisher" />
+          </label>
           {(doc.dlp.rules || []).filter((rule) => rule.kind === "purview-label").map((rule, index) => (
             <div key={rule.id || index} className="stack">
               <p>{rule.name || "Purview label"}</p>
@@ -164,7 +266,7 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
           {computers.length === 0 ? <p className="note">No enrolled computers yet.</p> : computers.map((computer) => (
             <label className="check" key={computer.id}>
               <input type="checkbox" checked={assignIds.includes(computer.id)} disabled={readOnly} onChange={(event) => setAssignIds(event.target.checked ? [...assignIds, computer.id] : assignIds.filter((id) => id !== computer.id))} />
-              {computer.hostname}
+              {computer.hostname} <span className="note">{computer.agentVersion || "no agent version"} · {computer.online ? "Online" : "Not seen recently"}{computer.lastSeenAt ? ` · ${computer.lastSeenAt.replace("T", " ").slice(0, 16)}` : ""}</span>
             </label>
           ))}
           <div><Button type="button" disabled={readOnly || busy} onClick={() => { void save(); }}>{busy ? "Saving…" : "Save policy"}</Button></div>

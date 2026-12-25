@@ -5,15 +5,33 @@ import type { DirectoryGroup, DirectoryUser } from "./store.js";
 const NESTED_RULE = "1.2.840.113556.1.4.1941";
 const SECURITY_GROUP = "2147483648";
 
-export function adConfigured(): boolean {
-  const url = process.env.AD_LDAPS_URL || "";
-  return url.startsWith("ldaps://") && Boolean(process.env.AD_BIND_DN && process.env.AD_BIND_PASSWORD);
+export type AdBind = { url: string; bindDn: string; password: string };
+
+export function envAdBind(): AdBind {
+  return {
+    url: (process.env.AD_LDAPS_URL || "").trim(),
+    bindDn: (process.env.AD_BIND_DN || "").trim(),
+    password: process.env.AD_BIND_PASSWORD || "",
+  };
+}
+
+export function resolveAdBind(stored?: Partial<AdBind> | null): AdBind {
+  const env = envAdBind();
+  return {
+    url: (stored?.url || env.url).trim(),
+    bindDn: (stored?.bindDn || env.bindDn).trim(),
+    password: stored?.password || env.password,
+  };
+}
+
+export function adConfigured(bind: AdBind = envAdBind()): boolean {
+  return bind.url.startsWith("ldaps://") && Boolean(bind.bindDn && bind.password);
 }
 
 /** Preview, a missing connector, and the sample base DNs never open a socket. */
-export function adMode(stage: "preview" | "production", baseDn: string): "sample" | "live" {
+export function adMode(stage: "preview" | "production", baseDn: string, bind?: AdBind): "sample" | "live" {
   if (stage === "preview") return "sample";
-  if (!adConfigured()) return "sample";
+  if (!adConfigured(bind || envAdBind())) return "sample";
   if (isSampleBase(baseDn)) return "sample";
   return "live";
 }
@@ -78,11 +96,11 @@ export function matchingGroupIds(groups: DirectoryGroup[], endpoint: { hostname:
   return ids;
 }
 
-/** Read-only LDAPS search. The bind password is read from the environment and is not logged. */
-export async function readAdGroups(baseDn: string): Promise<DirectoryGroup[]> {
-  const url = process.env.AD_LDAPS_URL || "";
-  const bindDn = process.env.AD_BIND_DN || "";
-  const password = process.env.AD_BIND_PASSWORD || "";
+/** Read-only LDAPS search. The bind password is never logged. */
+export async function readAdGroups(baseDn: string, bind: AdBind = envAdBind()): Promise<DirectoryGroup[]> {
+  const url = bind.url;
+  const bindDn = bind.bindDn;
+  const password = bind.password;
   assertLdaps(url);
   if (!bindDn || !password) throw new Error("Set AD_BIND_DN and AD_BIND_PASSWORD for the read-only directory account.");
   if (!/^[A-Za-z0-9=, \-_.]+$/.test(baseDn) || !/(^|,)(DC|OU|CN)=/i.test(baseDn)) {
@@ -129,10 +147,10 @@ export async function readAdGroups(baseDn: string): Promise<DirectoryGroup[]> {
 }
 
 /** People, not groups. A failed user search must not discard a group sync that already succeeded. */
-export async function readAdUsers(baseDn: string): Promise<DirectoryUser[]> {
-  const url = process.env.AD_LDAPS_URL || "";
-  const bindDn = process.env.AD_BIND_DN || "";
-  const password = process.env.AD_BIND_PASSWORD || "";
+export async function readAdUsers(baseDn: string, bind: AdBind = envAdBind()): Promise<DirectoryUser[]> {
+  const url = bind.url;
+  const bindDn = bind.bindDn;
+  const password = bind.password;
   assertLdaps(url);
   if (!bindDn || !password) throw new Error("Set AD_BIND_DN and AD_BIND_PASSWORD for the read-only directory account.");
   if (!/^[A-Za-z0-9=, \-_.]+$/.test(baseDn) || !/(^|,)(DC|OU|CN)=/i.test(baseDn)) {

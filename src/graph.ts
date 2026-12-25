@@ -1,5 +1,5 @@
 import { allowedTenants } from "./auth.js";
-import { adMode, readAdGroups, readAdUsers, sidFromText } from "./ad.js";
+import { adMode, readAdGroups, readAdUsers, sidFromText, type AdBind } from "./ad.js";
 import { nowIso } from "./ids.js";
 import { isSampleDirectory, sampleSnapshot } from "./seed.js";
 import type { DirectoryGroup, DirectorySnapshot, DirectoryUser } from "./store.js";
@@ -25,12 +25,12 @@ export function graphMode(stage: "preview" | "production", entraTenantId: string
   return "live";
 }
 
-export async function syncDirectory(entraTenantId: string, mode: GraphMode, adBaseDn = ""): Promise<DirectorySnapshot> {
+export async function syncDirectory(entraTenantId: string, mode: GraphMode, adBaseDn = "", adBind?: AdBind): Promise<DirectorySnapshot> {
   if (mode === "sample") return sampleDirectory(entraTenantId);
-  return liveMerge(entraTenantId, adBaseDn);
+  return liveMerge(entraTenantId, adBaseDn, adBind);
 }
 
-async function liveMerge(entraTenantId: string, adBaseDn: string): Promise<DirectorySnapshot> {
+async function liveMerge(entraTenantId: string, adBaseDn: string, adBind?: AdBind): Promise<DirectorySnapshot> {
   const groups: DirectoryGroup[] = [];
   const users: DirectoryUser[] = [];
   let intuneDevices: DirectorySnapshot["intuneDevices"] = [];
@@ -46,14 +46,14 @@ async function liveMerge(entraTenantId: string, adBaseDn: string): Promise<Direc
       entraError = error instanceof Error ? error : new Error("Microsoft Graph could not be reached.");
     }
   }
-  if (adMode("production", adBaseDn) === "live") {
+  if (adMode("production", adBaseDn, adBind) === "live") {
     try {
-      groups.push(...await readAdGroups(adBaseDn));
+      groups.push(...await readAdGroups(adBaseDn, adBind));
     } catch (error) {
       adError = error instanceof Error ? error : new Error("Active Directory could not be reached.");
     }
     try {
-      users.push(...await readAdUsers(adBaseDn));
+      users.push(...await readAdUsers(adBaseDn, adBind));
     } catch {
       // Groups can still sync. People stay unresolved until a later sync returns users.
     }

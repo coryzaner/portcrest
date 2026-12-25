@@ -6,7 +6,8 @@ import { useState } from "react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { OpsTable } from "./ops-table";
-import { SignatureUpdates, type SignatureBoard } from "./signature-updates";
+import { ConnectorStatusPill } from "./connector-status-pill";
+import type { SignatureBoard } from "./signature-updates";
 
 export type ScanRow = {
   id: string;
@@ -89,7 +90,8 @@ export function ScansBoard({ tenantId, readOnly, kpis, rows, exceptions, policie
         <article className="card stat"><strong>{kpis.exempt}</strong><span>Exception applied</span></article>
       </section>
       <p className="note">{policies.filter((policy) => policy.forceBeforeMount).map((policy) => policy.name).join(", ") || "No policy"} requires a scan before mount.</p>
-      <SignatureUpdates tenantId={tenantId} readOnly={readOnly} board={signatures} />
+      <ConnectorStatusPill label="ClamAV" badge={signatures.active ? "Connected" : signatures.settings?.lastSyncAt ? "Ready" : "Not configured"} />
+      <p className="note">Signature feed status: {signatures.active ? `${signatures.active.engine} ${signatures.active.version}` : "no active bundle"}. Last update {signatures.settings?.lastSyncAt ? signatures.settings.lastSyncAt.slice(0, 16).replace("T", " ") : "none yet"}.</p>
       <OpsTable data={rows} columns={columns} search={(row) => `${row.outcome} ${row.computer} ${row.serial} ${row.threat} ${row.engine} ${row.summary}`} getRowId={(row) => row.id} emptyTitle="No scans yet" emptyBody="Scan results appear here after an agent reports them." facets={[{ id: "outcome", label: "Outcome", options: ["clean", "infected", "failed", "incomplete", "exempt"].map((value) => ({ value, label: value })), value: (row) => row.outcome }]} />
       <section className="card stack">
         <h2>Scan exceptions</h2>

@@ -61,11 +61,10 @@ export function PurviewLabelsPanel({ tenantId, readOnly, entraConfigured, state 
       <p>{status}. {state.labels.length} label{state.labels.length === 1 ? "" : "s"} available.</p>
       {state.warning ? <p className="error">{state.warning}</p> : null}
       {error ? <p className="error">{error}</p> : null}
-      <p className="note">The Entra app needs the application permission <span className="mono">{state.permission || "InformationProtectionPolicy.Read.All"}</span> with admin consent. Unencrypted Office and PDF files that carry <span className="mono">MSIP_Label_*</span> metadata are inspected on the computer. RMS-encrypted containers are not decrypted without the MIP SDK.</p>
+      <p className="note">Unencrypted Office and PDF files that carry <span className="mono">MSIP_Label_*</span> metadata are inspected on the computer. RMS-encrypted containers are not decrypted without the MIP SDK. Purview label sync uses the Microsoft 365 connection on Connectors.</p>
       {!entraConfigured ? <p className="note">Microsoft Entra is not configured on this server. You can still add custom label definitions for an offline or air-gapped tenant.</p> : null}
       <div className="fields">
-        <Button type="button" disabled={readOnly || busy} onClick={() => { void post("/api/v1/purview/sync", {}); }}>{readOnly ? "Sync from Purview (read only)" : "Sync from Purview"}</Button>
-        {entraConfigured && !readOnly ? <a className="button ghost" href={state.consentPath || "/api/v1/directory/entra/consent"}>Open Entra consent</a> : <a href="/directory">Directory setup</a>}
+        <Button type="button" disabled={readOnly || busy} onClick={() => { void post("/api/v1/purview/sync", { next: "/dlp" }); }}>{readOnly ? "Sync from Purview (read only)" : "Sync from Purview"}</Button>
       </div>
       {state.labels.length === 0 ? <p className="note">No labels are stored yet. Sync from Purview, or add a custom label below.</p> : (
         <div className="min-w-0 overflow-x-auto">

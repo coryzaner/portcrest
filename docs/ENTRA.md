@@ -50,7 +50,7 @@ Register both of these Web redirect URIs on the app:
 - `{origin}/api/v1/auth/entra/callback` — sign-in return. Set `ENTRA_REDIRECT_URI` to this exact value.
 - `{origin}/api/v1/auth/entra/consent/callback` — admin-consent return. Set `ENTRA_CONSENT_REDIRECT_URI` when it differs from the sign-in URI with the path swapped. A missing consent URI produces `AADSTS50011`.
 
-A hosted console can use the platform sign-in. Microsoft sign-in is the option for a customer who runs the server themselves (`USBC_AUTH=entra`), and a link on the Directory page when the three Entra variables are set. There is no password form in this app.
+A hosted console can use the platform sign-in. Microsoft sign-in is the option for a customer who runs the server themselves (`USBC_AUTH=entra`). Admin consent for Graph, Intune, and Purview starts from the Connectors page (`/connectors`) with one **Grant Microsoft Admin Consent** button. The Directory and DLP pages link there. There is no password form in this app.
 
 ## Environment
 
@@ -77,7 +77,7 @@ Groups can also come from Active Directory. The connector is read-only LDAPS. It
 | `AD_BIND_DN` | Distinguished name of a read-only account. |
 | `AD_BIND_PASSWORD` | Password for that account. |
 
-The base DN (`DC=corp,DC=example`) is typed on the Directory page and stored with the organization. It is not a secret. Certificate checks stay on, and the minimum TLS version is 1.2. Preview, a missing variable, and the sample base DNs (`DC=demo,DC=lab`, `DC=northwind,DC=local`) never open a connection.
+The LDAPS URL, bind DN, bind password, and base DN (`DC=corp,DC=example`) can be saved on the Connectors page. The password is stored on the server and is never returned. Environment variables remain a fallback when tenant settings are empty. Certificate checks stay on, and the minimum TLS version is 1.2. Preview, a missing bind, and the sample base DNs (`DC=demo,DC=lab`, `DC=northwind,DC=local`) never open a connection.
 
 The Windows agent also sends the domain groups on its own token. A computer matches an Active Directory group by hostname, by a reported SID or name, or by the group's sAMAccountName. Linux computers do not send that list.
 

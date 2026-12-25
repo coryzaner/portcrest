@@ -16,12 +16,16 @@ export const PAGE_NAMES: Record<string, string> = {
   "/devices": "USB Devices",
   "/directory": "Directory",
   "/onboarding": "Onboarding",
-  "/integrations": "Integrations & SIEM",
+  "/connectors": "Connectors",
+  "/integrations": "Connectors",
   "/setup": "Enrollment",
+  "/settings": "Settings",
+  "/reports/coverage": "Coverage",
+  "/reports/device-types": "Device types",
   "/executive": "Executive Summary",
   "/reports": "Compliance & Reports",
   "/usage": "Usage",
-  "/insights": "Usage",
+  "/insights": "Insights",
 };
 
 export function pageNameFor(path: string): string {

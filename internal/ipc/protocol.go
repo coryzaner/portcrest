@@ -30,6 +30,8 @@ type Request struct {
 	Serial     string `json:"serial,omitempty"`
 	ClassName  string `json:"className,omitempty"`
 	Name       string `json:"name,omitempty"`
+	Access     string `json:"access,omitempty"`
+	Scope      string `json:"scope,omitempty"`
 	Code       string `json:"code,omitempty"`
 	SubjectUPN string `json:"subjectUpn,omitempty"`
 	SubjectSID string `json:"subjectSid,omitempty"`
