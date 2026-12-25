@@ -26,6 +26,7 @@ export type Tenant = {
   updatePaused?: boolean;
   targetVersion?: string;
   minVersion?: string;
+  uninstallPinHash?: string;
 };
 
 export type Endpoint = {
@@ -82,6 +83,11 @@ export type Endpoint = {
   updateError?: string;
   updateRequestedAt?: string;
   lastUpdatedAt?: string;
+  devicePublicKey?: string;
+  uninstallPinHash?: string;
+  consoleUserSid?: string;
+  consoleUserUpn?: string;
+  consoleGroups?: string[];
 };
 
 export type Membership = {

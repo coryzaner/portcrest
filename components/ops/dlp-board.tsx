@@ -9,7 +9,7 @@ import { OpsTable } from "./ops-table";
 import { PurviewLabelPicker, PurviewLabelsPanel, type PurviewLabelOption, type PurviewPanelState } from "./purview-labels";
 
 export type DlpRuleRow = { id: string; kind: string; name: string; enabled: boolean; action: "block" | "audit"; labelName: string; labelGuid: string };
-export type DlpPolicy = { id: string; name: string; dlp: { enabled: boolean; rules: DlpRuleRow[]; encryptedContainers?: "block" | "audit" | "off" } };
+export type DlpPolicy = { id: string; name: string; dlp: { enabled: boolean; rules: DlpRuleRow[]; encryptedContainers?: "block" | "audit" | "off"; secretsPack?: boolean; piiPack?: boolean; maxFileBytes?: number } };
 export type DlpEvent = { id: string; at: string; action: string; detector: string; rule: string; path: string; sha256: string; masked: string; count: number; user: string; computer: string; serial: string };
 
 const columns: ColumnDef<DlpEvent, unknown>[] = [
@@ -38,6 +38,8 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
   const [enabled, setEnabled] = useState(current?.dlp.enabled || false);
   const [encryptedContainers, setEncryptedContainers] = useState<"block" | "audit" | "off">(current?.dlp.encryptedContainers || "audit");
   const [rules, setRules] = useState<DlpRuleRow[]>(current?.dlp.rules || []);
+  const [secretsPack, setSecretsPack] = useState(current?.dlp.secretsPack !== false);
+  const [piiPack, setPiiPack] = useState(current?.dlp.piiPack !== false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const labels: PurviewLabelOption[] = purview.labels || [];
@@ -49,11 +51,13 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
     setEnabled(next?.dlp.enabled || false);
     setEncryptedContainers(next?.dlp.encryptedContainers || "audit");
     setRules(next?.dlp.rules || []);
+    setSecretsPack(next?.dlp.secretsPack !== false);
+    setPiiPack(next?.dlp.piiPack !== false);
   }
   async function save() {
     setError("");
     setSaved(false);
-    const response = await fetch("/api/v1/dlp/save", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ tenantId, policyId, dlp: { enabled, rules, encryptedContainers } }) });
+    const response = await fetch("/api/v1/dlp/save", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ tenantId, policyId, dlp: { enabled, rules, encryptedContainers, secretsPack, piiPack } }) });
     const payload = await response.json().catch(() => ({})) as { error?: string };
     if (!response.ok) { setError(payload.error || "Could not save DLP policy."); return; }
     setSaved(true);
@@ -75,6 +79,8 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
             <select aria-label="DLP policy" value={policyId} onChange={(event) => choose(event.target.value)}>{policies.map((policy) => <option key={policy.id} value={policy.id}>{policy.name}</option>)}</select>
           </label>
           <label className="check"><input type="checkbox" aria-label="Inspect files before a USB transfer" checked={enabled} disabled={readOnly} onChange={(event) => setEnabled(event.target.checked)} /> Inspect files before a USB transfer</label>
+          <label className="check"><input type="checkbox" aria-label="Secrets pack" checked={secretsPack} disabled={readOnly} onChange={(event) => setSecretsPack(event.target.checked)} /> Secrets pack</label>
+          <label className="check"><input type="checkbox" aria-label="PII PCI HIPAA pack" checked={piiPack} disabled={readOnly} onChange={(event) => setPiiPack(event.target.checked)} /> PII / PCI / HIPAA pack</label>
         </div>
         <label className="field">RMS-encrypted Office/PDF containers
           <select aria-label="RMS-encrypted Office and PDF containers" value={encryptedContainers} disabled={readOnly} onChange={(event) => setEncryptedContainers(event.target.value === "block" || event.target.value === "off" ? event.target.value : "audit")}>

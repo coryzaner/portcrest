@@ -55,6 +55,14 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
         ) : null}
         <p><Link href={`/investigations?endpoint=${encodeURIComponent(row.id)}`}>Open the activity timeline</Link></p>
         {canAdmin ? (
+          <form method="post" action="/api/v1/endpoints/pin" className="fields">
+            <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+            <input type="hidden" name="endpointId" value={row.id} />
+            <label className="field">Endpoint uninstall PIN override<input name="pin" type="password" minLength={6} maxLength={64} autoComplete="new-password" /></label>
+            <button className="button" type="submit">Save endpoint PIN</button>
+          </form>
+        ) : null}
+        {canAdmin ? (
           <form method="post" action="/api/v1/endpoints/revoke">
             <input type="hidden" name="tenantId" value={ctx.tenant.id} />
             <input type="hidden" name="endpointId" value={row.id} />

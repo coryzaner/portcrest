@@ -8,6 +8,7 @@ import { Button } from "./ui/button";
 import { ASSIGNED_ONLY_GROUP } from "../src/policy";
 import { clampWizardStep, POLICY_WIZARD_STEPS } from "../src/policy-wizard";
 import type { AccessException, PolicyDocument, StorageAccess, USBRule } from "../src/types";
+import type { CompoundRule } from "../src/compound";
 
 function emptyPosture() {
   return { enabled: false, outdatedOs: "off" as const, outdatedAgent: "off" as const, missingAv: "off" as const, staleSignatures: "off" as const, missingEncryption: "off" as const, intuneNoncompliant: "off" as const };
@@ -20,6 +21,52 @@ function emptyInspect() {
 }
 function postureLabel(key: string) {
   return ({ outdatedOs: "Out-of-date OS", outdatedAgent: "Outdated PortCrest agent", missingAv: "Missing or disabled AV", staleSignatures: "Stale Defender or ClamAV definitions", missingEncryption: "Missing disk encryption", intuneNoncompliant: "Non-compliant Intune device" } as Record<string, string>)[key] || key;
+}
+
+function CompoundRuleBuilder({ doc, readOnly, onChange }: { doc: PolicyDocument; readOnly: boolean; onChange: (doc: PolicyDocument) => void }) {
+  const [user, setUser] = useState("");
+  const [group, setGroup] = useState("");
+  const [endpoint, setEndpoint] = useState("");
+  const [serial, setSerial] = useState("");
+  const [action, setAction] = useState("block");
+  const compound = doc.compound || { conflict: "deny-overrides" as const, rules: [] };
+  return (
+    <div className="stack">
+      <h3>Compound user, endpoint, and device rules</h3>
+      <p className="note">A compound rule matches only when every filled clause matches. Empty clauses are ignored. Deny-overrides is the default: a matching block beats a matching allow.</p>
+      <label className="field">Conflict resolution
+        <select value={compound.conflict} disabled={readOnly} onChange={(event) => onChange({ ...doc, compound: { ...compound, conflict: event.target.value === "priority" ? "priority" : "deny-overrides" } })}>
+          <option value="deny-overrides">Deny-overrides / most restrictive wins</option>
+          <option value="priority">Explicit priority order</option>
+        </select>
+      </label>
+      <div className="fields">
+        <label className="field">User UPN<input value={user} disabled={readOnly} onChange={(event) => setUser(event.target.value)} placeholder="alex@example.com" /></label>
+        <label className="field">User group ID<input value={group} disabled={readOnly} onChange={(event) => setGroup(event.target.value)} /></label>
+        <label className="field">Endpoint ID or hostname<input value={endpoint} disabled={readOnly} onChange={(event) => setEndpoint(event.target.value)} /></label>
+        <label className="field">USB serial<input value={serial} disabled={readOnly} onChange={(event) => setSerial(event.target.value)} /></label>
+        <label className="field">Action
+          <select value={action} disabled={readOnly} onChange={(event) => setAction(event.target.value)}>
+            <option value="block">Block</option>
+            <option value="allow">Allow</option>
+            <option value="audit">Audit</option>
+          </select>
+        </label>
+      </div>
+      <Button type="button" disabled={readOnly} onClick={() => {
+        const rule: CompoundRule = { id: `cmp_${Date.now()}`, action: action === "allow" || action === "audit" ? action : "block", priority: 100, comment: "", users: user ? [user] : [], userSids: [], userGroupIds: group ? [group] : [], endpointIds: endpoint ? [endpoint] : [], endpointGroupIds: [], posture: [], vendorId: "", productId: "", serial, class: serial ? "storage" : "" };
+        onChange({ ...doc, compound: { ...compound, rules: [...compound.rules, rule] } });
+      }}>Add compound rule</Button>
+      <ul className="stack p-0 m-0 list-none">
+        {compound.rules.map((rule) => (
+          <li key={rule.id} className="spread">
+            <span>{rule.action} · {rule.users.join(", ") || "any user"} · {rule.endpointIds.join(", ") || "any computer"} · {rule.serial || "any device"}</span>
+            <Button type="button" variant="outline" size="sm" disabled={readOnly} onClick={() => onChange({ ...doc, compound: { ...compound, rules: compound.rules.filter((item) => item.id !== rule.id) } })}>Remove</Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function RuleBuilder({ doc, readOnly, onChange, owner }: { doc: PolicyDocument; readOnly: boolean; onChange: (doc: PolicyDocument) => void; owner: string }) {
@@ -203,6 +250,7 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
           <h3>Device and exception rules</h3>
           <p className="note">Add peripheral rules and posture conditions here before saving. Require Approval blocks the device until a just-in-time request is approved.</p>
           <RuleBuilder doc={doc} readOnly={readOnly} onChange={setDoc} owner={owner} />
+          <CompoundRuleBuilder doc={doc} readOnly={readOnly} onChange={setDoc} />
           <h3>Endpoint posture</h3>
           <label className="check"><input type="checkbox" checked={Boolean(doc.posture?.enabled)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), enabled: event.target.checked } })} /> Restrict removable media when posture checks fail</label>
           {(["outdatedOs", "outdatedAgent", "missingAv", "staleSignatures", "missingEncryption", "intuneNoncompliant"] as const).map((key) => (
@@ -232,6 +280,17 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
         <section className="card stack">
           <label className="check"><input type="checkbox" checked={Boolean(doc.scan.forceBeforeMount)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, scan: { ...doc.scan, forceBeforeMount: event.target.checked } })} /> Require an antivirus scan before a USB drive is mounted</label>
           <label className="check"><input type="checkbox" checked={doc.dlp.enabled} disabled={readOnly} onChange={(event) => setDoc({ ...doc, dlp: { ...doc.dlp, enabled: event.target.checked } })} /> Inspect files with DLP before a USB transfer</label>
+          <label className="check"><input type="checkbox" checked={doc.dlp.secretsPack !== false} disabled={readOnly} onChange={(event) => setDoc({ ...doc, dlp: { ...doc.dlp, secretsPack: event.target.checked } })} /> Secrets pack (cloud keys, tokens, private keys, JWTs, database URLs)</label>
+          <label className="check"><input type="checkbox" checked={doc.dlp.piiPack !== false} disabled={readOnly} onChange={(event) => setDoc({ ...doc, dlp: { ...doc.dlp, piiPack: event.target.checked } })} /> PII / PCI / HIPAA pack (cards with Luhn, IBAN with mod-97, SSN, passport, license, MRN, date of birth)</label>
+          <label className="check"><input type="checkbox" checked={Boolean(doc.removable.requireEncryption)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, removable: { ...doc.removable, requireEncryption: event.target.checked } })} /> Require BitLocker To Go, LUKS, or hardware-encrypted removable storage</label>
+          <label className="field">Unencrypted drive
+            <select value={doc.removable.unencryptedAction || "block"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, removable: { ...doc.removable, unencryptedAction: event.target.value === "readOnly" ? "readOnly" : "block" } })}>
+              <option value="block">Block writes and reads</option>
+              <option value="readOnly">Allow read-only</option>
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={Boolean(doc.forensics?.enabled)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, forensics: { ...(doc.forensics || { enabled: false, shadowCopy: false, maxFileBytes: 8 << 20, retentionFiles: 200, retentionBytes: 64 << 20 }), enabled: event.target.checked } })} /> Log SHA-256, filename, size, user, serial, and time for files written to allowed removable media</label>
+          <label className="check"><input type="checkbox" checked={Boolean(doc.forensics?.shadowCopy)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, forensics: { ...(doc.forensics || { enabled: false, shadowCopy: false, maxFileBytes: 8 << 20, retentionFiles: 200, retentionBytes: 64 << 20 }), shadowCopy: event.target.checked } })} /> Keep a bounded local shadow copy</label>
           <label className="field">Magic-byte file type check
             <select value={doc.inspect?.magicBytes || "off"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, inspect: { ...(doc.inspect || emptyInspect()), magicBytes: event.target.value as "off" | "audit" | "block" } })}>
               <option value="off">Off</option>

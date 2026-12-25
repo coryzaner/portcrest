@@ -26,10 +26,11 @@ type Rule struct {
 }
 
 type Removable struct {
-	BlockExecution    bool   `json:"blockExecution"`
-	ReadOnly          bool   `json:"readOnly"`
-	RequireEncryption bool   `json:"requireEncryption"`
-	EncryptionUnknown string `json:"encryptionUnknown"`
+	BlockExecution     bool   `json:"blockExecution"`
+	ReadOnly           bool   `json:"readOnly"`
+	RequireEncryption  bool   `json:"requireEncryption"`
+	EncryptionUnknown  string `json:"encryptionUnknown"`
+	UnencryptedAction  string `json:"unencryptedAction,omitempty"`
 }
 
 type Channels struct {
@@ -114,6 +115,17 @@ type DlpSettings struct {
 	Enabled             bool      `json:"enabled"`
 	Rules               []DlpRule `json:"rules"`
 	EncryptedContainers string    `json:"encryptedContainers,omitempty"`
+	SecretsPack         bool      `json:"secretsPack,omitempty"`
+	PiiPack             bool      `json:"piiPack,omitempty"`
+	MaxFileBytes        int       `json:"maxFileBytes,omitempty"`
+}
+
+type ForensicsSettings struct {
+	Enabled        bool  `json:"enabled"`
+	ShadowCopy     bool  `json:"shadowCopy"`
+	MaxFileBytes   int64 `json:"maxFileBytes"`
+	RetentionFiles int   `json:"retentionFiles"`
+	RetentionBytes int64 `json:"retentionBytes"`
 }
 
 type USB struct {
@@ -137,8 +149,10 @@ type Document struct {
 	Scan           ScanSettings    `json:"scan"`
 	ScanExceptions []ScanException `json:"scanExceptions,omitempty"`
 	DLP            DlpSettings     `json:"dlp,omitempty"`
-	Risk           RiskPolicy      `json:"risk"`
-	Inspect        InspectSettings `json:"inspect,omitempty"`
+	Risk           RiskPolicy        `json:"risk"`
+	Inspect        InspectSettings   `json:"inspect,omitempty"`
+	Compound       CompoundPolicy    `json:"compound,omitempty"`
+	Forensics      ForensicsSettings `json:"forensics,omitempty"`
 }
 
 type InspectSettings struct {
@@ -176,9 +190,14 @@ type Grant struct {
 	SubjectSID string `json:"subjectSid"`
 	Access     string `json:"access"`
 	Token      string `json:"token,omitempty"`
+	BreakGlass bool   `json:"breakGlass,omitempty"`
 }
 
 func Evaluate(doc Document, input Device) Decision {
+	return EvaluateWith(doc, input, CompoundContext{})
+}
+
+func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 	device := normDevice(input)
 	removable := doc.Removable
 	var best int
@@ -241,6 +260,9 @@ func Evaluate(doc Document, input Device) Decision {
 		decision = Decision{Action: channel, Reason: "channel policy"}
 	} else {
 		decision = Decision{Action: Allow, Reason: "default allow"}
+	}
+	if compound, ok := EvaluateCompound(doc.Compound, device, ctx); ok {
+		decision = compound
 	}
 	return withRemovable(removable, device, decision)
 }
@@ -305,7 +327,12 @@ func withRemovable(removable Removable, device Device, decision Decision) Decisi
 	}
 	if removable.RequireEncryption {
 		if device.Encrypted != nil && !*device.Encrypted {
-			return Decision{Action: Block, RuleID: decision.RuleID, NoExec: removable.BlockExecution, Reason: "encryption required"}
+			if strings.EqualFold(removable.UnencryptedAction, "readOnly") {
+				decision.ReadOnly = true
+				decision.Reason = "encryption required; write denied"
+			} else {
+				return Decision{Action: Block, RuleID: decision.RuleID, NoExec: removable.BlockExecution, Reason: "encryption required"}
+			}
 		}
 		if device.Encrypted == nil {
 			if strings.EqualFold(removable.EncryptionUnknown, "block") {

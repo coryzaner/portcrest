@@ -14,6 +14,7 @@ import type {
   StoredPolicy,
   USBRule,
 } from "./types.js";
+import { compoundError, emptyCompound, evaluateCompound, normalizeCompound, type CompoundEndpoint, type CompoundUser } from "./compound.js";
 
 const ACTIONS = new Set<Action>(["allow", "block", "audit"]);
 
@@ -41,13 +42,15 @@ export function emptyPolicy(): PolicyDocument {
     catalog: [],
     scan: { maxSignatureAgeHours: 72, yaraEnabled: false, yaraRules: "", forceBeforeMount: false },
     scanExceptions: [],
-    dlp: { enabled: false, rules: defaultDlpRules(), encryptedContainers: "audit" },
+    dlp: { enabled: false, rules: defaultDlpRules(), encryptedContainers: "audit", secretsPack: true, piiPack: true, maxFileBytes: 2 << 20 },
     scope: { kind: "all", groupIds: [] },
     jit: { enabled: true, maxMinutes: 240, approverGroupId: "", approval: "security" },
     risk: { enabled: false, blockUserRiskAt: "high", blockNoncompliantDevice: false, unknownRisk: "readOnly" },
     posture: { enabled: false, outdatedOs: "off", outdatedAgent: "off", missingAv: "off", staleSignatures: "off", missingEncryption: "off", intuneNoncompliant: "off" },
     review: { required: false, cadenceDays: 0, reviewerRole: "approver", owner: "" },
     inspect: { magicBytes: "off", authenticode: "off", trustedPublishers: [] },
+    compound: emptyCompound(),
+    forensics: { enabled: false, shadowCopy: false, maxFileBytes: 8 << 20, retentionFiles: 200, retentionBytes: 64 << 20 },
   };
 }
 
@@ -138,7 +141,8 @@ function channelDefault(doc: PolicyDocument, className: string): Action | undefi
 
 type LoosePolicy = {
   usb?: { defaultAction?: string; rules?: USBRule[] };
-  removable?: { blockExecution?: boolean; readOnly?: boolean; requireEncryption?: boolean; encryptionUnknown?: "readOnly" | "block" };
+  removable?: { blockExecution?: boolean; readOnly?: boolean; requireEncryption?: boolean; encryptionUnknown?: "readOnly" | "block"; unencryptedAction?: "block" | "readOnly" };
+  compound?: PolicyDocument["compound"];
   channels?: Partial<PolicyDocument["channels"]>;
 };
 
@@ -150,6 +154,9 @@ function withRemovable(removable: PolicyDocument["removable"], device: Device, d
   const next = { ...decision };
   if (removable.requireEncryption) {
     if (device.encrypted === false) {
+      if (removable.unencryptedAction === "readOnly") {
+        return { action: decision.action, ruleId: decision.ruleId, readOnly: true, noExec: removable.blockExecution, reason: "encryption required; write denied" };
+      }
       return { action: "block", ruleId: decision.ruleId, readOnly: false, noExec: removable.blockExecution, reason: "encryption required" };
     }
     if (device.encrypted === undefined || device.encrypted === null) {
@@ -166,7 +173,7 @@ function withRemovable(removable: PolicyDocument["removable"], device: Device, d
 }
 
 /** Fail closed. More specific USB rules win. Equal specificity: block beats audit beats allow. Omitted booleans stay false so this matches the Go agent. */
-export function evaluate(policy: LoosePolicy, input: Device): Decision {
+export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: CompoundUser; endpoint?: CompoundEndpoint }): Decision {
   const device = normDevice(input);
   const rules = policy.usb?.rules ?? [];
   const removable = {
@@ -174,6 +181,7 @@ export function evaluate(policy: LoosePolicy, input: Device): Decision {
     readOnly: policy.removable?.readOnly ?? false,
     requireEncryption: policy.removable?.requireEncryption ?? false,
     encryptionUnknown: policy.removable?.encryptionUnknown === "block" ? "block" as const : "readOnly" as const,
+    unencryptedAction: policy.removable?.unencryptedAction === "readOnly" ? "readOnly" as const : "block" as const,
   };
   const channels = {
     printer: policy.channels?.printer ?? "",
@@ -242,6 +250,8 @@ export function evaluate(policy: LoosePolicy, input: Device): Decision {
       ? { action: channel, ruleId: "", readOnly: false, noExec: false, reason: "channel policy" }
       : { action: "allow", ruleId: "", readOnly: false, noExec: false, reason: "default allow" };
   }
+  const compound = evaluateCompound((policy as PolicyDocument).compound, device, context?.user, context?.endpoint);
+  if (compound) decision = compound;
   return withRemovable(removable, device, decision);
 }
 
@@ -258,6 +268,7 @@ export function completePolicy(input: Partial<PolicyDocument> | undefined): Poli
       readOnly: input.removable?.readOnly ?? false,
       requireEncryption: input.removable?.requireEncryption ?? false,
       encryptionUnknown: input.removable?.encryptionUnknown === "block" ? "block" : "readOnly",
+      unencryptedAction: input.removable?.unencryptedAction === "readOnly" ? "readOnly" : "block",
     },
     channels: {
       printer: normAction(input.channels?.printer || base.channels.printer),
@@ -321,7 +332,25 @@ export function completePolicy(input: Partial<PolicyDocument> | undefined): Poli
       authenticode: knownInspect(input.inspect?.authenticode),
       trustedPublishers: Array.isArray(input.inspect?.trustedPublishers) ? input.inspect.trustedPublishers.map((item) => String(item).slice(0, 120)).filter(Boolean).slice(0, 40) : [],
     },
+    compound: normalizeCompound(input.compound),
+    forensics: {
+      enabled: Boolean(input.forensics?.enabled),
+      shadowCopy: Boolean(input.forensics?.shadowCopy),
+      maxFileBytes: clampBytes(input.forensics?.maxFileBytes, 8 << 20, 32 << 20),
+      retentionFiles: clampCount(input.forensics?.retentionFiles, 200, 2000),
+      retentionBytes: clampBytes(input.forensics?.retentionBytes, 64 << 20, 256 << 20),
+    },
   };
+}
+
+function clampBytes(value: number | undefined, fallback: number, max: number): number {
+  if (!Number.isFinite(value) || !value || value < 1024) return fallback;
+  return Math.min(Math.round(value), max);
+}
+
+function clampCount(value: number | undefined, fallback: number, max: number): number {
+  if (!Number.isFinite(value) || !value || value < 1) return fallback;
+  return Math.min(Math.round(value), max);
 }
 
 function knownPosture(value: string | undefined): "off" | "block" | "read" {
@@ -562,10 +591,10 @@ export function validateDocument(document: PolicyDocument): string | null {
   if (document.dlp.encryptedContainers && !["block", "audit", "off"].includes(document.dlp.encryptedContainers)) {
     return "Encrypted containers are blocked, audited, or left alone.";
   }
-  return null;
+  return compoundError(document.compound);
 }
 
-const DLP_KINDS = new Set(["purview-label", "credit-card", "password", "private-key", "aws-token", "github-token", "api-token", "ssn", "email"]);
+const DLP_KINDS = new Set(["purview-label", "credit-card", "password", "private-key", "aws-token", "github-token", "api-token", "ssn", "email", "gcp-token", "azure-token", "gitlab-token", "slack-token", "stripe-token", "jwt", "db-connection", "iban", "passport", "drivers-license", "mrn", "dob"]);
 
 export function defaultDlpRules(): DlpRule[] {
   const rule = (id: string, kind: DlpRule["kind"], name: string, action: DlpRule["action"], labelName = "", labelGuid = ""): DlpRule => ({ id, kind, name, action, enabled: true, labelName, labelGuid });
@@ -580,6 +609,18 @@ export function defaultDlpRules(): DlpRule[] {
     rule("dlp_api", "api-token", "API token", "audit"),
     rule("dlp_password", "password", "Password", "audit"),
     rule("dlp_email", "email", "Email address", "audit"),
+    rule("dlp_gcp", "gcp-token", "Google Cloud API key", "block"),
+    rule("dlp_azure", "azure-token", "Azure storage or service bus key", "block"),
+    rule("dlp_gitlab", "gitlab-token", "GitLab token", "block"),
+    rule("dlp_slack", "slack-token", "Slack token", "block"),
+    rule("dlp_stripe", "stripe-token", "Stripe live key", "block"),
+    rule("dlp_jwt", "jwt", "JSON Web Token", "audit"),
+    rule("dlp_db", "db-connection", "Database connection string", "block"),
+    rule("dlp_iban", "iban", "IBAN", "block"),
+    rule("dlp_passport", "passport", "US passport number", "block"),
+    rule("dlp_dl", "drivers-license", "Driver license number", "audit"),
+    rule("dlp_mrn", "mrn", "Medical record number", "block"),
+    rule("dlp_dob", "dob", "Date of birth", "audit"),
   ];
 }
 
@@ -616,7 +657,19 @@ function normalizeScanException(item: ScanException): ScanException {
 function normalizeDlp(input: DlpSettings | undefined, base: DlpSettings): DlpSettings {
   const rules = Array.isArray(input?.rules) && input.rules.length ? input.rules.map(normalizeDlpRule) : base.rules;
   const encrypted = input?.encryptedContainers === "block" || input?.encryptedContainers === "off" ? input.encryptedContainers : "audit";
-  return { enabled: Boolean(input?.enabled), rules, encryptedContainers: encrypted };
+  const secretsPack = input?.secretsPack !== false;
+  const piiPack = input?.piiPack !== false;
+  const maxFileBytes = clampBytes(input?.maxFileBytes, 2 << 20, 8 << 20);
+  const packed = rules.map((rule) => {
+    if (!secretsPack && ["aws-token", "github-token", "api-token", "private-key", "password", "gcp-token", "azure-token", "gitlab-token", "slack-token", "stripe-token", "jwt", "db-connection"].includes(rule.kind)) {
+      return { ...rule, enabled: false };
+    }
+    if (!piiPack && ["credit-card", "ssn", "email", "iban", "passport", "drivers-license", "mrn", "dob"].includes(rule.kind)) {
+      return { ...rule, enabled: false };
+    }
+    return rule;
+  });
+  return { enabled: Boolean(input?.enabled), rules: packed, encryptedContainers: encrypted, secretsPack, piiPack, maxFileBytes };
 }
 
 function normalizeDlpRule(rule: DlpRule): DlpRule {

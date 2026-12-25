@@ -35,6 +35,7 @@ type Request struct {
 	Code       string `json:"code,omitempty"`
 	SubjectUPN string `json:"subjectUpn,omitempty"`
 	SubjectSID string `json:"subjectSid,omitempty"`
+	PIN        string `json:"pin,omitempty"`
 }
 
 // TrayEvent is a recent USB decision the endpoint UI can show. It never carries secrets.

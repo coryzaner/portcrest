@@ -40,6 +40,10 @@ func (e *linuxEnforcer) SetAccess(subjects []policy.AccessUser, endpointID, host
 	e.opts.Scanner = NewLiveScanner(scan)
 }
 
+func (e *linuxEnforcer) SetEndpointGroups(ids []string) {
+	e.opts.EndpointGroups = append([]string{}, ids...)
+}
+
 func (e *linuxEnforcer) Scan() ([]Observed, error) {
 	devices, err := ScanSysfs(e.sysfs)
 	if err != nil {

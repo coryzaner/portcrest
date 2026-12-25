@@ -59,6 +59,7 @@ var (
 	wndProcRef = syscall.NewCallback(wndproc)
 	latest     tray.View
 	lastBlockKey string
+	encryptionPrompt bool
 )
 
 type point struct{ x, y int32 }
@@ -164,7 +165,12 @@ func notifyBlocked(view tray.View) {
 	}
 	lastBlockKey = key
 	title, detail := tray.BlockNotice(event)
-	copyInfo(title, detail+". Click to request access.")
+	encryptionPrompt = tray.EncryptionRestricted(event.Reason)
+	if encryptionPrompt {
+		copyInfo(title, detail+" Click to open BitLocker To Go.")
+	} else {
+		copyInfo(title, detail+". Click to request access.")
+	}
 	nid.flags = nifMessage | nifIcon | nifTip | nifInfo
 	nid.infoFlags = niifWarning
 	call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
@@ -239,6 +245,11 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 		case wmRButtonUp:
 			showMenu()
 		case ninBalloonUserClick:
+			if encryptionPrompt {
+				openBitLockerToGo()
+				encryptionPrompt = false
+				return 0
+			}
 			showMainWindow()
 			openRequestWizard()
 		}
@@ -367,6 +378,13 @@ func itoa(value uint32) string {
 		value /= 10
 	}
 	return string(buf[i:])
+}
+
+func openBitLockerToGo() {
+	// Fixed Windows UI. No user-controlled strings are passed to the shell.
+	control, _ := windows.UTF16PtrFromString("control.exe")
+	args, _ := windows.UTF16PtrFromString("/name Microsoft.BitLockerDriveEncryption")
+	_, _, _ = shell32.NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(w("open"))), uintptr(unsafe.Pointer(control)), uintptr(unsafe.Pointer(args)), 0, 1)
 }
 
 func readConsoleURL() string {

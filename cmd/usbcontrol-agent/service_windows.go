@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"golang.org/x/sys/windows/svc"
+	"usbcontrol.dev/agent/internal/agent"
 )
 
 func runService(args []string) error {
@@ -43,7 +44,16 @@ func (m *agentService) Execute(_ []string, requests <-chan svc.ChangeRequest, st
 			switch req.Cmd {
 			case svc.Interrogate:
 				status <- req.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+			case svc.Stop:
+				if !agent.StopAuthorized(dataDirFromArgs(m.args)) {
+					status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+					continue
+				}
+				status <- svc.Status{State: svc.StopPending}
+				cancel()
+				<-done
+				return false, 0
+			case svc.Shutdown:
 				status <- svc.Status{State: svc.StopPending}
 				cancel()
 				<-done

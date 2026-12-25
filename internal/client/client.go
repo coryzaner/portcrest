@@ -28,6 +28,25 @@ func machineID() string {
 	return platform.MachineID()
 }
 
+func firstConsoleUser() (policy.AccessUser, bool) {
+	for _, user := range platform.ReadSessions() {
+		if user.Locked || (user.UPN == "" && user.SID == "") {
+			continue
+		}
+		return user, true
+	}
+	return policy.AccessUser{}, false
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 type Client struct {
 	Server      string
 	Token       string
@@ -36,6 +55,9 @@ type Client struct {
 	CertPEM     string
 	KeyPEM      string
 	SystemRoots bool
+	EndpointID  string
+	DataDir     string
+	DeviceKey   DeviceKey
 }
 
 type Enrolled struct {
@@ -94,10 +116,12 @@ type PolicyBundle struct {
 	PolicyName     string
 	Signatures     *SignatureNotice
 	YaraSignatures *SignatureNotice
-	Update         *UpdateManifest
-	Signed         string
-	Signature      []byte
-	SigningKey     []byte
+	Update           *UpdateManifest
+	UninstallPINHash  string
+	EndpointGroupIDs  []string
+	Signed            string
+	Signature         []byte
+	SigningKey        []byte
 }
 
 type HeartbeatResult struct {
@@ -129,10 +153,18 @@ func (c *Client) Enroll(hostname, osName, osVersion, agentVersion string) (Enrol
 	if err != nil {
 		return Enrolled{}, err
 	}
+	devicePublic := ""
+	if c.DataDir != "" {
+		if key, keyErr := LoadOrCreateDeviceKey(c.DataDir); keyErr == nil {
+			c.DeviceKey = key
+			devicePublic = PublicKeyString(key)
+		}
+	}
 	body, _ := json.Marshal(map[string]string{
 		"hostname": hostname, "os": osName, "osVersion": osVersion, "agentVersion": agentVersion,
 		"machineId": machineID(),
 		"csrPem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
+		"devicePublicKey": devicePublic,
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/enroll", body, false)
 	if err != nil {
@@ -172,8 +204,9 @@ type ConsoleSession struct {
 	Name     string `json:"name"`
 	ObjectID string `json:"objectId"`
 	Source   string `json:"source"`
-	Locked   bool   `json:"locked"`
-	Active   bool   `json:"active"`
+	Locked   bool     `json:"locked"`
+	Active   bool     `json:"active"`
+	GroupIDs []string `json:"groupIds,omitempty"`
 }
 
 func (c *Client) Policy() (policy.Document, []policy.Grant, error) {
@@ -215,11 +248,13 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		Grants         []policy.Grant      `json:"grants"`
 		Subjects       []policy.AccessUser `json:"subjects"`
 		Compliance     string              `json:"compliance"`
-		PolicyID       string              `json:"policyId"`
-		PolicyName     string              `json:"policyName"`
-		Signatures     *SignatureNotice    `json:"signatures"`
-		YaraSignatures *SignatureNotice    `json:"yaraSignatures"`
-		Update         *UpdateManifest     `json:"update"`
+		PolicyID         string              `json:"policyId"`
+		PolicyName       string              `json:"policyName"`
+		Signatures       *SignatureNotice    `json:"signatures"`
+		YaraSignatures   *SignatureNotice    `json:"yaraSignatures"`
+		Update           *UpdateManifest     `json:"update"`
+		UninstallPINHash  string              `json:"uninstallPinHash"`
+		EndpointGroupIDs  []string            `json:"endpointGroupIds"`
 	}
 	if err := json.Unmarshal([]byte(payload.Signed), &signed); err != nil {
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
@@ -233,6 +268,7 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		Policy: signed.Policy, Grants: signed.Grants, Subjects: signed.Subjects, Compliance: signed.Compliance,
 		PolicyID: signed.PolicyID, PolicyName: signed.PolicyName,
 		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures, Update: signed.Update,
+		UninstallPINHash: signed.UninstallPINHash, EndpointGroupIDs: signed.EndpointGroupIDs,
 		Signed: payload.Signed, Signature: signature, SigningKey: key,
 	}, nil
 }
@@ -311,6 +347,16 @@ func (c *Client) Heartbeat(version, entraDeviceID string, adGroups []string, rep
 
 func (c *Client) HeartbeatUpdate(version, entraDeviceID string, adGroups []string, reportGroups bool, applied *AppliedPolicy) (HeartbeatResult, error) {
 	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID, "machineId": machineID()}
+	if user, ok := firstConsoleUser(); ok {
+		payload["consoleUser"] = firstNonEmpty(user.UPN, user.Name, user.SID)
+		payload["userSid"] = user.SID
+		payload["userUpn"] = user.UPN
+		if groups, reported := platform.DomainGroups(); reported {
+			payload["groupIds"] = groups
+		} else if len(user.GroupIDs) > 0 {
+			payload["groupIds"] = user.GroupIDs
+		}
+	}
 	if reportGroups {
 		if adGroups == nil {
 			adGroups = []string{}
@@ -413,6 +459,27 @@ func (c *Client) ReportUnlock(code string, device policy.Device) error {
 		return fmt.Errorf("%s", payload.Error)
 	}
 	return nil
+}
+
+func (c *Client) ReportBreakGlass(code string) error {
+	body, _ := json.Marshal(map[string]string{"code": code})
+	_, err := c.do(http.MethodPost, "/api/v1/agent/breakglass", body, true)
+	return err
+}
+
+func (c *Client) ReportForensics(records []map[string]any) error {
+	if len(records) == 0 {
+		return nil
+	}
+	body, _ := json.Marshal(map[string]any{"records": records})
+	_, err := c.do(http.MethodPost, "/api/v1/agent/forensics", body, true)
+	return err
+}
+
+func (c *Client) ReportTamper(pin string) error {
+	body, _ := json.Marshal(map[string]string{"pin": pin})
+	_, err := c.do(http.MethodPost, "/api/v1/agent/tamper", body, true)
+	return err
 }
 
 func (c *Client) refresh() error {
@@ -519,6 +586,16 @@ func (c *Client) doOnce(method, path string, body []byte, clientCert bool, retri
 	}
 	if c.Token != "" {
 		request.Header.Set("authorization", "Bearer "+c.Token)
+	}
+	if len(c.DeviceKey.Private) == ed25519.PrivateKeySize && c.EndpointID != "" {
+		if headers, signErr := SignDeviceRequest(c.DeviceKey, method, c.Server+path, body, c.EndpointID, time.Now().UTC()); signErr == nil {
+			for key, value := range headers {
+				request.Header.Set(key, value)
+			}
+		}
+	}
+	if !clientCert {
+		// Device-key auth is accepted on the public HTTPS port. mTLS stays required on :8443.
 	}
 	timeout := 20 * time.Second
 	if limit > 1<<20 {

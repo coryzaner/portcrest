@@ -53,11 +53,11 @@ func TestWindowsPathFindingBlocksRelease(t *testing.T) {
 		}
 		return os.Stat(path)
 	}
-	inspectContent = func(path string, rules []dlp.Rule, magicBytes, authenticode string) ([]dlp.Finding, error) {
+	inspectContent = func(path string, rules []dlp.Rule, magicBytes, authenticode string, maxBytes int) ([]dlp.Finding, error) {
 		if path == `E:\` {
-			return dlp.InspectConfigured(dir, rules, magicBytes, authenticode)
+			return dlp.InspectConfiguredLimit(dir, rules, magicBytes, authenticode, maxBytes)
 		}
-		return dlp.InspectConfigured(path, rules, magicBytes, authenticode)
+		return dlp.InspectConfiguredLimit(path, rules, magicBytes, authenticode, maxBytes)
 	}
 	doc := policy.Document{DLP: policy.DlpSettings{Enabled: true, Rules: []policy.DlpRule{{Kind: "credit-card", Enabled: true, Action: "block", Name: "Credit card"}}}}
 	device := Observed{Class: "storage", VendorID: "0b0d", ProductID: "5501", Serial: "WIN-1", Mount: `E:\`}

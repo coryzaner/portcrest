@@ -51,6 +51,17 @@ func InspectPath(path string, rules []Rule) ([]Finding, error) {
 }
 
 func InspectConfigured(path string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
+	return InspectConfiguredLimit(path, rules, magicBytes, authenticode, maxRead)
+}
+
+func InspectConfiguredLimit(path string, rules []Rule, magicBytes, authenticode string, maxBytes int) ([]Finding, error) {
+	limit := int64(maxBytes)
+	if limit <= 0 {
+		limit = maxRead
+	}
+	if limit > 8<<20 {
+		limit = 8 << 20
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -62,9 +73,9 @@ func InspectConfigured(path string, rules []Rule, magicBytes, authenticode strin
 		return nil, nil
 	}
 	if info.IsDir() {
-		return walk(path, rules, magicBytes, authenticode)
+		return walk(path, rules, magicBytes, authenticode, limit)
 	}
-	return inspectFile(path, rules, magicBytes, authenticode)
+	return inspectFile(path, rules, magicBytes, authenticode, limit)
 }
 
 func inspectAction(value string) string {
@@ -76,7 +87,7 @@ func inspectAction(value string) string {
 	}
 }
 
-func walk(root string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
+func walk(root string, rules []Rule, magicBytes, authenticode string, limit int64) ([]Finding, error) {
 	var out []Finding
 	count := 0
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
@@ -96,7 +107,7 @@ func walk(root string, rules []Rule, magicBytes, authenticode string) ([]Finding
 			return filepath.SkipAll
 		}
 		count++
-		found, err := inspectFile(path, rules, magicBytes, authenticode)
+		found, err := inspectFile(path, rules, magicBytes, authenticode, limit)
 		if err != nil {
 			return err
 		}
@@ -106,12 +117,12 @@ func walk(root string, rules []Rule, magicBytes, authenticode string) ([]Finding
 	return out, err
 }
 
-func inspectFile(path string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
+func inspectFile(path string, rules []Rule, magicBytes, authenticode string, limit int64) ([]Finding, error) {
 	sum, err := hashFile(path)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := readPrefix(path, maxRead)
+	raw, err := readPrefix(path, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -14,8 +14,8 @@ import (
 var AuditSink func(Event)
 
 var statContent = os.Stat
-var inspectContent = func(path string, rules []dlp.Rule, magicBytes, authenticode string) ([]dlp.Finding, error) {
-	return dlp.InspectConfigured(path, rules, magicBytes, authenticode)
+var inspectContent = func(path string, rules []dlp.Rule, magicBytes, authenticode string, maxBytes int) ([]dlp.Finding, error) {
+	return dlp.InspectConfiguredLimit(path, rules, magicBytes, authenticode, maxBytes)
 }
 
 func storageReleased(doc policy.Document, device Observed, users []policy.AccessUser, scanner Scanner, mode string, maxAge time.Duration, runner Runner, now time.Time) bool {
@@ -150,7 +150,7 @@ func dlpAllows(doc policy.Document, device Observed, users []policy.AccessUser) 
 	}
 	blocked := false
 	for _, path := range paths {
-		findings, err := inspectContent(path, rules, doc.Inspect.MagicBytes, doc.Inspect.Authenticode)
+		findings, err := inspectContent(path, rules, doc.Inspect.MagicBytes, doc.Inspect.Authenticode, doc.DLP.MaxFileBytes)
 		if err != nil {
 			return false
 		}

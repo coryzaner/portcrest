@@ -1,0 +1,12 @@
+# Lab override. Keep this file compatible with a cloudflared sidecar:
+# publish nothing extra, and let the tunnel reach the console on 3000.
+# Copy to compose.override.yaml.local if you need machine-specific ports.
+services:
+  console:
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:8444:8444"
+  caddy:
+    ports: []

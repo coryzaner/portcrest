@@ -18,6 +18,10 @@ type accessSetter interface {
 	SetAccess(subjects []policy.AccessUser, endpointID, hostname, keyboard, compliance string, scan policy.ScanSettings)
 }
 
+type groupSetter interface {
+	SetEndpointGroups(ids []string)
+}
+
 func RunOnce(dir string, enforcer platform.Enforcer) error {
 	scan.SetActiveSignatureDir(scan.ResolveSignatureDir(dir))
 	detach := client.AttachSurface(dir)
@@ -30,7 +34,10 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		return err
 	}
 	state.LocalGrants = KeepLocalGrants(state, time.Now().UTC())
-	remote := clientFrom(state)
+	if BreakGlassActive(state, time.Now().UTC()) {
+		state.LocalGrants = append(state.LocalGrants, BreakGlassGrant(state.BreakGlassUntil, ""))
+	}
+	remote := clientFrom(dir, state)
 	pinned := decodeKey(state.SigningKey)
 	doc := policy.Document{}
 	var grants []policy.Grant
@@ -48,6 +55,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	subjects := platform.BindSubjects(local, saved)
 	host, _ := os.Hostname()
 	prepare(enforcer, subjects, state.EndpointID, host, keyboard, compliance, doc.Scan)
+	prepareGroups(enforcer, state.EndpointGroupIDs)
 	devices, err := enforcer.Scan()
 	if err != nil {
 		return err
@@ -64,6 +72,12 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		compliance = bundle.Compliance
 		state.Policy = bundle.Policy
 		state.Grants = bundle.Grants
+		if bundle.UninstallPINHash != "" {
+			state.UninstallPINHash = bundle.UninstallPINHash
+		}
+		if len(bundle.EndpointGroupIDs) > 0 {
+			state.EndpointGroupIDs = append([]string{}, bundle.EndpointGroupIDs...)
+		}
 		if state.SigningKey == "" {
 			state.SigningKey = base64.StdEncoding.EncodeToString(bundle.SigningKey)
 		}
@@ -84,6 +98,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		_ = Save(dir, state)
 		_ = SealCache(dir, bundle.Signed, bundle.Signature)
 		prepare(enforcer, subjects, state.EndpointID, host, keyboard, compliance, doc.Scan)
+		prepareGroups(enforcer, state.EndpointGroupIDs)
 		devices, err = enforcer.Scan()
 		if err != nil {
 			return err
@@ -93,7 +108,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		}
 	}
 	now := time.Now().UTC()
-	computer := policy.AccessComputer{EndpointID: state.EndpointID, Hostname: host, Compliance: compliance}
+	computer := policy.AccessComputer{EndpointID: state.EndpointID, Hostname: host, Compliance: compliance, GroupIDs: state.EndpointGroupIDs}
 	spool := OpenSpool(dir)
 	var events []client.Event
 	combined := append(platform.EventsOnChange(platform.EventsFrom(doc, grants, devices, now, subjects, computer)), extra...)
@@ -135,6 +150,10 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	if len(usage) > 0 {
 		_ = remote.Usage(usage)
 	}
+	if records := captureForensics(dir, doc, devices, subjects, grants, computer, now); len(records) > 0 {
+		_ = remote.ReportForensics(records)
+	}
+	flushBreakGlass(dir, &state, remote)
 	groups, reportGroups := platform.DomainGroups()
 	applied := appliedFrom(state)
 	update := LoadUpdateStatus(dir)
@@ -180,6 +199,12 @@ func prepare(enforcer platform.Enforcer, subjects []policy.AccessUser, endpointI
 	}
 }
 
+func prepareGroups(enforcer platform.Enforcer, groups []string) {
+	if setter, ok := enforcer.(groupSetter); ok {
+		setter.SetEndpointGroups(groups)
+	}
+}
+
 func appliedFrom(state State) *client.AppliedPolicy {
 	if state.AppliedPolicyHash == "" {
 		return nil
@@ -216,7 +241,7 @@ func flushSpool(spool *Spool, remote interface {
 func consoleSessions(users []policy.AccessUser) []client.ConsoleSession {
 	out := make([]client.ConsoleSession, 0, len(users))
 	for _, user := range users {
-		out = append(out, client.ConsoleSession{UPN: user.UPN, SID: user.SID, Name: user.Name, ObjectID: user.ObjectID, Source: "console", Locked: user.Locked, Active: !user.Locked})
+		out = append(out, client.ConsoleSession{UPN: user.UPN, SID: user.SID, Name: user.Name, ObjectID: user.ObjectID, Source: "console", Locked: user.Locked, Active: !user.Locked, GroupIDs: user.GroupIDs})
 	}
 	return out
 }

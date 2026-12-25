@@ -137,6 +137,13 @@ func applyEncryption(doc Document, decision StorageDecision, device Device) Stor
 		return decision
 	}
 	if device.Encrypted != nil && !*device.Encrypted {
+		if strings.EqualFold(doc.Removable.UnencryptedAction, "readOnly") {
+			if decision.Access == LevelWrite {
+				decision.Access = LevelRead
+			}
+			decision.Reason = "encryption required; write denied"
+			return decision
+		}
 		return StorageDecision{Access: LevelBlock, Tier: decision.Tier, Reason: "encryption required", ExceptionID: decision.ExceptionID, Scan: "skip"}
 	}
 	if device.Encrypted == nil {

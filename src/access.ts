@@ -39,6 +39,7 @@ export type StorageGrant = {
   serial?: string;
   access?: string;
   expiresAt: string;
+  breakGlass?: boolean;
 };
 
 const SERIAL = /^[A-Za-z0-9._-]{1,64}$/;
@@ -232,8 +233,9 @@ function matchingGrant(grants: StorageGrant[], user: StorageUser, device: Storag
     if (!Number.isFinite(expiry) || expiry <= now) return false;
     const upn = (grant.upn || "").trim().toLowerCase();
     const sid = (grant.sid || "").trim().toLowerCase();
-    if (!upn && !sid) return false;
-    const sameUser = (upn && upn === user.upn.toLowerCase()) || (sid && sid === user.sid.toLowerCase());
+    const breakGlass = Boolean(grant.breakGlass) || grant.id === "break-glass" || upn === "*";
+    if (!breakGlass && !upn && !sid) return false;
+    const sameUser = breakGlass || (upn && upn === user.upn.toLowerCase()) || (sid && sid === user.sid.toLowerCase());
     if (!sameUser) return false;
     const vendor = canonicalId(grant.vendorId || "");
     const product = canonicalId(grant.productId || "");

@@ -93,7 +93,28 @@ func enrichWindowsSession(session WindowsSession) WindowsSession {
 	if session.UPN == "" {
 		session.UPN = translateWindowsUPN(logon)
 	}
+	if token, ok := querySessionToken(session.SessionID); ok {
+		session.GroupIDs = groupsFromToken(token)
+		token.Close()
+	}
 	return session
+}
+
+func groupsFromToken(token windows.Token) []string {
+	groups, err := token.GetTokenGroups()
+	if err != nil || groups == nil {
+		return nil
+	}
+	out := make([]string, 0, groups.GroupCount)
+	for _, item := range groups.AllGroups() {
+		if item.Sid == nil {
+			continue
+		}
+		if sid := strings.TrimSpace(item.Sid.String()); sid != "" {
+			out = append(out, sid)
+		}
+	}
+	return out
 }
 
 func querySessionToken(sessionID uint32) (windows.Token, bool) {

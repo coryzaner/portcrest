@@ -44,9 +44,10 @@ type AccessDevice struct {
 }
 
 type AccessComputer struct {
-	EndpointID string `json:"endpointId"`
-	Hostname   string `json:"hostname"`
-	Compliance string `json:"compliance"`
+	EndpointID string   `json:"endpointId"`
+	Hostname   string   `json:"hostname"`
+	Compliance string   `json:"compliance"`
+	GroupIDs   []string `json:"groupIds,omitempty"`
 }
 
 var serialPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -422,10 +423,11 @@ func matchingGrant(grants []Grant, user AccessUser, device AccessDevice, now tim
 		}
 		upn := strings.ToLower(strings.TrimSpace(grant.SubjectUPN))
 		sid := strings.ToLower(strings.TrimSpace(grant.SubjectSID))
-		if upn == "" && sid == "" {
+		breakGlass := grant.BreakGlass || grant.ID == "break-glass" || upn == "*"
+		if !breakGlass && upn == "" && sid == "" {
 			continue
 		}
-		same := (upn != "" && upn == strings.ToLower(user.UPN)) || (sid != "" && sid == strings.ToLower(user.SID))
+		same := breakGlass || (upn != "" && upn == strings.ToLower(user.UPN)) || (sid != "" && sid == strings.ToLower(user.SID))
 		if !same {
 			continue
 		}

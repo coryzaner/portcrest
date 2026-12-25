@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"usbcontrol.dev/agent/internal/policy"
@@ -26,8 +27,19 @@ func ReadSessions() []policy.AccessUser {
 		sssd, _ := exec.CommandContext(ctx, "sssctl", "user-show", users[i].Name).Output()
 		cancel()
 		users[i] = EnrichIdentity(users[i], string(sssd), mapping)
+		users[i].GroupIDs = linuxGroups(users[i].Name)
 	}
 	return users
+}
+
+func linuxGroups(name string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "id", "-nG", name).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(out))
 }
 
 func readIdentityMap() string {

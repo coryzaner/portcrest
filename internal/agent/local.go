@@ -28,6 +28,8 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 			return localUnlock(dir, peer, req)
 		case "sync":
 			return localSync(dir, enforcer)
+		case "authorize-stop":
+			return localAuthorizeStop(dir, req)
 		default:
 			return ipc.Response{OK: false, Error: "That request was not recognized."}
 		}
@@ -104,7 +106,7 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
 	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: req.Name}
-	if err := clientFrom(state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access); err != nil {
+	if err := clientFrom(dir, state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access); err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
 	minutes := req.Minutes
@@ -128,11 +130,19 @@ func localUnlock(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before using an unlock code."}
 	}
 	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName}
+	if strings.HasPrefix(strings.TrimSpace(req.Code), "v2.") {
+		until, err := ApplyBreakGlass(dir, req.Code, time.Now().UTC())
+		if err != nil {
+			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		_ = clientFrom(dir, state).ReportBreakGlass(req.Code)
+		return ipc.Response{OK: true, ExpiresAt: until, Detail: "Break-glass unlock accepted."}
+	}
 	until, err := ApplyUnlock(dir, req.Code, device, user, time.Now())
 	if err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
-	_ = clientFrom(state).ReportUnlock(req.Code, device)
+	_ = clientFrom(dir, state).ReportUnlock(req.Code, device)
 	return ipc.Response{OK: true, ExpiresAt: until, Detail: "Unlocked."}
 }
 
@@ -182,9 +192,14 @@ func firstNonEmptyAgent(values ...string) string {
 	return ""
 }
 
-func clientFrom(state State) *client.Client {
-	return &client.Client{
+func clientFrom(dir string, state State) *client.Client {
+	remote := &client.Client{
 		Server: state.Server, Token: state.Token, CAFile: state.CAFile, CAPEM: state.CAPEM,
 		CertPEM: state.CertPEM, KeyPEM: state.KeyPEM, SystemRoots: state.SystemRoots,
+		EndpointID: state.EndpointID, DataDir: dir,
 	}
+	if key, err := client.LoadOrCreateDeviceKey(dir); err == nil {
+		remote.DeviceKey = key
+	}
+	return remote
 }

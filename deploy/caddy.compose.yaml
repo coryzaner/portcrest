@@ -1,0 +1,27 @@
+# Optional single-port edge.
+# docker compose --profile caddy -f compose.yaml -f deploy/caddy.compose.yaml up --build
+# Caddy reaches the console and gateway on the compose network, so this file
+# opens the internal HTTP gateway bind. Host :80/:443 stay on the Caddy profile.
+services:
+  console:
+    environment:
+      USBC_HTTP_BIND: 0.0.0.0
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - console
+    ports:
+      - "443:443"
+      - "80:80"
+    environment:
+      PORTCREST_HOST: ${PORTCREST_HOST:-localhost}
+      PORTCREST_ACME_EMAIL: ${PORTCREST_ACME_EMAIL:-admin@localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:

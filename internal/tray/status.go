@@ -162,7 +162,16 @@ func BlockNotice(event ipc.TrayEvent) (string, string) {
 	if isTransferBlock(event) {
 		title = "File transfer blocked"
 	}
+	if EncryptionRestricted(event.Reason) {
+		title = "USB drive needs encryption"
+		return title, name + " · " + reason + " Encrypt this USB drive now (BitLocker To Go) if this computer allows it."
+	}
 	return title, name + " · " + reason
+}
+
+func EncryptionRestricted(reason string) bool {
+	text := strings.ToLower(reason)
+	return strings.Contains(text, "encryption required")
 }
 
 func isTransferBlock(event ipc.TrayEvent) bool {
