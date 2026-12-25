@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -172,6 +173,8 @@ func windowsLogon(domain, user string) string {
 }
 
 func impersonatePipeUser(handle windows.Handle) Peer {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := impersonateNamedPipeClient(handle); err != nil {
 		return Peer{}
 	}

@@ -97,6 +97,49 @@ func WindowsVersion(raw string) (WinVersion, error) {
 	}, nil
 }
 
+// CompareProductVersion compares two YYMM.N product versions numerically.
+// It returns -1 if left is older, 0 if they are equal, and 1 if left is newer.
+func CompareProductVersion(left, right string) (int, error) {
+	leftYYMM, leftBuild, err := parseYYMMN(left)
+	if err != nil {
+		return 0, err
+	}
+	rightYYMM, rightBuild, err := parseYYMMN(right)
+	if err != nil {
+		return 0, err
+	}
+	if leftYYMM != rightYYMM {
+		if leftYYMM < rightYYMM {
+			return -1, nil
+		}
+		return 1, nil
+	}
+	if leftBuild < rightBuild {
+		return -1, nil
+	}
+	if leftBuild > rightBuild {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func parseYYMMN(raw string) (int, int, error) {
+	display := DisplayVersion(raw)
+	parts := strings.Split(display, ".")
+	if len(parts) != 2 || !isYYMM(parts[0]) {
+		return 0, 0, fmt.Errorf("product version %q is not YYMM.N", raw)
+	}
+	build, err := strconv.Atoi(parts[1])
+	if err != nil || build < 0 {
+		return 0, 0, fmt.Errorf("product version %q is not YYMM.N", raw)
+	}
+	yymm, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("product version %q is not YYMM.N", raw)
+	}
+	return yymm, build, nil
+}
+
 func isYYMM(value string) bool {
 	if len(value) != 4 {
 		return false

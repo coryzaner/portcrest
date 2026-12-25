@@ -16,9 +16,15 @@ import (
 )
 
 func applyDownloadedUpdate(dataDir, stage string, manifest client.UpdateManifest) error {
+	if err := ReverifyStagedBinaries(dataDir, stage, manifest.Binaries.Agent.SHA256, manifest.Binaries.Tray.SHA256); err != nil {
+		return err
+	}
 	installDir := windowsInstallDir()
 	helper := filepath.Join(stage, "usbcontrol-agent.exe")
-	cmd := exec.Command(helper, "apply-update", "--install", installDir, "--data", dataDir, "--stage", stage, "--version", manifest.TargetVersion)
+	if err := ReverifyStagedFile(helper, manifest.Binaries.Agent.SHA256); err != nil {
+		return err
+	}
+	cmd := exec.Command(helper, "apply-update", "--install", installDir, "--data", dataDir, "--stage", stage, "--version", manifest.TargetVersion, "--agent-sha256", manifest.Binaries.Agent.SHA256, "--tray-sha256", manifest.Binaries.Tray.SHA256)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -27,9 +33,14 @@ func applyDownloadedUpdate(dataDir, stage string, manifest client.UpdateManifest
 	return nil
 }
 
-func ApplyPendingUpdate(installDir, dataDir, stage, version string) error {
+func ApplyPendingUpdate(installDir, dataDir, stage, version, agentSHA256, traySHA256 string) error {
+	if err := ReverifyStagedBinaries(dataDir, stage, agentSHA256, traySHA256); err != nil {
+		_ = SaveUpdateStatus(dataDir, UpdateStatus{Status: "failed", Error: err.Error(), TargetVersion: version})
+		return err
+	}
 	stopTray()
 	if err := SwapInstalledBinaries(installDir, stage); err != nil {
+		_ = RestorePreviousBinaries(installDir)
 		_ = SaveUpdateStatus(dataDir, UpdateStatus{Status: "failed", Error: err.Error(), TargetVersion: version})
 		return err
 	}
