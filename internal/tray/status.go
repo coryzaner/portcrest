@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"usbcontrol.dev/agent/internal/brand"
 	"usbcontrol.dev/agent/internal/ipc"
 )
 
@@ -69,9 +70,10 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 	if posture == "" {
 		posture = "Not reported"
 	}
-	tooltip := fmt.Sprintf("PortCrest · %s · %s", mode, host)
-	detail := fmt.Sprintf("Host: %s\nEndpoint: %s\nMode: %s\nPolicy: %s\nPolicy version: %d\nDefault USB posture: %s\nSync: %s\nLast sync: %s",
-		host, empty(resp.EndpointID, "not enrolled"), mode, policyName, resp.PolicyVersion, posture, syncStatus, FormatSyncTime(lastSync))
+	productVersion := brand.Load().Version
+	tooltip := fmt.Sprintf("PortCrest %s · %s · %s", productVersion, mode, host)
+	detail := fmt.Sprintf("PortCrest %s\nHost: %s\nEndpoint: %s\nMode: %s\nPolicy: %s\nPolicy version: %d\nDefault USB posture: %s\nSync: %s\nLast sync: %s",
+		productVersion, host, empty(resp.EndpointID, "not enrolled"), mode, policyName, resp.PolicyVersion, posture, syncStatus, FormatSyncTime(lastSync))
 	if summary := strings.TrimSpace(resp.RuleSummary); summary != "" {
 		detail += "\nRules: " + summary
 	}

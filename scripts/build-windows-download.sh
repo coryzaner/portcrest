@@ -2,15 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p public/downloads cmd/usbcontrol-setup/payload
-# Generate Explorer/window icon and common-controls manifest with pinned tooling.
-go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
-  -ico cmd/usbcontrol-setup/portcrest.ico \
-  -manifest cmd/usbcontrol-setup/portcrest.manifest \
-  -o cmd/usbcontrol-setup/rsrc_windows_amd64.syso
-go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
-  -ico cmd/usbcontrol-tray/portcrest.ico \
-  -manifest cmd/usbcontrol-tray/portcrest.manifest \
-  -o cmd/usbcontrol-tray/rsrc_windows_amd64.syso
+# One .syso per package: icon, manifest, and YYMM.N VERSIONINFO.
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-agent usbcontrol-agent.exe "PortCrest USB Control agent"
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-tray PortCrest-Tray.exe "PortCrest USB Control tray"
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-setup PortCrest-Setup.exe "PortCrest USB Control setup"
 
 gateway=${USBC_GATEWAY_HOST:-}
 case "$gateway" in *[!A-Za-z0-9.-]*) echo "USBC_GATEWAY_HOST must be a certificate-matching hostname or IPv4 address" >&2; exit 1;; esac

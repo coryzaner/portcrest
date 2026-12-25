@@ -1,6 +1,6 @@
 # Architecture
 
-USB Control is a small control plane and a per-computer agent. The product name lives only in `config/product.json` (agents can override it with `-X` link flags). This repository is original code. Public product descriptions were used as a feature checklist, not as a source of code, layout, or branding.
+USB Control is a small control plane and a per-computer agent. The product name and `YYMM.N` version live in `config/product.json` (agents can override them with `-X` link flags). This repository is original code. Public product descriptions were used as a feature checklist, not as a source of code, layout, or branding.
 
 ## What this version does
 

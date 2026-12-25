@@ -2,8 +2,11 @@ package brand
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // Set with -X at link time when the product is renamed without editing source.
@@ -21,8 +24,16 @@ type Product struct {
 	Version string `json:"version"`
 }
 
+// WinVersion is the Windows VERSIONINFO mapping for a YYMM.N product version.
+type WinVersion struct {
+	FileMajor, FileMinor, FilePatch, FileBuild             uint16
+	ProductMajor, ProductMinor, ProductPatch, ProductBuild uint16
+	FileVersion                                            string
+	ProductVersion                                         string
+}
+
 func Load() Product {
-	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "0.1.1"}
+	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "2612.1"}
 	if raw, err := os.ReadFile(find("config/product.json")); err == nil {
 		_ = json.Unmarshal(raw, &product)
 	}
@@ -38,7 +49,64 @@ func Load() Product {
 	if versionOverride != "" {
 		product.Version = versionOverride
 	}
+	product.Version = DisplayVersion(product.Version)
 	return product
+}
+
+// DisplayVersion returns the user-facing YYMM.N string, stripping a trailing
+// semver or Win32 `.0` so `2612.1.0` and `2612.1.0.0` both show as `2612.1`.
+func DisplayVersion(raw string) string {
+	version := strings.TrimSpace(raw)
+	parts := strings.Split(version, ".")
+	if len(parts) >= 2 && isYYMM(parts[0]) {
+		switch len(parts) {
+		case 3:
+			if parts[2] == "0" {
+				return parts[0] + "." + parts[1]
+			}
+		case 4:
+			if parts[2] == "0" && parts[3] == "0" {
+				return parts[0] + "." + parts[1]
+			}
+		}
+	}
+	return version
+}
+
+// WindowsVersion maps a product version onto 4-part numeric VERSIONINFO fields.
+// FileVersion is the 4-part string (`2612.1.0.0`); ProductVersion is YYMM.N (`2612.1`).
+func WindowsVersion(raw string) (WinVersion, error) {
+	display := DisplayVersion(raw)
+	parts := strings.Split(display, ".")
+	nums := [4]uint16{}
+	if len(parts) < 2 || len(parts) > 4 {
+		return WinVersion{}, fmt.Errorf("product version %q is not YYMM.N", raw)
+	}
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 16)
+		if err != nil {
+			return WinVersion{}, fmt.Errorf("product version %q is not numeric", raw)
+		}
+		nums[i] = uint16(n)
+	}
+	return WinVersion{
+		FileMajor: nums[0], FileMinor: nums[1], FilePatch: nums[2], FileBuild: nums[3],
+		ProductMajor: nums[0], ProductMinor: nums[1], ProductPatch: nums[2], ProductBuild: nums[3],
+		FileVersion:    fmt.Sprintf("%d.%d.%d.%d", nums[0], nums[1], nums[2], nums[3]),
+		ProductVersion: display,
+	}, nil
+}
+
+func isYYMM(value string) bool {
+	if len(value) != 4 {
+		return false
+	}
+	for _, c := range value {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func find(rel string) string {

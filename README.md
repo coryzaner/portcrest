@@ -4,7 +4,11 @@ Identity-driven removable-media and USB access governance for IT and OT.
 
 PortCrest sits between Microsoft Entra ID, enrolled Windows and Linux computers, and the people who approve temporary device access. Operators write policy once. Agents enforce it on the endpoint. Every allow, block, scan, and approval lands in a hash-chained audit log that can be exported to a SIEM.
 
-This repository is the 0.1.1 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement.
+This repository is the 2612.1 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement.
+
+## Versioning
+
+PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.1** (December 2026, build 1). The console, agent, tray, and setup package show `2612.1`. `package.json` stores the same release as three-part semver `2612.1.0`. Windows file resources use four-part `2612.1.0.0`, with the string `ProductVersion` set to `2612.1`.
 
 ## Why PortCrest
 
@@ -70,9 +74,13 @@ Cross-compile from Linux or macOS:
 
 ```bash
 export CGO_ENABLED=0
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-agent usbcontrol-agent.exe "PortCrest USB Control agent"
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-tray PortCrest-Tray.exe "PortCrest USB Control tray"
 GOOS=windows GOARCH=amd64 go build -o usbcontrol-agent.exe ./cmd/usbcontrol-agent
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o PortCrest-Tray.exe ./cmd/usbcontrol-tray
 ```
+
+`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.1`. Tray and setup also embed the icon and application manifest in that same resource.
 
 On Windows, `scripts/ci.sh` is not required; build the same packages, then run `scripts/test-windows.ps1`. Intune packaging is in [docs/INTUNE.md](docs/INTUNE.md).
 
