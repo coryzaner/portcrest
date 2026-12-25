@@ -40,6 +40,7 @@ export function computeDirectoryStatus(input: {
   snapshot?: DirectorySnapshot | null;
   stage: "preview" | "production";
   lastError?: string;
+  adBind?: import("./ad.js").AdBind;
 }): DirectoryStatus {
   const connector = connectorKind(input.tenant, input.stage);
   const configured = directoryConfigured(input.tenant);
@@ -49,7 +50,7 @@ export function computeDirectoryStatus(input: {
   if (!configured) {
     return { status: "not_configured", connector: "none", configured: false, verifiedRecords: 0, syncedAt: "", lastError };
   }
-  const live = graphMode(input.stage, input.tenant.entraTenantId) === "live" || adMode(input.stage, input.tenant.adBaseDn || "") === "live";
+  const live = graphMode(input.stage, input.tenant.entraTenantId) === "live" || adMode(input.stage, input.tenant.adBaseDn || "", input.adBind) === "live";
   if (!live || snapshot?.source === "sample" || connector === "sample") {
     return { status: "sample", connector: connector === "none" ? "sample" : connector, configured: true, verifiedRecords, syncedAt: snapshot?.syncedAt || "", lastError };
   }

@@ -38,7 +38,7 @@ export default async function HomePage() {
             <li><Link href="/policies">Start with policy design.</Link> Review the default posture and model which groups or devices should be allowed.</li>
             <li><Link href="/setup">Create an enrollment token</Link> and install the agent on a computer.</li>
             <li><Link href="/onboarding">Open the onboarding wizard</Link> for guided identity, policy and endpoint setup.</li>
-            <li><Link href="/directory">Connect the directory</Link> when a policy should follow a group.</li>
+            <li><Link href="/connectors">Open Connectors</Link> when a policy should follow a group, Purview label, or SIEM destination.</li>
           </ol>
         </section>
       ) : null}

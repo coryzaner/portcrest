@@ -7,7 +7,11 @@ import { slackBlocks, teamsCard } from "./notify.js";
 import { effectiveAccess } from "./posture.js";
 import { allowedTenants, type ConsoleRole } from "./auth.js";
 import { GENESIS, seal, verifyChain, type ChainBody, type VerifyResult } from "./chain.js";
-import { matchingGroupIds, adMode } from "./ad.js";
+import { matchingGroupIds, adMode, resolveAdBind, type AdBind } from "./ad.js";
+import {
+  adBadge, bindFromStored, clamavBadge, defenderBadge, intuneBadge, microsoftBadge, publicAdConnector, purviewBadge, siemBadge, windowsIdentitySummary,
+  type AdConnectorRecord,
+} from "./connectors.js";
 import { graphMode, memberOfGroup, syncDirectory, type GraphMode } from "./graph.js";
 import {
   PURVIEW_GRAPH_PERMISSION,
@@ -27,7 +31,7 @@ import { adChecklist, devicePreview, entraChecklist, userPreview } from "./onboa
 import { ASSIGNED_ONLY_GROUP, canonicalId, completePolicy, emptyPolicy, resolvePolicy, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
 import { reportCsv, summarize } from "./reports.js";
 import { peopleWithAccess, planRevocation, reviewClock, type Campaign, type ReviewDraft } from "./review.js";
-import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationKind, liveSiemTransport, publicDestination, siemEnabled, toSiem, type PublicSiemDestination, type SiemDestination, type SiemJob, type SiemTransport } from "./siem.js";
+import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationKind, liveSiemTransport, publicDestination, siemEnabled, siemFormat, toSiem, type PublicSiemDestination, type SiemDestination, type SiemJob, type SiemTransport } from "./siem.js";
 import { RecordConflict, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
 import type { AccessException, Device, DlpSettings, PolicyDocument } from "./types.js";
 import { issueToken, verifyToken } from "./unlock.js";
@@ -162,7 +166,7 @@ export class Service {
       checklist: [
         { id: "policy", label: "Choose what happens when someone plugs in a USB drive", done: this.store.listPolicies(tenantId).length > 0, href: "/policy" },
         { id: "computer", label: "Create an enrollment token and install the agent", done: tokens.length > 0 || realComputer, href: "/setup" },
-        { id: "directory", label: "Connect Entra or Active Directory if you want rules by group", done: directoryChecklistDone(directory), href: "/directory" },
+        { id: "directory", label: "Connect Entra or Active Directory if you want rules by group", done: directoryChecklistDone(directory), href: "/connectors" },
       ],
       counts: {
         computers: endpoints.length,
@@ -479,7 +483,7 @@ export class Service {
   directoryStatus(tenantId: string, stage: "preview" | "production") {
     const tenant = this.requireTenant(tenantId);
     const last = this.store.listRecords(tenantId, "directory-sync")[0]?.json as { error?: string } | undefined;
-    return computeDirectoryStatus({ tenant, snapshot: this.store.getDirectory(tenantId), stage, lastError: last?.error || "" });
+    return computeDirectoryStatus({ tenant, snapshot: this.store.getDirectory(tenantId), stage, lastError: last?.error || "", adBind: this.adBind(tenantId) });
   }
 
   endpointStateCounts(tenantId: string) {
@@ -504,7 +508,8 @@ export class Service {
     if (!directoryConfigured(tenant) && directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "") !== "sample") {
       throw new ServiceError(400, "No directory connector is configured.");
     }
-    const mode: GraphMode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "");
+    const bind = this.adBind(tenantId);
+    const mode: GraphMode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "", bind);
     if (!directoryConfigured(tenant) && mode !== "sample") {
       throw new ServiceError(400, "No directory connector is configured.");
     }
@@ -514,7 +519,7 @@ export class Service {
     const started = Date.now();
     let snapshot: DirectorySnapshot;
     try {
-      snapshot = await syncDirectory(tenant.entraTenantId, mode, tenant.adBaseDn || "");
+      snapshot = await syncDirectory(tenant.entraTenantId, mode, tenant.adBaseDn || "", bind);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Microsoft Graph could not be reached.";
       this.store.putRecord({ id: `dirsync_${tenantId}`, tenantId, kind: "directory-sync", json: { error: message, at: nowIso() } });
@@ -541,8 +546,120 @@ export class Service {
   directory(tenantId: string, stage: "preview" | "production") {
     const tenant = this.requireTenant(tenantId);
     const snapshot = this.store.getDirectory(tenantId);
-    const mode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "");
+    const mode = directoryMode(stage, tenant.entraTenantId, tenant.adBaseDn || "", this.adBind(tenantId));
     return { tenant: publicTenant(tenant), snapshot: snapshot || null, mode, status: this.directoryStatus(tenantId, stage) };
+  }
+
+  adConnectorRecord(tenantId: string): AdConnectorRecord | undefined {
+    const row = this.store.listRecords(tenantId, "ad-connector")[0]?.json as AdConnectorRecord | undefined;
+    if (!row) return undefined;
+    return { url: row.url || "", bindDn: row.bindDn || "", password: row.password || "", updatedAt: row.updatedAt || "" };
+  }
+
+  adBind(tenantId: string): AdBind {
+    return bindFromStored(this.adConnectorRecord(tenantId));
+  }
+
+  publicAdConnector(tenantId: string) {
+    return publicAdConnector(this.adConnectorRecord(tenantId), this.requireTenant(tenantId));
+  }
+
+  saveAdConnector(tenantId: string, input: Record<string, unknown>, actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change connector settings.");
+    const tenant = this.requireTenant(tenantId);
+    const existing = this.adConnectorRecord(tenantId);
+    const url = String(input.url || existing?.url || "").trim();
+    const bindDn = String(input.bindDn || existing?.bindDn || "").trim();
+    const incoming = String(input.password || "");
+    const password = !incoming || incoming === "••••••••" ? (existing?.password || "") : incoming;
+    if (url) {
+      let parsed: URL;
+      try { parsed = new URL(url); } catch { throw new ServiceError(400, "The Active Directory URL must be ldaps://dc.example:636."); }
+      if (parsed.protocol !== "ldaps:") throw new ServiceError(400, "Active Directory sync uses LDAPS only. Plain LDAP is refused.");
+      if (parsed.username || parsed.password) throw new ServiceError(400, "Put the bind account in the bind DN field, not in the URL.");
+    }
+    if (bindDn && bindDn.length > 200) throw new ServiceError(400, "The bind DN is too long.");
+    if (input.baseDn !== undefined) this.updateTenant(tenantId, { adBaseDn: String(input.baseDn || "") });
+    const row: AdConnectorRecord = { url, bindDn, password, updatedAt: nowIso() };
+    this.store.putRecord({ id: `adconn_${tenantId}`, tenantId, kind: "ad-connector", json: row });
+    this.audit(tenantId, "", "directory.ad_connector_saved", "allow", actor.label, "Saved the on-prem Active Directory connector", {}, deviceBlank());
+    return this.publicAdConnector(tenant.id);
+  }
+
+  connectorsView(tenantId: string, stage: "preview" | "production") {
+    const tenant = this.requireTenant(tenantId);
+    const directory = this.directory(tenantId, stage);
+    const purview = this.purviewLabels(tenantId);
+    const siem = this.siemStatus(tenantId);
+    const signatures = this.signatureView(tenantId);
+    const endpoints = this.store.listEndpoints(tenantId);
+    const ad = this.publicAdConnector(tenantId);
+    const consented = this.store.listEvents(tenantId).some((event) => event.type === "directory.entra_consented");
+    const microsoft = microsoftBadge({ tenant, directory: directory.status, consented });
+    const identity = windowsIdentitySummary(endpoints);
+    const lastDirectorySync = directory.status.syncedAt || directory.snapshot?.syncedAt || "";
+    return {
+      microsoft: {
+        badge: microsoft,
+        configured: Boolean(tenant.entraTenantId) || consented,
+        tenantId: tenant.entraTenantId || "",
+        consented,
+        lastSyncAt: lastDirectorySync,
+        capabilities: [
+          { id: "entra", label: "Azure / Entra ID devices and users", ready: microsoft !== "Not configured" },
+          { id: "purview", label: "Microsoft Purview sensitivity labels", ready: microsoft !== "Not configured" },
+          { id: "intune", label: "Intune managed devices", ready: microsoft !== "Not configured" },
+        ],
+      },
+      purview: {
+        badge: purviewBadge({ source: purview.source, warning: purview.warning, syncedAt: purview.syncedAt, microsoft }),
+        source: purview.source,
+        syncedAt: purview.syncedAt,
+        warning: purview.warning,
+        labelCount: purview.labels.length,
+        permission: purview.permission,
+      },
+      siem: {
+        badge: siemBadge(siem.destinations),
+        destinations: siem.destinations,
+        pending: siem.pending,
+        retrying: siem.retrying,
+        dead: siem.dead,
+        sent: siem.sent,
+        lastSuccess: siem.lastSuccess,
+        deadLetters: siem.deadLetters,
+      },
+      ad: {
+        badge: adBadge({ tenant, stored: this.adConnectorRecord(tenantId), directory: directory.status, stage }),
+        ...ad,
+        lastSyncAt: lastDirectorySync,
+        windowsIdentity: identity,
+      },
+      clamav: {
+        badge: clamavBadge({ activeVersion: signatures.active?.version || "", lastSyncAt: signatures.settings?.lastSyncAt || "" }),
+        activeVersion: signatures.active?.version || "",
+        lastSyncAt: signatures.settings?.lastSyncAt || signatures.active?.importedAt || "",
+        autoSync: signatures.settings?.autoSync === true,
+        synced: signatures.synced,
+        stale: signatures.stale,
+        enrolled: signatures.enrolled,
+      },
+      intune: {
+        badge: intuneBadge({ microsoft, devices: (directory.snapshot?.intuneDevices || []).length, snapshot: directory.snapshot }),
+        devices: (directory.snapshot?.intuneDevices || []).length,
+        lastSyncAt: lastDirectorySync,
+      },
+      defender: {
+        badge: defenderBadge(endpoints),
+        reporting: endpoints.filter((row) => !row.sample && !row.revokedAt && /defender/i.test(row.scanner || "")).length,
+        windows: endpoints.filter((row) => !row.sample && !row.revokedAt && row.os.toLowerCase().includes("windows")).length,
+      },
+      approvalWebhook: {
+        badge: (process.env.USBC_APPROVAL_WEBHOOK_URL || "").trim() ? "Ready" as const : "Not configured" as const,
+        configured: Boolean((process.env.USBC_APPROVAL_WEBHOOK_URL || "").trim()),
+      },
+    };
   }
 
   async approve(tenantId: string, grantId: string, minutes: number | undefined, actor: Actor, stage: "preview" | "production", comment = "") {
@@ -1676,6 +1793,7 @@ export class Service {
       sentinelRuleId: String(input.sentinelRuleId || existing?.sentinelRuleId || ""),
       sentinelStream: String(input.sentinelStream || existing?.sentinelStream || "Custom-USBControl_CL"),
       useManagedIdentity: input.useManagedIdentity === true || input.useManagedIdentity === "true" || existing?.useManagedIdentity === true,
+      format: siemFormat(input.format || existing?.format),
       lastError: existing?.lastError || "", lastSuccessAt: existing?.lastSuccessAt || "", updatedAt: nowIso(),
     };
     this.store.putRecord({ id, tenantId, kind: "siem-destination", json: row });
@@ -1812,7 +1930,7 @@ export class Service {
       this.noteUnconfiguredSyncCorrection(tenant.id);
       const snapshot = this.store.getDirectory(tenant.id);
       const stale = !snapshot || now - Date.parse(snapshot.syncedAt || "") >= syncMinutes * 60_000;
-      if (stale && directoryConfigured(tenant) && directoryMode("production", tenant.entraTenantId, tenant.adBaseDn || "") === "live") {
+      if (stale && directoryConfigured(tenant) && directoryMode("production", tenant.entraTenantId, tenant.adBaseDn || "", this.adBind(tenant.id)) === "live") {
         try {
           await this.sync(tenant.id, "production", { label: "system", kind: "key", memberId: "", stage: "production" });
         } catch {
@@ -2494,8 +2612,8 @@ function sameHash(stored: string | undefined, hash: string): boolean {
   return timingSafeEqual(Buffer.from(stored), Buffer.from(hash));
 }
 
-function directoryMode(stage: "preview" | "production", entraTenantId: string, adBaseDn: string): GraphMode {
-  if (graphMode(stage, entraTenantId) === "live" || adMode(stage, adBaseDn) === "live") return "live";
+function directoryMode(stage: "preview" | "production", entraTenantId: string, adBaseDn: string, bind?: AdBind): GraphMode {
+  if (graphMode(stage, entraTenantId) === "live" || adMode(stage, adBaseDn, bind) === "live") return "live";
   return "sample";
 }
 

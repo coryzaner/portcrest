@@ -123,7 +123,7 @@ export function OnboardingBoard({ tenantId, tenantName, readOnly, snapshot, endp
             <p className="note">{snapshot ? `Snapshot: ${snapshot.source} · Read ${dateLabel(snapshot.syncedAt)}.` : "No saved directory snapshot."} This view checks returned records, not live consent or all Graph permissions.</p>
             {snapshot ? <p>{source === "entra" ? `${snapshot.entraGroups} Entra groups · ${snapshot.intuneDevices} Intune devices` : `${snapshot.adGroups} AD groups · ${snapshot.adUsers} AD identities`}</p> : null}
             {directory === "sample" ? <p className="note">Sample directory data is useful for a demo. It is not evidence of a live connection.</p> : null}
-            <div className="row"><a href="/directory" target="_blank" rel="noopener noreferrer" className="button">Open directory configuration ↗</a><Button type="button" variant="outline" disabled={refreshing || busy} onClick={refresh}>{refreshing ? "Refreshing…" : "Refresh evidence"}</Button></div>
+            <div className="row"><a href="/connectors" target="_blank" rel="noopener noreferrer" className="button">Open Connectors ↗</a><Button type="button" variant="outline" disabled={refreshing || busy} onClick={refresh}>{refreshing ? "Refreshing…" : "Refresh evidence"}</Button></div>
           </section>
           {source === "ad" ? <section className="stack">
             <h3>Optional LDAPS settings check</h3>

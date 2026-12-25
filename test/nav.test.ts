@@ -3,10 +3,11 @@ import test from "node:test";
 import { isCurrent, managerMayOpen, requesterMayOpen, visibleNav } from "../components/ops/nav.js";
 
 test("sidebar active state follows the current route", () => {
-  assert.equal(isCurrent("/integrations", "/integrations"), true);
-  assert.equal(isCurrent("/integrations", "/directory"), false);
+  assert.equal(isCurrent("/connectors", "/connectors"), true);
+  assert.equal(isCurrent("/integrations", "/connectors"), true);
+  assert.equal(isCurrent("/connectors", "/directory"), false);
   assert.equal(isCurrent("/directory", "/directory"), true);
-  assert.equal(isCurrent("/directory", "/integrations"), false);
+  assert.equal(isCurrent("/directory", "/connectors"), false);
   assert.equal(isCurrent("/scans", "/scans"), true);
   assert.equal(isCurrent("/av-scans", "/scans"), true);
   assert.equal(isCurrent("/endpoints/ep_lab_win", "/endpoints"), true);

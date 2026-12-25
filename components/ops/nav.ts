@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Cable, ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, ScanSearch, Search, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
+import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Plug, ScanSearch, Search, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
 
 export type NavBadge = "approvals" | "dead";
 export type NavItem = { href: string; label: string; icon: LucideIcon; badge?: NavBadge };
@@ -26,7 +26,7 @@ export const NAV: NavGroup[] = [
     { href: "/devices", label: "USB Devices", icon: Usb },
     { href: "/directory", label: "Directory", icon: Users },
     { href: "/onboarding", label: "Onboarding", icon: Compass },
-    { href: "/integrations", label: "Integrations & SIEM", icon: Cable, badge: "dead" },
+    { href: "/connectors", label: "Connectors", icon: Plug, badge: "dead" },
     { href: "/setup", label: "Enrollment", icon: HardDrive },
   ] },
   { id: "report", label: "Report", items: [
@@ -56,6 +56,6 @@ export function isCurrent(path: string, href: string): boolean {
   if (href === "/usage") return path === "/usage" || path === "/insights";
   if (href === "/policies") return path === "/policies" || path.startsWith("/policies/") || path === "/policy";
   if (href === "/scans") return path === "/scans" || path === "/av-scans" || path.startsWith("/scans/") || path.startsWith("/av-scans/");
-  if (href === "/integrations") return path === "/integrations" || path.startsWith("/integrations/");
+  if (href === "/connectors") return path === "/connectors" || path.startsWith("/connectors/") || path === "/integrations" || path.startsWith("/integrations/");
   return path === href || path.startsWith(`${href}/`);
 }

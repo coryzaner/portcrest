@@ -92,7 +92,7 @@ Windows Home can ignore these policy keys. The round-trip test writes under `HKC
 
 ## Console
 
-Navigation is Home, Computers, USB devices, Policy, Temporary access, Usage, Access review, Reports, Directory, and Setup. Labels are plain language. Three templates are one click: USB storage blocked, read-only for everyone, and learning mode. Exceptions, reports, usage, and the access review are in [SIEM.md](SIEM.md) and the policy page. A new organization opens on the setup guide. Empty lists say what to do next. Sample organizations are labeled. On a dev server the simulated viewer is labeled too. The hosted app does not use that viewer and does not have a password form of its own; the host signs the viewer in.
+Navigation is Dashboard, Approvals, Policies, AV Scans, DLP, Endpoints, Directory, Connectors, Enrollment, and Reports. Connector setup lives on Connectors. Labels are plain language. Three templates are one click: USB storage blocked, read-only for everyone, and learning mode. Exceptions, reports, usage, and the access review are in [SIEM.md](SIEM.md) and the policy page. A new organization opens on the setup guide. Empty lists say what to do next. Sample organizations are labeled. On a dev server the simulated viewer is labeled too. The hosted app does not use that viewer and does not have a password form of its own; the host signs the viewer in.
 
 State-changing console requests must be same-origin (`Sec-Fetch-Site: same-origin` or `none`). If that header is missing, an `Origin` that is present and not `null` is accepted. The check does not compare `Origin` to `Host`. Agent routes use the bearer token or the client certificate, not a browser cookie.
 

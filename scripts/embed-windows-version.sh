@@ -1,6 +1,6 @@
 #!/bin/sh
 # Embed Windows VERSIONINFO, and the package icon/manifest when present, into one .syso.
-# Numeric FileVersion/ProductVersion are 4-part (2612.3.0.0). String ProductVersion is YYMM.N (2612.3).
+# Numeric FileVersion/ProductVersion are 4-part (2612.4.0.0). String ProductVersion is YYMM.N (2612.4).
 # A second .syso in the same package produces "too many .rsrc sections" at link time.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)

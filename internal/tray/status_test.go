@@ -26,7 +26,7 @@ func TestDryRunStatus(t *testing.T) {
 	if view.LastSyncLabel != "2026-12-25 17:04 UTC" || strings.Contains(view.Detail, "unknown") {
 		t.Fatalf("%#v", view)
 	}
-	if !strings.Contains(view.Tooltip, "2612.3") || !strings.Contains(view.Detail, "2612.3") {
+	if !strings.Contains(view.Tooltip, "2612.4") || !strings.Contains(view.Detail, "2612.4") {
 		t.Fatalf("tray status must show the product version: %#v", view)
 	}
 }

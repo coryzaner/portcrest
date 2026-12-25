@@ -14,7 +14,7 @@ Event types include `device.blocked`, `device.allowed`, `scan.started`, `scan.cl
 
 ## Destinations
 
-Nothing is sent when no destination is set.
+Configure destinations on the Connectors page. Nothing is sent when no destination is set. Each destination can emit JSON, CEF, or LEEF.
 
 - Syslog over TLS: `USBC_SIEM_SYSLOG_HOST` and `USBC_SIEM_SYSLOG_PORT`. The payload is RFC5424 and the message is the JSON record. CEF is available from the same record (`CEF:0|USB Control|...`).
 - HTTPS webhook, including Splunk HEC: `USBC_SIEM_WEBHOOK_URL` and `USBC_SIEM_HEC_TOKEN`. The body is `{ "time", "sourcetype": "usbcontrol:audit", "event" }`.

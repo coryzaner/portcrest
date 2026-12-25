@@ -135,7 +135,7 @@ test("browser form failures redirect back with an error instead of a JSON page",
     }));
     assert.equal(refused.status, 303);
     const location = refused.headers.get("location") || "";
-    assert.match(location, /^\/integrations\?/);
+    assert.match(location, /^\/connectors\?/);
     assert.match(new URL(location, "http://127.0.0.1:3000").searchParams.get("error") || "", /Configure and enable a destination/);
 
     const download = await handle(new Request("http://127.0.0.1:3000/api/v1/setup/download", {
