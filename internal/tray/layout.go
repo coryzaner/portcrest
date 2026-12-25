@@ -9,12 +9,17 @@ type Box struct {
 // Layout is the PortCrest tray window geometry at one client size and DPI.
 type Layout struct {
 	Width, Height, DPI, Margin, Gap int
-	Mode, Sync, Console, Hide       Box
-	Tabs                            [4]Box
-	FilterAll, FilterBlocked        Box
-	FilterAllowed, RequestSelected  Box
+	Sidebar, StatusBar              Box
+	Brand, Version                  Box
+	Nav                             [5]Box
+	EndpointCard, CopyID            Box
+	Title, Subtitle, Mode, Sync, Export Box
+	KPI                             [3]Box
+	Search, FilterAll, FilterBlocked, FilterAllowed Box
 	Activity                        Box
-	Submit, UnlockApply             Box
+	Quick, DeviceBox, Reason        Box
+	Duration                        [4]Box
+	Submit, Unlock, ApplyUnlock     Box
 }
 
 // Scale converts a 96-DPI pixel value to the current Windows DPI.
@@ -29,63 +34,79 @@ func box(left, top, width, height int) Box {
 	return Box{Left: left, Top: top, Right: left + width, Bottom: top + height, Width: width, Height: height}
 }
 
-// ComputeLayout places the header, tabs, and action buttons so labels stay
-// fully visible at 100%, 125%, and 150% Windows scaling.
+// ComputeLayout places the sidebar, overview KPIs, activity table, and quick-access panel.
 func ComputeLayout(width, height, dpi int) Layout {
 	if dpi <= 0 {
 		dpi = 96
 	}
 	if width <= 0 {
-		width = Scale(1040, dpi)
+		width = Scale(1280, dpi)
 	}
 	if height <= 0 {
-		height = Scale(760, dpi)
+		height = Scale(800, dpi)
 	}
-	margin := Scale(24, dpi)
+	margin := Scale(20, dpi)
 	gap := Scale(12, dpi)
-	btnH := Scale(32, dpi)
-	hideW := Scale(124, dpi)
-	consoleW := Scale(132, dpi)
-	syncW := Scale(156, dpi)
-	modeW := Scale(128, dpi)
-	headerY := Scale(18, dpi)
+	sideW := Scale(248, dpi)
+	statusH := Scale(36, dpi)
+	sidebar := box(0, 0, sideW, height)
+	status := box(sideW, height-statusH, width-sideW, statusH)
+	brand := box(Scale(20, dpi), Scale(18, dpi), Scale(168, dpi), Scale(28, dpi))
+	version := box(Scale(168, dpi), Scale(20, dpi), Scale(64, dpi), Scale(22, dpi))
+	navY := Scale(72, dpi)
+	navH := Scale(40, dpi)
+	var nav [5]Box
+	for i := 0; i < 5; i++ {
+		nav[i] = box(Scale(12, dpi), navY+i*(navH+Scale(6, dpi)), sideW-Scale(24, dpi), navH)
+	}
+	endpoint := box(Scale(12, dpi), height-Scale(108, dpi), sideW-Scale(24, dpi), Scale(88, dpi))
+	copyID := box(endpoint.Right-Scale(32, dpi), endpoint.Top+Scale(40, dpi), Scale(24, dpi), Scale(24, dpi))
 
-	hide := box(width-margin-hideW, headerY, hideW, btnH)
-	console := box(hide.Left-gap-consoleW, headerY, consoleW, btnH)
-	sync := box(console.Left-gap-syncW, headerY, syncW, btnH)
-	mode := box(sync.Left-gap-modeW, headerY+Scale(4, dpi), modeW, Scale(24, dpi))
+	mainLeft := sideW + margin
+	mainRight := width - margin
+	quickW := Scale(300, dpi)
+	quick := box(mainRight-quickW, Scale(88, dpi), quickW, height-statusH-Scale(104, dpi))
+	contentRight := quick.Left - gap
 
-	tabY := Scale(84, dpi)
-	tabH := Scale(36, dpi)
-	tabGap := gap
-	tabW := (width - 2*margin - 3*tabGap) / 4
-	var tabs [4]Box
-	for i := 0; i < 4; i++ {
-		tabs[i] = box(margin+i*(tabW+tabGap), tabY, tabW, tabH)
+	title := box(mainLeft, Scale(18, dpi), Scale(280, dpi), Scale(28, dpi))
+	subtitle := box(mainLeft, Scale(46, dpi), contentRight-mainLeft, Scale(20, dpi))
+	export := box(mainRight-Scale(36, dpi), Scale(20, dpi), Scale(32, dpi), Scale(32, dpi))
+	sync := box(export.Left-gap-Scale(112, dpi), Scale(20, dpi), Scale(112, dpi), Scale(32, dpi))
+	mode := box(sync.Left-gap-Scale(96, dpi), Scale(24, dpi), Scale(96, dpi), Scale(24, dpi))
+
+	kpiY := Scale(88, dpi)
+	kpiH := Scale(92, dpi)
+	kpiW := (contentRight - mainLeft - 2*gap) / 3
+	var kpi [3]Box
+	for i := 0; i < 3; i++ {
+		kpi[i] = box(mainLeft+i*(kpiW+gap), kpiY, kpiW, kpiH)
 	}
 
-	filterY := Scale(140, dpi)
-	filterH := Scale(30, dpi)
-	allW := Scale(72, dpi)
-	blockedW := Scale(96, dpi)
-	allowedW := Scale(96, dpi)
-	requestW := Scale(248, dpi)
-	all := box(margin, filterY, allW, filterH)
-	blocked := box(all.Right+gap, filterY, blockedW, filterH)
-	allowed := box(blocked.Right+gap, filterY, allowedW, filterH)
-	request := box(width-margin-requestW, filterY, requestW, filterH)
+	searchY := kpiY + kpiH + gap
+	search := box(mainLeft, searchY, Scale(220, dpi), Scale(32, dpi))
+	all := box(search.Right+gap, searchY, Scale(56, dpi), Scale(32, dpi))
+	blocked := box(all.Right+Scale(6, dpi), searchY, Scale(80, dpi), Scale(32, dpi))
+	allowed := box(blocked.Right+Scale(6, dpi), searchY, Scale(80, dpi), Scale(32, dpi))
+	activity := box(mainLeft, search.Bottom+gap, contentRight-mainLeft, status.Top-search.Bottom-gap-margin)
 
-	activityTop := filterY + filterH + gap
-	activityBottom := height - Scale(56, dpi)
-	activity := box(margin, activityTop, width-2*margin, activityBottom-activityTop)
-
-	submit := box(width-margin-Scale(180, dpi), height-Scale(168, dpi), Scale(180, dpi), Scale(34, dpi))
-	unlock := box(width-margin-Scale(200, dpi), height-Scale(168, dpi), Scale(200, dpi), Scale(34, dpi))
+	device := box(quick.Left+Scale(16, dpi), quick.Top+Scale(48, dpi), quick.Width-Scale(32, dpi), Scale(64, dpi))
+	reason := box(quick.Left+Scale(16, dpi), device.Bottom+Scale(36, dpi), quick.Width-Scale(32, dpi), Scale(32, dpi))
+	durW := (quick.Width - Scale(32, dpi) - 3*Scale(6, dpi)) / 4
+	var duration [4]Box
+	for i := 0; i < 4; i++ {
+		duration[i] = box(quick.Left+Scale(16, dpi)+i*(durW+Scale(6, dpi)), reason.Bottom+Scale(36, dpi), durW, Scale(30, dpi))
+	}
+	submit := box(quick.Left+Scale(16, dpi), duration[0].Bottom+gap, quick.Width-Scale(32, dpi), Scale(36, dpi))
+	unlock := box(quick.Left+Scale(16, dpi), submit.Bottom+Scale(40, dpi), quick.Width-Scale(32, dpi), Scale(32, dpi))
+	apply := box(quick.Left+Scale(16, dpi), unlock.Bottom+gap, quick.Width-Scale(32, dpi), Scale(34, dpi))
 
 	return Layout{
 		Width: width, Height: height, DPI: dpi, Margin: margin, Gap: gap,
-		Mode: mode, Sync: sync, Console: console, Hide: hide, Tabs: tabs,
-		FilterAll: all, FilterBlocked: blocked, FilterAllowed: allowed, RequestSelected: request,
-		Activity: activity, Submit: submit, UnlockApply: unlock,
+		Sidebar: sidebar, StatusBar: status, Brand: brand, Version: version, Nav: nav,
+		EndpointCard: endpoint, CopyID: copyID, Title: title, Subtitle: subtitle,
+		Mode: mode, Sync: sync, Export: export, KPI: kpi, Search: search,
+		FilterAll: all, FilterBlocked: blocked, FilterAllowed: allowed, Activity: activity,
+		Quick: quick, DeviceBox: device, Reason: reason, Duration: duration,
+		Submit: submit, Unlock: unlock, ApplyUnlock: apply,
 	}
 }

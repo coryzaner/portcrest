@@ -215,6 +215,7 @@ func installService(agentPath, server, caFile, dataDir, console string) error {
 		}
 	}
 	_ = exec.Command("sc.exe", "failure", serviceName, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/5000").Run()
+	_ = exec.Command("sc.exe", "sdset", serviceName, "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)").Run()
 	if out, err := exec.Command("sc.exe", "start", serviceName).CombinedOutput(); err != nil && !strings.Contains(strings.ToLower(string(out)), "already") {
 		time.Sleep(time.Second)
 		if out2, err2 := exec.Command("sc.exe", "start", serviceName).CombinedOutput(); err2 != nil && !strings.Contains(strings.ToLower(string(out2)), "running") {

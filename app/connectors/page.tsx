@@ -27,3 +27,5 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
     />
   );
 }
+
+// Settings for OIDC, SAML, and SCIM live on /settings.

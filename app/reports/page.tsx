@@ -40,7 +40,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <p className="lede">Blocks, scans, exceptions, temporary access, and policy changes are in the log. Explicit deny wins, then an exception that allows access, then a group rule, then the default.</p>
         </div>
         <div className="row">
-          <a className="button" href={`/api/v1/reports.csv?${query}`}>Download report</a>
+          <a className="button" href={`/api/v1/reports.csv?${query}`}>Export CSV</a>
           <a className="button ghost" href={`/api/v1/reports.pdf?${query}`}>Report PDF</a>
           <a className="button ghost" href={`/api/v1/evidence.csv?${query}`}>Evidence CSV</a>
           <a className="button ghost" href={`/api/v1/evidence.pdf?${query}`}>Evidence PDF</a>
@@ -49,6 +49,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <a className="button ghost" href="/scans">AV scans</a>
           <a className="button ghost" href="/insights">Usage insights</a>
           <a className="button ghost" href="/dlp">DLP events</a>
+          <a className="button ghost" href="/reports/coverage">Coverage</a>
+          <a className="button ghost" href="/reports/device-types">Device types</a>
         </div>
       </div>
       <section className="grid stats">
@@ -93,7 +95,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               ))}
             </tbody>
           </table>
-          {next ? <p><a href={`/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&q=${encodeURIComponent(queryParams.q || "")}&cursor=${next}`}>Next page</a></p> : null}
+          <div className="pager">
+            {start > 0 ? <a className="button ghost small" href={`/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&q=${encodeURIComponent(queryParams.q || "")}&cursor=${Math.max(0, start - 50)}`}>Previous</a> : null}
+            {next ? <a className="button ghost small" href={`/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&q=${encodeURIComponent(queryParams.q || "")}&cursor=${next}`}>Next</a> : null}
+          </div>
         </div>
       )}
     </div>

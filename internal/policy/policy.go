@@ -138,6 +138,13 @@ type Document struct {
 	ScanExceptions []ScanException `json:"scanExceptions,omitempty"`
 	DLP            DlpSettings     `json:"dlp,omitempty"`
 	Risk           RiskPolicy      `json:"risk"`
+	Inspect        InspectSettings `json:"inspect,omitempty"`
+}
+
+type InspectSettings struct {
+	MagicBytes         string   `json:"magicBytes"`
+	Authenticode       string   `json:"authenticode"`
+	TrustedPublishers  []string `json:"trustedPublishers"`
 }
 
 type Device struct {

@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Plug, ScanSearch, Search, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
+import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Plug, ScanSearch, Search, Settings, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
 
 export type NavBadge = "approvals" | "dead";
 export type NavItem = { href: string; label: string; icon: LucideIcon; badge?: NavBadge };
@@ -26,10 +26,11 @@ export const NAV: NavGroup[] = [
     { href: "/devices", label: "USB Devices", icon: Usb },
     { href: "/directory", label: "Directory", icon: Users },
     { href: "/onboarding", label: "Onboarding", icon: Compass },
-    { href: "/connectors", label: "Connectors", icon: Plug, badge: "dead" },
     { href: "/setup", label: "Enrollment", icon: HardDrive },
   ] },
-  { id: "report", label: "Report", items: [
+  { id: "admin", label: "Admin", items: [
+    { href: "/connectors", label: "Connectors", icon: Plug, badge: "dead" },
+    { href: "/settings", label: "Settings", icon: Settings },
     { href: "/executive", label: "Executive Summary", icon: ChartLine },
     { href: "/reports", label: "Compliance & Reports", icon: FileChartColumn },
     { href: "/usage", label: "Usage", icon: ChartLine },

@@ -14,10 +14,12 @@ export type OpsFacet<T> = {
   value: (row: T) => string;
 };
 
+const NO_FACETS: OpsFacet<never>[] = [];
+
 export function OpsTable<T>({
   data,
   columns,
-  facets = [],
+  facets = NO_FACETS as OpsFacet<T>[],
   search,
   getRowId,
   onOpen,
@@ -78,7 +80,7 @@ export function OpsTable<T>({
     initialState: { pagination: { pageSize } },
   });
   const filterKey = `${query}|${JSON.stringify(picked)}`;
-  useEffect(() => { table.setPageIndex(0); }, [filterKey]); // reset only when the filters change
+  useEffect(() => { table.setPageIndex(0); }, [filterKey]);
   const page = table.getRowModel().rows;
   const start = filtered.length === 0 ? 0 : table.getState().pagination.pageIndex * table.getState().pagination.pageSize + 1;
   const end = Math.min(filtered.length, start + page.length - (filtered.length ? 1 : 0));

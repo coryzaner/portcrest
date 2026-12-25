@@ -45,6 +45,9 @@ export function emptyPolicy(): PolicyDocument {
     scope: { kind: "all", groupIds: [] },
     jit: { enabled: true, maxMinutes: 240, approverGroupId: "", approval: "security" },
     risk: { enabled: false, blockUserRiskAt: "high", blockNoncompliantDevice: false, unknownRisk: "readOnly" },
+    posture: { enabled: false, outdatedOs: "off", outdatedAgent: "off", missingAv: "off", staleSignatures: "off", missingEncryption: "off", intuneNoncompliant: "off" },
+    review: { required: false, cadenceDays: 0, reviewerRole: "approver", owner: "" },
+    inspect: { magicBytes: "off", authenticode: "off", trustedPublishers: [] },
   };
 }
 
@@ -298,7 +301,42 @@ export function completePolicy(input: Partial<PolicyDocument> | undefined): Poli
       blockNoncompliantDevice: input.risk?.blockNoncompliantDevice ?? false,
       unknownRisk: knownUnknown(input.risk?.unknownRisk),
     },
+    posture: {
+      enabled: Boolean(input.posture?.enabled),
+      outdatedOs: knownPosture(input.posture?.outdatedOs),
+      outdatedAgent: knownPosture(input.posture?.outdatedAgent),
+      missingAv: knownPosture(input.posture?.missingAv),
+      staleSignatures: knownPosture(input.posture?.staleSignatures),
+      missingEncryption: knownPosture(input.posture?.missingEncryption),
+      intuneNoncompliant: knownPosture(input.posture?.intuneNoncompliant),
+    },
+    review: {
+      required: Boolean(input.review?.required),
+      cadenceDays: knownCadence(input.review?.cadenceDays),
+      reviewerRole: (input.review?.reviewerRole || "approver").slice(0, 40),
+      owner: (input.review?.owner || "").slice(0, 80),
+    },
+    inspect: {
+      magicBytes: knownInspect(input.inspect?.magicBytes),
+      authenticode: knownInspect(input.inspect?.authenticode),
+      trustedPublishers: Array.isArray(input.inspect?.trustedPublishers) ? input.inspect.trustedPublishers.map((item) => String(item).slice(0, 120)).filter(Boolean).slice(0, 40) : [],
+    },
   };
+}
+
+function knownPosture(value: string | undefined): "off" | "block" | "read" {
+  if (value === "block" || value === "read") return value;
+  return "off";
+}
+
+function knownCadence(value: number | undefined): 0 | 90 | 180 | 365 {
+  if (value === 90 || value === 180 || value === 365) return value;
+  return 0;
+}
+
+function knownInspect(value: string | undefined): "off" | "audit" | "block" {
+  if (value === "audit" || value === "block") return value;
+  return "off";
 }
 
 function knownApproval(value: string | undefined): PolicyDocument["jit"]["approval"] {

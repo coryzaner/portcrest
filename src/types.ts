@@ -118,6 +118,31 @@ export type RiskPolicy = {
   unknownRisk: UnknownRisk;
 };
 
+export type PostureAction = "off" | "block" | "read";
+
+export type PostureSettings = {
+  enabled: boolean;
+  outdatedOs: PostureAction;
+  outdatedAgent: PostureAction;
+  missingAv: PostureAction;
+  staleSignatures: PostureAction;
+  missingEncryption: PostureAction;
+  intuneNoncompliant: PostureAction;
+};
+
+export type ReviewSettings = {
+  required: boolean;
+  cadenceDays: 0 | 90 | 180 | 365;
+  reviewerRole: string;
+  owner: string;
+};
+
+export type InspectSettings = {
+  magicBytes: "off" | "audit" | "block";
+  authenticode: "off" | "audit" | "block";
+  trustedPublishers: string[];
+};
+
 export type PolicyDocument = {
   usb: { defaultAction: Action; rules: USBRule[] };
   removable: { blockExecution: boolean; readOnly: boolean; requireEncryption: boolean; encryptionUnknown: "readOnly" | "block" };
@@ -142,6 +167,9 @@ export type PolicyDocument = {
   scope: { kind: ScopeKind; groupIds: string[] };
   jit: { enabled: boolean; maxMinutes: number; approverGroupId: string; approval: ApprovalRoute };
   risk: RiskPolicy;
+  posture: PostureSettings;
+  review: ReviewSettings;
+  inspect: InspectSettings;
 };
 
 export type Device = {

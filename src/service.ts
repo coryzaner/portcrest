@@ -38,6 +38,11 @@ import { issueToken, verifyToken } from "./unlock.js";
 import { loadProduct } from "./product.js";
 import { publicKeyRaw, signCanonical } from "./signing.js";
 import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
+import { coverageCsv, coverageReport } from "./coverage.js";
+import { deviceTypeCsv, deviceTypeReport } from "./device-types.js";
+import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, winrmPushScript } from "./agent-push.js";
+import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas, scimList, serviceProviderConfig, userFromBody, type ScimGroup, type ScimUser } from "./scim.js";
+import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, normalizeRoleMaps, publicOidc, publicSaml, publicScimToken, type OidcConfig, type SamlConfig, type ScimTokenRecord } from "./sso.js";
 import { DateRangeError } from "./date-range.js";
 import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
 import { policyFingerprint, syncStatus } from "./sync.js";
@@ -172,11 +177,72 @@ export class Service {
         computers: endpoints.length,
         online: endpoints.filter((row) => Date.parse(row.lastSeenAt) >= onlineCutoff).length,
         devices: devices.length,
-        blocked: devices.filter((row) => row.lastDecision === "block").length,
+        blocked: events.filter((event) => event.decision === "block" || event.type === "device.blocked").length,
         waiting: grants.filter((row) => row.status === "pending").length,
       },
       chain,
-      recent: events.slice(-8).reverse().map(publicEvent),
+      recent: events.slice(-24).reverse().map(publicEvent),
+      operations: this.operationsDashboard(tenantId),
+    };
+  }
+
+  operationsDashboard(tenantId: string) {
+    this.requireTenant(tenantId);
+    const endpoints = this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt);
+    const snapshot = this.store.getDirectory(tenantId);
+    const coverage = coverageReport(endpoints, snapshot);
+    const now = Date.now();
+    const latest = loadProduct().version;
+    const events = this.store.listEvents(tenantId);
+    const day = 24 * 3600_000;
+    const health = {
+      online: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) < 15 * 60_000).length,
+      stale: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) >= day).length,
+      offline: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) >= 7 * day).length,
+    };
+    const drift = endpoints.filter((row) => row.agentVersion && row.agentVersion !== latest).length;
+    const since = (days: number) => events.filter((event) => now - Date.parse(event.recordedAt) <= days * day);
+    const detections = (rows: typeof events) => rows.filter((event) => event.type.startsWith("scan.") || event.type.startsWith("dlp.")).length;
+    const classCounts = new Map<string, number>();
+    for (const event of events.filter((item) => item.decision === "block" || item.type === "device.blocked")) {
+      const key = event.class || "other";
+      classCounts.set(key, (classCounts.get(key) || 0) + 1);
+    }
+    return {
+      coverage,
+      health,
+      drift,
+      latestVersion: latest,
+      blocksByClass: [...classCounts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count),
+      detections7d: detections(since(7)),
+      detections30d: detections(since(30)),
+    };
+  }
+
+  coverageView(tenantId: string) {
+    return coverageReport(this.store.listEndpoints(tenantId), this.store.getDirectory(tenantId));
+  }
+
+  coverageCsv(tenantId: string) {
+    return coverageCsv(this.coverageView(tenantId));
+  }
+
+  deviceTypeView(tenantId: string, classFilter = "") {
+    return deviceTypeReport(this.store.listDevices(tenantId), this.store.listEvents(tenantId), classFilter);
+  }
+
+  deviceTypeCsv(tenantId: string, classFilter = "") {
+    return deviceTypeCsv(this.deviceTypeView(tenantId, classFilter));
+  }
+
+  pushAgentBundle(tenantId: string, hostnames: string[], origin: string) {
+    this.requireTenant(tenantId);
+    const gateway = origin.replace(/\/$/, "") || "https://portcrest.example.com";
+    const setupUrl = `${gateway}/downloads/PortCrest-Setup.exe`;
+    return {
+      hostnames,
+      intune: { detection: intuneDetectionScript(), install: intuneInstallScript({ gateway, tokenHint: "<enrollment-token>" }) },
+      ad: { gpo: gpoStartupScript({ gateway, setupUrl }), winrm: winrmPushScript({ hostnames, gateway, setupUrl }) },
     };
   }
 
@@ -759,19 +825,35 @@ export class Service {
     return { tenant: tenant.name, generatedAt: nowIso(), chain: verifyChain(events), events };
   }
 
-  enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string }) {
+  enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string; machineId?: string }) {
     const hash = sha256(rawToken);
     const existing = this.store.tokenByHash(hash);
     if (!existing || existing.usedAt || existing.revokedAt || Date.parse(existing.expiresAt) < Date.now()) throw new ServiceError(401, "That enrollment token is not valid.");
     const token = this.store.claimToken(hash, nowIso());
     if (!token) throw new ServiceError(401, "That enrollment token is not valid.");
     const plainToken = newToken("usbc_ep");
+    const machineId = clip(meta.machineId || "", 120);
+    const rebound = machineId ? this.store.listEndpoints(token.tenantId).find((row) => row.machineId === machineId && !row.sample) : undefined;
+    if (rebound) {
+      rebound.hostname = clip(meta.hostname, 120) || rebound.hostname;
+      rebound.os = clip(meta.os, 40) || rebound.os;
+      rebound.osVersion = clip(meta.osVersion, 80) || rebound.osVersion;
+      rebound.agentVersion = clip(meta.agentVersion, 40) || rebound.agentVersion;
+      rebound.tokenHash = sha256(plainToken);
+      rebound.tokenExpiresAt = new Date(Date.now() + AGENT_TOKEN_MS).toISOString();
+      rebound.lastSeenAt = nowIso();
+      rebound.revokedAt = "";
+      rebound.machineId = machineId;
+      this.store.updateEndpoint(rebound);
+      this.audit(token.tenantId, rebound.id, "endpoint.reenrolled", "allow", rebound.hostname, `${rebound.hostname} re-enrolled by hardware identity`, {}, deviceBlank());
+      return { endpoint: rebound, plainToken, csrPem: meta.csrPem };
+    }
     const endpoint: Endpoint = {
       id: newId("ep"), tenantId: token.tenantId, hostname: clip(meta.hostname, 120) || "computer",
       os: clip(meta.os, 40), osVersion: clip(meta.osVersion, 80), agentVersion: clip(meta.agentVersion, 40),
       tokenHash: sha256(plainToken), certFingerprint: "", unlockKey: "",
       lastSeenAt: nowIso(), createdAt: nowIso(), entraDeviceId: "", groupIds: [], reportedAdGroups: [], intune: "not_enrolled", sample: false,
-      tokenExpiresAt: new Date(Date.now() + AGENT_TOKEN_MS).toISOString(), revokedAt: "",
+      tokenExpiresAt: new Date(Date.now() + AGENT_TOKEN_MS).toISOString(), revokedAt: "", machineId,
     };
     this.store.insertEndpoint(endpoint);
     this.audit(token.tenantId, endpoint.id, "endpoint.enrolled", "allow", endpoint.hostname, `${endpoint.hostname} enrolled`, {}, deviceBlank());
@@ -921,8 +1003,9 @@ export class Service {
     return { stored: Math.min(devices.length, 200) };
   }
 
-  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
+  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
     endpoint.lastSeenAt = nowIso();
+    if (info.machineId) endpoint.machineId = clip(info.machineId, 120);
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
     if (info.trayVersion) endpoint.trayVersion = clip(info.trayVersion, 40);
     const reported = normalizeUpdateStatus(info.updateStatus || "");
@@ -2552,6 +2635,185 @@ export class Service {
     if (error instanceof SignatureError) throw new ServiceError(error.status, error.message);
     if (error instanceof ServiceError) throw error;
     throw error;
+  }
+
+  oidcConfig(tenantId: string): OidcConfig {
+    return { ...emptyOidc(), ...(this.store.listRecords(tenantId, "sso-oidc")[0]?.json as OidcConfig | undefined) };
+  }
+
+  samlConfig(tenantId: string): SamlConfig {
+    return { ...emptySaml(), ...(this.store.listRecords(tenantId, "sso-saml")[0]?.json as SamlConfig | undefined) };
+  }
+
+  publicSso(tenantId: string, origin: string) {
+    return {
+      oidc: publicOidc(this.oidcConfig(tenantId), origin),
+      saml: publicSaml(this.samlConfig(tenantId), origin),
+      scim: {
+        baseUrl: `${origin.replace(/\/$/, "")}/api/scim/v2`,
+        tokens: this.store.listRecords(tenantId, "scim-token").map((row) => publicScimToken(row.json as ScimTokenRecord)),
+      },
+    };
+  }
+
+  saveOidc(tenantId: string, input: Record<string, unknown>, actor: Actor, origin: string) {
+    this.assertAdminActor(actor);
+    const current = this.oidcConfig(tenantId);
+    const incoming = String(input.clientSecret || "");
+    const next: OidcConfig = {
+      enabled: input.enabled === true || input.enabled === "true" || input.enabled === "on",
+      issuer: String(input.issuer || current.issuer).trim().slice(0, 300),
+      clientId: String(input.clientId || current.clientId).trim().slice(0, 200),
+      clientSecret: !incoming || incoming === "••••••••" ? current.clientSecret : incoming,
+      groupClaim: String(input.groupClaim || current.groupClaim || "groups").trim().slice(0, 80),
+      roleMaps: input.roleMaps !== undefined ? normalizeRoleMaps(input.roleMaps) : current.roleMaps,
+      updatedAt: nowIso(),
+    };
+    this.store.putRecord({ id: `oidc_${tenantId}`, tenantId, kind: "sso-oidc", json: next });
+    this.audit(tenantId, "", "sso.oidc_saved", "allow", actor.label, next.enabled ? "Enabled generic OIDC sign-in" : "Saved generic OIDC settings", {}, deviceBlank());
+    return publicOidc(next, origin);
+  }
+
+  saveSaml(tenantId: string, input: Record<string, unknown>, actor: Actor, origin: string) {
+    this.assertAdminActor(actor);
+    const current = this.samlConfig(tenantId);
+    const next: SamlConfig = {
+      enabled: input.enabled === true || input.enabled === "true" || input.enabled === "on",
+      metadataUrl: String(input.metadataUrl || current.metadataUrl).trim().slice(0, 400),
+      metadataXml: String(input.metadataXml || current.metadataXml).slice(0, 200_000),
+      certificate: String(input.certificate || current.certificate).slice(0, 20_000),
+      emailAttribute: String(input.emailAttribute || current.emailAttribute || "email").slice(0, 80),
+      groupAttribute: String(input.groupAttribute || current.groupAttribute || "groups").slice(0, 80),
+      roleMaps: input.roleMaps !== undefined ? normalizeRoleMaps(input.roleMaps) : current.roleMaps,
+      updatedAt: nowIso(),
+    };
+    this.store.putRecord({ id: `saml_${tenantId}`, tenantId, kind: "sso-saml", json: next });
+    this.audit(tenantId, "", "sso.saml_saved", "allow", actor.label, next.enabled ? "Enabled SAML 2.0 sign-in" : "Saved SAML settings", {}, deviceBlank());
+    return publicSaml(next, origin);
+  }
+
+  async testOidc(tenantId: string, actor: Actor) {
+    this.assertAdminActor(actor);
+    const config = this.oidcConfig(tenantId);
+    if (!config.issuer) throw new ServiceError(400, "Save an issuer discovery URL first.");
+    return discoverOidc(config.issuer);
+  }
+
+  rotateScimToken(tenantId: string, actor: Actor) {
+    this.assertAdminActor(actor);
+    for (const row of this.store.listRecords(tenantId, "scim-token")) {
+      const token = row.json as ScimTokenRecord;
+      if (!token.revokedAt) this.store.putRecord({ ...row, json: { ...token, revokedAt: nowIso() } });
+    }
+    const plain = mintScimToken();
+    const record: ScimTokenRecord = { id: newId("scim"), hash: hashScimToken(plain), createdAt: nowIso(), lastUsedAt: "", revokedAt: "" };
+    this.store.putRecord({ id: record.id, tenantId, kind: "scim-token", json: record });
+    this.audit(tenantId, "", "scim.token_rotated", "allow", actor.label, "Rotated the SCIM bearer token", {}, deviceBlank());
+    return { token: plain, record: publicScimToken(record) };
+  }
+
+  revokeScimToken(tenantId: string, id: string, actor: Actor) {
+    this.assertAdminActor(actor);
+    const row = this.store.listRecords(tenantId, "scim-token").find((item) => item.id === id);
+    if (!row) throw new ServiceError(404, "That SCIM token was not found.");
+    const token = row.json as ScimTokenRecord;
+    this.store.putRecord({ ...row, json: { ...token, revokedAt: nowIso() } });
+    return publicScimToken({ ...token, revokedAt: nowIso() });
+  }
+
+  scimTenant(authorization: string | null): { tenantId: string; token: ScimTokenRecord } {
+    const plain = bearerToken(authorization);
+    if (!plain) throw new ServiceError(401, "SCIM requests need a bearer token.");
+    const hash = hashScimToken(plain);
+    for (const tenant of this.store.listTenants()) {
+      for (const row of this.store.listRecords(tenant.id, "scim-token")) {
+        const token = row.json as ScimTokenRecord;
+        if (!token.revokedAt && token.hash === hash) {
+          this.store.putRecord({ ...row, json: { ...token, lastUsedAt: nowIso() } });
+          return { tenantId: tenant.id, token };
+        }
+      }
+    }
+    throw new ServiceError(401, "That SCIM token is not valid.");
+  }
+
+  scimUsers(tenantId: string): ScimUser[] {
+    return this.store.listRecords(tenantId, "scim-user").map((row) => row.json as ScimUser);
+  }
+
+  scimGroups(tenantId: string): ScimGroup[] {
+    return this.store.listRecords(tenantId, "scim-group").map((row) => row.json as ScimGroup);
+  }
+
+  saveScimUser(tenantId: string, body: Record<string, unknown>, id = "") {
+    const existing = id ? this.scimUsers(tenantId).find((row) => row.id === id) : undefined;
+    if (id && !existing) throw new ServiceError(404, "That SCIM user was not found.");
+    const user = userFromBody(body, existing);
+    if (!user.userName) throw new ServiceError(400, "userName is required.");
+    user.id = existing?.id || newId("usr");
+    this.store.putRecord({ id: user.id, tenantId, kind: "scim-user", json: user });
+    this.syncScimMembership(tenantId, user);
+    return user;
+  }
+
+  patchScimUser(tenantId: string, id: string, body: Record<string, unknown>) {
+    const existing = this.scimUsers(tenantId).find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That SCIM user was not found.");
+    return this.saveScimUser(tenantId, applyPatch(existing as unknown as Record<string, unknown>, body), id);
+  }
+
+  deleteScimUser(tenantId: string, id: string) {
+    const existing = this.scimUsers(tenantId).find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That SCIM user was not found.");
+    existing.active = false;
+    existing.meta.lastModified = nowIso();
+    this.store.putRecord({ id, tenantId, kind: "scim-user", json: existing });
+    this.syncScimMembership(tenantId, existing);
+    return existing;
+  }
+
+  saveScimGroup(tenantId: string, body: Record<string, unknown>, id = "") {
+    const existing = id ? this.scimGroups(tenantId).find((row) => row.id === id) : undefined;
+    if (id && !existing) throw new ServiceError(404, "That SCIM group was not found.");
+    const group = groupFromBody(body, existing);
+    if (!group.displayName) throw new ServiceError(400, "displayName is required.");
+    group.id = existing?.id || newId("grp");
+    this.store.putRecord({ id: group.id, tenantId, kind: "scim-group", json: group });
+    for (const user of this.scimUsers(tenantId)) this.syncScimMembership(tenantId, user);
+    return group;
+  }
+
+  patchScimGroup(tenantId: string, id: string, body: Record<string, unknown>) {
+    const existing = this.scimGroups(tenantId).find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That SCIM group was not found.");
+    return this.saveScimGroup(tenantId, applyPatch(existing as unknown as Record<string, unknown>, body), id);
+  }
+
+  deleteScimGroup(tenantId: string, id: string) {
+    const existing = this.scimGroups(tenantId).find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That SCIM group was not found.");
+    this.store.putRecord({ id, tenantId, kind: "scim-group", json: { ...existing, members: [], meta: { ...existing.meta, lastModified: nowIso() } } });
+    return { id, deleted: true };
+  }
+
+  private syncScimMembership(tenantId: string, user: ScimUser) {
+    const groups = this.scimGroups(tenantId).filter((group) => group.members.some((member) => member.value === user.id));
+    user.groups = groups.map((group) => group.displayName);
+    this.store.putRecord({ id: user.id, tenantId, kind: "scim-user", json: user });
+    const maps = [...this.oidcConfig(tenantId).roleMaps, ...this.samlConfig(tenantId).roleMaps];
+    const role = user.active ? (maps.length ? (["admin", "approver", "auditor", "requester"] as const).find((item) => maps.some((map) => map.role === item && user.groups.map((name) => name.toLowerCase()).includes(map.group.toLowerCase()))) || "requester" : "requester") : "requester";
+    const memberId = user.userName.toLowerCase();
+    const current = this.store.membership(tenantId, memberId);
+    if (!user.active) {
+      if (current) this.store.insertMembership({ ...current, role: "requester" });
+      return;
+    }
+    this.store.insertMembership({ id: current?.id || newId("mem"), tenantId, memberId, role });
+  }
+
+  private assertAdminActor(actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change authentication settings.");
   }
 }
 

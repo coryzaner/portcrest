@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -116,6 +117,124 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 		Requests:       resp.Requests,
 		UpdateStatus:   updateStatus,
 	}
+}
+
+type Hero struct {
+	Headline string
+	Detail   string
+	Tone     string
+}
+
+func HeroStatus(view View) Hero {
+	if !view.Connected {
+		return Hero{Headline: "PortCrest is starting", Detail: "Waiting for the endpoint agent service.", Tone: "amber"}
+	}
+	if event, ok := LatestBlock(view.Events); ok {
+		title, detail := BlockNotice(event)
+		return Hero{Headline: title, Detail: detail, Tone: "red"}
+	}
+	return Hero{Headline: "This device is protected", Detail: empty(view.PolicyName, "USB Control is enforcing policy") + " · " + view.Mode, Tone: "green"}
+}
+
+func LatestBlock(events []ipc.TrayEvent) (ipc.TrayEvent, bool) {
+	if len(events) == 0 {
+		return ipc.TrayEvent{}, false
+	}
+	event := events[0]
+	if isBlockEvent(event) {
+		return event, true
+	}
+	return ipc.TrayEvent{}, false
+}
+
+func isBlockEvent(event ipc.TrayEvent) bool {
+	action := strings.ToLower(strings.TrimSpace(event.Action))
+	return event.Decision == "block" || strings.Contains(action, "block")
+}
+
+func BlockNotice(event ipc.TrayEvent) (string, string) {
+	name := strings.TrimSpace(event.Name)
+	if name == "" {
+		name = "USB device"
+	}
+	reason := friendlyReason(event.Reason)
+	title := "USB device blocked"
+	if isTransferBlock(event) {
+		title = "File transfer blocked"
+	}
+	return title, name + " · " + reason
+}
+
+func isTransferBlock(event ipc.TrayEvent) bool {
+	reason := strings.TrimSpace(event.Reason)
+	return strings.HasPrefix(reason, "{") || strings.Contains(strings.ToLower(event.Class), "volume")
+}
+
+func friendlyReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "Blocked by policy"
+	}
+	if strings.HasPrefix(reason, "{") {
+		var finding struct {
+			Detector string `json:"detector"`
+			Rule     string `json:"rule"`
+			Masked   string `json:"masked"`
+		}
+		if json.Unmarshal([]byte(reason), &finding) == nil {
+			switch finding.Detector {
+			case "magic-byte":
+				return "File type does not match the extension"
+			case "authenticode":
+				return "Unsigned or invalid Windows signature"
+			case "encrypted-container":
+				return "Encrypted container blocked by policy"
+			case "purview-label":
+				if finding.Masked != "" {
+					return "Purview label " + finding.Masked
+				}
+			}
+			if finding.Rule != "" {
+				return finding.Rule
+			}
+			return "Blocked by data protection policy"
+		}
+	}
+	return reason
+}
+
+func BlockKey(event ipc.TrayEvent) string {
+	return event.ObservedAt + "|" + event.VendorID + "|" + event.ProductID + "|" + event.Serial + "|" + event.Action + "|" + event.Reason
+}
+
+func FormatLocalTime(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "—"
+	}
+	when, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		when, err = time.Parse(time.RFC3339Nano, value)
+	}
+	if err != nil {
+		return value
+	}
+	return when.Local().Format("15:04")
+}
+
+func SearchEvents(events []ipc.TrayEvent, query string) []ipc.TrayEvent {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return events
+	}
+	var out []ipc.TrayEvent
+	for _, event := range events {
+		blob := strings.ToLower(strings.Join([]string{event.Name, event.VendorID, event.ProductID, event.Serial, event.Class, event.Action, event.PolicyName, event.Reason}, " "))
+		if strings.Contains(blob, query) {
+			out = append(out, event)
+		}
+	}
+	return out
 }
 
 func FormatSyncTime(value string) string {

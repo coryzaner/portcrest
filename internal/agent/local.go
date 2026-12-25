@@ -104,7 +104,7 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
 	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: req.Name}
-	if err := clientFrom(state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user); err != nil {
+	if err := clientFrom(state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access); err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
 	minutes := req.Minutes

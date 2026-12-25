@@ -36,7 +36,7 @@ export default async function NewPolicyPage() {
           document={document}
           groups={groups}
           users={(directory?.users || []).map((user) => ({ upn: user.upn, sid: user.sid, name: user.name }))}
-          computers={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname }))}
+          computers={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname, agentVersion: row.agentVersion, online: row.online, lastSeenAt: row.lastSeenAt }))}
           owner={ctx.viewer.label || "Admin"}
           labels={ctx.service.purviewLabels(ctx.tenant.id).labels}
         />

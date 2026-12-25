@@ -47,6 +47,10 @@ func (f Finding) JSON() string {
 }
 
 func InspectPath(path string, rules []Rule) ([]Finding, error) {
+	return InspectConfigured(path, rules, "off", "off")
+}
+
+func InspectConfigured(path string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -58,12 +62,21 @@ func InspectPath(path string, rules []Rule) ([]Finding, error) {
 		return nil, nil
 	}
 	if info.IsDir() {
-		return walk(path, rules)
+		return walk(path, rules, magicBytes, authenticode)
 	}
-	return inspectFile(path, rules)
+	return inspectFile(path, rules, magicBytes, authenticode)
 }
 
-func walk(root string, rules []Rule) ([]Finding, error) {
+func inspectAction(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "audit", "block":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return ""
+	}
+}
+
+func walk(root string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
 	var out []Finding
 	count := 0
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
@@ -83,7 +96,7 @@ func walk(root string, rules []Rule) ([]Finding, error) {
 			return filepath.SkipAll
 		}
 		count++
-		found, err := inspectFile(path, rules)
+		found, err := inspectFile(path, rules, magicBytes, authenticode)
 		if err != nil {
 			return err
 		}
@@ -93,7 +106,7 @@ func walk(root string, rules []Rule) ([]Finding, error) {
 	return out, err
 }
 
-func inspectFile(path string, rules []Rule) ([]Finding, error) {
+func inspectFile(path string, rules []Rule, magicBytes, authenticode string) ([]Finding, error) {
 	sum, err := hashFile(path)
 	if err != nil {
 		return nil, err
@@ -105,6 +118,17 @@ func inspectFile(path string, rules []Rule) ([]Finding, error) {
 	var out []Finding
 	if finding, ok := encryptedFinding(path, raw, sum, rules); ok {
 		out = append(out, finding)
+	}
+	if action := inspectAction(magicBytes); action != "" {
+		if kind, spoofed := MagicMismatch(path, raw); spoofed {
+			out = append(out, Finding{Detector: "magic-byte", Rule: "extension-spoof", Path: path, SHA256: sum, Masked: kind, Count: 1, Action: action})
+		}
+	}
+	if action := inspectAction(authenticode); action != "" {
+		if finding, ok := authenticodeFinding(path); ok {
+			finding.Action = action
+			out = append(out, finding)
+		}
 	}
 	text, labels := extract(path, raw)
 	for _, label := range labels {

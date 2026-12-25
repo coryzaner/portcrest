@@ -20,8 +20,13 @@ import (
 	"strings"
 	"time"
 
+	"usbcontrol.dev/agent/internal/platform"
 	"usbcontrol.dev/agent/internal/policy"
 )
+
+func machineID() string {
+	return platform.MachineID()
+}
 
 type Client struct {
 	Server      string
@@ -126,6 +131,7 @@ func (c *Client) Enroll(hostname, osName, osVersion, agentVersion string) (Enrol
 	}
 	body, _ := json.Marshal(map[string]string{
 		"hostname": hostname, "os": osName, "osVersion": osVersion, "agentVersion": agentVersion,
+		"machineId": machineID(),
 		"csrPem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/enroll", body, false)
@@ -304,7 +310,7 @@ func (c *Client) Heartbeat(version, entraDeviceID string, adGroups []string, rep
 }
 
 func (c *Client) HeartbeatUpdate(version, entraDeviceID string, adGroups []string, reportGroups bool, applied *AppliedPolicy) (HeartbeatResult, error) {
-	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID}
+	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID, "machineId": machineID()}
 	if reportGroups {
 		if adGroups == nil {
 			adGroups = []string{}
@@ -370,11 +376,14 @@ func (c *Client) DownloadUpdate(path string) ([]byte, error) {
 	return c.doLimited(http.MethodGet, path, nil, true, UpdateDownloadLimit)
 }
 
-func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser) error {
+func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser, access string) error {
+	if access != "read" {
+		access = "write"
+	}
 	body, _ := json.Marshal(map[string]any{
 		"reason": reason, "minutes": minutes, "vendorId": device.VendorID, "productId": device.ProductID,
 		"serial": device.Serial, "className": device.Class, "name": device.Name, "clientRequestId": device.Serial + device.VendorID,
-		"subjectUpn": user.UPN, "subjectSid": user.SID,
+		"subjectUpn": user.UPN, "subjectSid": user.SID, "access": access,
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/agent/access", body, true)
 	if err != nil {

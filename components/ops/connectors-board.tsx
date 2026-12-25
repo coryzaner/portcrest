@@ -109,7 +109,7 @@ export function ConnectorsBoard({
     <div className="stack">
       <div>
         <h1>Connectors</h1>
-        <p className="lede">Connect identity, data protection, SIEM, and endpoint security from one place. Microsoft Graph uses a single admin consent for Azure, Entra ID, Intune, and Purview.</p>
+        <p className="lede">Connect identity, data protection, SIEM, and endpoint security from one place. Microsoft Graph uses a single admin consent for Azure, Entra ID, Intune, and Purview. Generic OIDC, SAML, and SCIM are on <a href="/settings">Settings</a>.</p>
       </div>
       {consent === "ok" ? <p className="okbox">Microsoft admin consent succeeded. The directory ID was saved{synced === "1" ? " and directory sync ran." : ". Sync now if groups have not appeared yet."} Purview labels use the same consent.</p> : null}
       {consent === "error" ? <p className="error">{detail || "Microsoft admin consent did not complete."}</p> : null}

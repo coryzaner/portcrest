@@ -3,7 +3,7 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../ui/sheet";
@@ -28,8 +28,8 @@ const deviceColumns: ColumnDef<TopRow, unknown>[] = [
   { accessorKey: "primaryUser", header: "Primary user" },
   { accessorKey: "mounts", header: "Mounts" },
   { accessorKey: "bytes", header: "Bytes" },
-  { accessorKey: "blocks", header: "Blocks" },
-  { accessorKey: "lastSeen", header: "Last seen", cell: ({ row }) => row.original.lastSeen.replace("T", " ").slice(0, 16) },
+  { accessorKey: "blocks", header: "Blocks", cell: ({ row }) => row.original.blocks > 0 ? <span className="pill stop">{row.original.blocks}</span> : row.original.blocks },
+  { accessorKey: "lastSeen", header: "Last seen", cell: ({ row }) => (row.original.lastSeen || "").replace("T", " ").slice(0, 16) },
 ];
 
 export function InsightsBoard({ tenantId, readOnly, windowDays, unused, unusedState = "unused", top, anomalies }: {
@@ -44,6 +44,27 @@ export function InsightsBoard({ tenantId, readOnly, windowDays, unused, unusedSt
   const router = useRouter();
   const [open, setOpen] = useState<AnomalyRow | null>(null);
   const [error, setError] = useState("");
+  const unusedTableColumns = useMemo(() => [...unusedColumns, {
+    id: "act",
+    header: "Action",
+    cell: ({ row }: { row: { original: UnusedRow } }) => (
+      <div className="flex flex-wrap gap-1">
+        <Button size="sm" variant="outline" type="button" disabled={readOnly} onClick={() => { void post("/api/v1/insights/revoke", { policyId: row.original.policyId, kind: row.original.kind, name: row.original.name, exceptionId: row.original.exceptionId }); }}>Revoke</Button>
+        <Button size="sm" variant="outline" type="button" disabled={readOnly} onClick={() => { void post("/api/v1/insights/review", { name: `Review ${row.original.name}` }); }}>Review</Button>
+      </div>
+    ),
+  }], [readOnly]);
+  const unusedFacets = useMemo(() => [{ id: "kind", label: "Kind", options: [{ value: "user", label: "User" }, { value: "group", label: "Group" }], value: (row: UnusedRow) => row.kind }], []);
+  const anomalyColumns = useMemo(() => [
+    { accessorKey: "severity", header: "Severity", cell: ({ row }: { row: { original: AnomalyRow } }) => <Badge variant={row.original.severity === "high" ? "destructive" : "warning"}>{row.original.severity}</Badge> },
+    { accessorKey: "title", header: "Anomaly" },
+    { accessorKey: "subject", header: "Subject", cell: ({ row }: { row: { original: AnomalyRow } }) => <span className="break-all">{row.original.subject}</span> },
+    { accessorKey: "status", header: "Status" },
+  ], []);
+  const anomalyFacets = useMemo(() => [
+    { id: "severity", label: "Severity", options: ["high", "medium", "low"].map((value) => ({ value, label: value })), value: (row: AnomalyRow) => row.severity },
+    { id: "status", label: "Status", options: ["open", "acknowledged", "investigating"].map((value) => ({ value, label: value })), value: (row: AnomalyRow) => row.status },
+  ], []);
   const query = `tenant=${encodeURIComponent(tenantId)}&window=${windowDays}`;
   async function post(path: string, body: Record<string, string>) {
     setError("");
@@ -60,7 +81,7 @@ export function InsightsBoard({ tenantId, readOnly, windowDays, unused, unusedSt
           <p className="lede">Unused USB permissions, the busiest devices, and anomalies computed on the server from the audit log.</p>
         </div>
         <div className="row">
-          {[30, 60, 90].map((days) => <Link key={days} className={days === windowDays ? "button small" : "button ghost small"} href={`/usage?view=insights&window=${days}`}>{days} days</Link>)}
+          {[{ days: 1, label: "24h" }, { days: 7, label: "7d" }, { days: 30, label: "30d" }].map((item) => <Link key={item.days} className={item.days === windowDays ? "button small" : "button ghost small"} href={`/usage?view=insights&window=${item.days}`}>{item.label}</Link>)}
         </div>
       </div>
       {error ? <p className="error">{error}</p> : null}
@@ -75,47 +96,30 @@ export function InsightsBoard({ tenantId, readOnly, windowDays, unused, unusedSt
         <p className="note">People and groups allowed to use USB storage with no recorded use in this window.</p>
         <OpsTable
           data={unused}
-          columns={[...unusedColumns, {
-            id: "act",
-            header: "Action",
-            cell: ({ row }) => (
-              <div className="flex flex-wrap gap-1">
-                <Button size="sm" variant="outline" type="button" disabled={readOnly} onClick={() => { void post("/api/v1/insights/revoke", { policyId: row.original.policyId, kind: row.original.kind, name: row.original.name, exceptionId: row.original.exceptionId }); }}>Revoke</Button>
-                <Button size="sm" variant="outline" type="button" disabled={readOnly} onClick={() => { void post("/api/v1/insights/review", { name: `Review ${row.original.name}` }); }}>Review</Button>
-              </div>
-            ),
-          }]}
+          columns={unusedTableColumns}
           search={(row) => `${row.kind} ${row.name} ${row.source} ${row.policyName}`}
           getRowId={(row) => row.id}
           emptyTitle={unusedState === "insufficient" ? "Not enough data to judge" : "No unused permissions"}
           emptyBody={unusedState === "insufficient" ? "There is no USB storage usage or no directory groups in this window, so unused access cannot be judged yet." : "Every listed USB permission was used in this window."}
-          facets={[{ id: "kind", label: "Kind", options: [{ value: "user", label: "User" }, { value: "group", label: "Group" }], value: (row) => row.kind }]}
+          facets={unusedFacets}
         />
       </section>
       <section className="card stack">
         <h2>Top 10 devices</h2>
-        <TopDevicesChart rows={top.map((row) => ({ label: row.serial.slice(0, 12), value: row.mounts + row.blocks }))} />
+        <TopDevicesChart rows={top.map((row) => ({ label: row.serial || `${row.vendorId}:${row.productId}`, value: row.mounts + row.blocks }))} />
         <OpsTable data={top} columns={deviceColumns} search={(row) => `${row.serial} ${row.primaryUser} ${row.vendorId}`} getRowId={(row) => `${row.vendorId}:${row.productId}:${row.serial}`} emptyTitle="No device activity" emptyBody="Mounts, transfers, and blocks will rank devices here." />
       </section>
       <section className="card stack">
         <h2>Usage anomalies</h2>
         <OpsTable
           data={anomalies}
-          columns={[
-            { accessorKey: "severity", header: "Severity", cell: ({ row }) => <Badge variant={row.original.severity === "high" ? "destructive" : "warning"}>{row.original.severity}</Badge> },
-            { accessorKey: "title", header: "Anomaly" },
-            { accessorKey: "subject", header: "Subject", cell: ({ row }) => <span className="break-all">{row.original.subject}</span> },
-            { accessorKey: "status", header: "Status" },
-          ]}
+          columns={anomalyColumns}
           search={(row) => `${row.severity} ${row.title} ${row.subject} ${row.status} ${row.explanation}`}
           getRowId={(row) => row.id}
           onOpen={setOpen}
           emptyTitle="No anomalies"
           emptyBody="Nothing in this window crossed a detection rule."
-          facets={[
-            { id: "severity", label: "Severity", options: ["high", "medium", "low"].map((value) => ({ value, label: value })), value: (row) => row.severity },
-            { id: "status", label: "Status", options: ["open", "acknowledged", "investigating"].map((value) => ({ value, label: value })), value: (row) => row.status },
-          ]}
+          facets={anomalyFacets}
         />
       </section>
       <Sheet open={Boolean(open)} onOpenChange={(next) => { if (!next) setOpen(null); }}>

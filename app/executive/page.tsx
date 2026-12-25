@@ -20,7 +20,7 @@ export default async function ExecutivePage({ searchParams }: { searchParams: Pr
           <h1 className="text-2xl font-semibold tracking-tight">Executive summary</h1>
           <p className="lede">Standing exceptions, temporary access, approval time, and blocked attempts. The numbers are computed on the server.</p>
         </div>
-        <RangeSelect value={range === "7d" || range === "90d" ? range : "30d"} />
+        <RangeSelect value={range === "24h" || range === "7d" || range === "90d" ? range : "30d"} />
       </div>
       <section className="grid stats">
         <article className="card stat"><strong>{summary.standingTotal}</strong><span>Standing exceptions</span></article>

@@ -31,6 +31,33 @@ func TestDryRunStatus(t *testing.T) {
 	}
 }
 
+func TestHeroStatusShowsBlockThenProtected(t *testing.T) {
+	blocked := HeroStatus(FromResponse(ipc.Response{OK: true, Hostname: "lab", EndpointID: "ep_1", PolicyName: "Office", Events: []ipc.TrayEvent{{Name: "Verbatim Store 'n' Go", Decision: "block", Action: "Blocked", Reason: "Unapproved storage"}}}, nil, ""))
+	if blocked.Headline != "USB device blocked" || !strings.Contains(blocked.Detail, "Verbatim Store 'n' Go") || blocked.Tone != "red" {
+		t.Fatalf("%#v", blocked)
+	}
+	transfer := HeroStatus(FromResponse(ipc.Response{OK: true, Hostname: "lab", EndpointID: "ep_1", Events: []ipc.TrayEvent{{Name: "Verbatim Store 'n' Go", Decision: "block", Action: "Blocked", Reason: `{"detector":"magic-byte","rule":"extension-spoof"}`}}}, nil, ""))
+	if transfer.Headline != "File transfer blocked" || !strings.Contains(transfer.Detail, "File type does not match") {
+		t.Fatalf("%#v", transfer)
+	}
+	cleared := HeroStatus(FromResponse(ipc.Response{OK: true, Hostname: "lab", EndpointID: "ep_1", PolicyName: "Office", Events: []ipc.TrayEvent{{Name: "Keyboard", Decision: "allow", Action: "Allowed"}, {Name: "Verbatim Store 'n' Go", Decision: "block", Action: "Blocked"}}}, nil, ""))
+	if cleared.Headline != "This device is protected" {
+		t.Fatalf("an older block must not keep the hero red: %#v", cleared)
+	}
+	ok := HeroStatus(FromResponse(ipc.Response{OK: true, Hostname: "lab", EndpointID: "ep_1", PolicyName: "Office"}, nil, ""))
+	if ok.Headline != "This device is protected" || ok.Tone != "green" {
+		t.Fatalf("%#v", ok)
+	}
+}
+
+func TestSearchEventsMatchesFriendlyName(t *testing.T) {
+	events := []ipc.TrayEvent{{Name: "Verbatim Store 'n' Go", VendorID: "18a5", ProductID: "0243"}, {Name: "Keyboard"}}
+	got := SearchEvents(events, "verbatim")
+	if len(got) != 1 || got[0].VendorID != "18a5" {
+		t.Fatalf("%#v", got)
+	}
+}
+
 func TestEnforcingStatus(t *testing.T) {
 	view := FromResponse(ipc.Response{OK: true, Hostname: "lab-win11", EndpointID: "ep_1", DryRun: false}, nil, "")
 	if view.Mode != "Enforcing" || view.DryRun {

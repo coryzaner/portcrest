@@ -6,9 +6,33 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/windows/svc"
 )
+
+func watchTray(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			exe, err := os.Executable()
+			if err != nil {
+				continue
+			}
+			tray := filepath.Join(filepath.Dir(exe), "PortCrest-Tray.exe")
+			if _, err := os.Stat(tray); err != nil {
+				continue
+			}
+			_ = exec.Command(tray).Start()
+		}
+	}
+}
 
 func runService(args []string) error {
 	interactive, err := svc.IsAnInteractiveSession()
@@ -29,6 +53,7 @@ func (m *agentService) Execute(_ []string, requests <-chan svc.ChangeRequest, st
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- runAgentContext(ctx, m.args) }()
+	go watchTray(ctx)
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	for {
 		select {

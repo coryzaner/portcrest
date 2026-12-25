@@ -77,6 +77,7 @@ export type Endpoint = {
   applyError?: string;
   trayVersion?: string;
   desiredVersion?: string;
+  machineId?: string;
   updateStatus?: string;
   updateError?: string;
   updateRequestedAt?: string;
@@ -343,7 +344,8 @@ export class MemoryStore implements Store {
   listMemberships(memberId: string) { return this.memberships.filter((row) => row.memberId === memberId); }
   membership(tenantId: string, memberId: string) { return this.memberships.find((row) => row.tenantId === tenantId && row.memberId === memberId); }
   insertMembership(row: Membership) {
-    if (this.membership(row.tenantId, row.memberId)) return;
+    const existing = this.membership(row.tenantId, row.memberId);
+    if (existing) { existing.role = row.role; return; }
     this.memberships.push(row);
   }
   listRecords(tenantId: string, kind: string) { return this.records.filter((row) => row.tenantId === tenantId && row.kind === kind); }
@@ -512,7 +514,10 @@ class SqliteStore implements Store {
   listMemberships(memberId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE member_id = ?", memberId); }
   membership(tenantId: string, memberId: string) { return this.one<Membership>("SELECT json FROM memberships WHERE tenant_id = ? AND member_id = ?", tenantId, memberId); }
   insertMembership(row: Membership) {
-    if (this.membership(row.tenantId, row.memberId)) return;
+    if (this.membership(row.tenantId, row.memberId)) {
+      this.db.prepare("UPDATE memberships SET json = ? WHERE tenant_id = ? AND member_id = ?").run(JSON.stringify(row), row.tenantId, row.memberId);
+      return;
+    }
     this.db.prepare("INSERT INTO memberships (id, tenant_id, member_id, json) VALUES (?, ?, ?, ?)").run(row.id, row.tenantId, row.memberId, JSON.stringify(row));
   }
   listGrants(tenantId: string) { return this.rows<Grant>("SELECT json FROM grants WHERE tenant_id = ?", tenantId); }

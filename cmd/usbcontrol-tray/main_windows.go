@@ -29,6 +29,9 @@ const (
 	nifMessage  = 0x0001
 	nifIcon     = 0x0002
 	nifTip      = 0x0004
+	nifInfo     = 0x0010
+	niifWarning = 0x0002
+	ninBalloonUserClick = 0x0405
 	nimAdd      = 0
 	nimModify   = 1
 	nimDelete   = 2
@@ -55,6 +58,7 @@ var (
 	nid        notifyIconData
 	wndProcRef = syscall.NewCallback(wndproc)
 	latest     tray.View
+	lastBlockKey string
 )
 
 type point struct{ x, y int32 }
@@ -149,6 +153,36 @@ func addIcon() {
 	call(shell32, "Shell_NotifyIconW", nimAdd, uintptr(unsafe.Pointer(&nid)))
 }
 
+func notifyBlocked(view tray.View) {
+	event, ok := tray.LatestBlock(view.Events)
+	if !ok {
+		return
+	}
+	key := tray.BlockKey(event)
+	if key == lastBlockKey {
+		return
+	}
+	lastBlockKey = key
+	title, detail := tray.BlockNotice(event)
+	copyInfo(title, detail+". Click to request access.")
+	nid.flags = nifMessage | nifIcon | nifTip | nifInfo
+	nid.infoFlags = niifWarning
+	call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func copyInfo(title, text string) {
+	titleUTF, _ := windows.UTF16FromString(title)
+	textUTF, _ := windows.UTF16FromString(text)
+	for i := range nid.infoTitle {
+		nid.infoTitle[i] = 0
+	}
+	for i := range nid.info {
+		nid.info[i] = 0
+	}
+	copy(nid.infoTitle[:], titleUTF)
+	copy(nid.info[:], textUTF)
+}
+
 func copyTip(text string) {
 	tip, _ := windows.UTF16FromString(text)
 	for i := range nid.tip {
@@ -188,6 +222,7 @@ func poll() {
 		if call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid))) == 0 {
 			addIcon()
 		}
+		notifyBlocked(view)
 		if mainHwnd != 0 {
 			call(user32, "PostMessageW", mainHwnd, wmRefresh, 0, 0)
 		}
@@ -203,6 +238,9 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 			showMainWindow()
 		case wmRButtonUp:
 			showMenu()
+		case ninBalloonUserClick:
+			showMainWindow()
+			openRequestWizard()
 		}
 		return 0
 	case wmCommand:
@@ -220,14 +258,11 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 		case idSync:
 			syncPolicy()
 		case idExit:
-			if mainHwnd != 0 {
-				call(user32, "DestroyWindow", mainHwnd)
-			}
-			call(user32, "DestroyWindow", h)
+			hideTrayToBackground()
 		}
 		return 0
 	case wmClose:
-		call(user32, "DestroyWindow", h)
+		hideTrayToBackground()
 		return 0
 	case wmDestroy:
 		call(user32, "PostQuitMessage", 0)
@@ -244,8 +279,6 @@ func showMenu() {
 	appendMenu(menu, mfString, idRequest, "Request USB access")
 	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
 	appendMenu(menu, mfString, idSync, "Sync policy now")
-	appendMenu(menu, mfSeparator, 0, "")
-	appendMenu(menu, mfString, idExit, "Exit tray")
 	var pt point
 	call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&pt)))
 	call(user32, "SetForegroundWindow", hwnd)
@@ -259,6 +292,12 @@ func appendMenu(menu uintptr, flags, id uintptr, text string) {
 		return
 	}
 	call(user32, "AppendMenuW", menu, flags, id, uintptr(unsafe.Pointer(w(text))))
+}
+
+func hideTrayToBackground() {
+	if mainHwnd != 0 {
+		call(user32, "ShowWindow", mainHwnd, 0)
+	}
 }
 
 func openConsole() {
