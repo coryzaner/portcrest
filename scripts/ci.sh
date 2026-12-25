@@ -18,7 +18,7 @@ pe = int.from_bytes(data[0x3c:0x40], "little")
 subsystem = int.from_bytes(data[pe+0x5c:pe+0x5e], "little")
 assert subsystem == 2, f"tray subsystem is {subsystem}, want Windows GUI"
 assert b"PortCrest USB Control endpoint companion" in data, "tray manifest missing from PortCrest-Tray.exe"
-assert "2612.1".encode("utf-16le") in data, "tray is missing ProductVersion 2612.1"
+assert "2612.2".encode("utf-16le") in data, "tray is missing ProductVersion 2612.2"
 print("tray gui subsystem ok")
 PY
 mkdir -p cmd/usbcontrol-setup/payload
@@ -32,7 +32,7 @@ from pathlib import Path
 data = Path("/tmp/PortCrest-Setup.exe").read_bytes()
 assert data[:2] == b"MZ", "setup is not a PE"
 assert b"requireAdministrator" in data, "UAC manifest missing from PortCrest-Setup.exe"
-assert "2612.1".encode("utf-16le") in data, "setup is missing ProductVersion 2612.1"
+assert "2612.2".encode("utf-16le") in data, "setup is missing ProductVersion 2612.2"
 print("uac manifest ok")
 PY
 npm test

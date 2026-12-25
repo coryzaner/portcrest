@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 export type Product = { id: string; name: string; vendor: string; version: string };
 
-/** User-facing YYMM.N string. npm keeps three-part semver (`2612.1.0`). */
+/** User-facing YYMM.N string. npm keeps three-part semver (`2612.2.0`). */
 export function displayVersion(raw: string): string {
   const version = raw.trim();
   const yymm = version.match(/^(\d{4}\.\d+)\.0(?:\.0)?$/);

@@ -314,7 +314,7 @@ function paintSync(store: Store) {
       endpoint.appliedSyncGeneration = 1;
       endpoint.syncRequestedAt = recent;
       endpoint.lastSyncAt = earlier;
-      endpoint.agentVersion = "2612.1";
+      endpoint.agentVersion = "2612.2";
     } else if (endpoint.id === "ep_lab_jump") {
       endpoint.appliedPolicyHash = "stale-sample";
       endpoint.syncRequestedAt = earlier;
@@ -336,7 +336,7 @@ function paintSync(store: Store) {
       endpoint.appliedSyncGeneration = generation;
       endpoint.syncRequestedAt = earlier;
       endpoint.lastSyncAt = recent;
-      endpoint.agentVersion = "2612.1";
+      endpoint.agentVersion = "2612.2";
     }
     store.updateEndpoint(endpoint);
   }
@@ -402,7 +402,7 @@ function exception(partial: Partial<AccessException> & Pick<AccessException, "id
 
 function ep(id: string, tenantId: string, hostname: string, os: string, osVersion: string, unlockKey: string, lastSeenAt: string, entraDeviceId: string, groupIds: string[], intune: Endpoint["intune"], sample: boolean, consoleUser = "", scanner = ""): Endpoint {
   return {
-    id, tenantId, hostname, os, osVersion, agentVersion: "2612.1", tokenHash: "", certFingerprint: "", unlockKey,
+    id, tenantId, hostname, os, osVersion, agentVersion: "2612.2", tokenHash: "", certFingerprint: "", unlockKey,
     lastSeenAt, createdAt: nowIso(), entraDeviceId, groupIds, reportedAdGroups: [], intune, sample,
     tokenExpiresAt: "", revokedAt: "", consoleUser, scanner,
   };

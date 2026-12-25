@@ -11,19 +11,21 @@ import (
 	"usbcontrol.dev/agent/internal/policy"
 )
 
+var readInteractiveSessions = platform.ReadSessions
+
 func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 	var enforcer platform.Enforcer
 	if len(enforcers) > 0 {
 		enforcer = enforcers[0]
 	}
-	return func(_ ipc.Peer, req ipc.Request) ipc.Response {
+	return func(peer ipc.Peer, req ipc.Request) ipc.Response {
 		switch req.Op {
 		case "status", "scan-status":
 			return localStatus(dir)
 		case "request":
-			return localRequest(dir, req)
+			return localRequest(dir, peer, req)
 		case "unlock":
-			return localUnlock(dir, req)
+			return localUnlock(dir, peer, req)
 		case "sync":
 			return localSync(dir, enforcer)
 		default:
@@ -81,7 +83,7 @@ func localStatus(dir string) ipc.Response {
 	return resp
 }
 
-func localRequest(dir string, req ipc.Request) ipc.Response {
+func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 	state, err := Load(dir)
 	if err != nil {
 		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
@@ -89,7 +91,7 @@ func localRequest(dir string, req ipc.Request) ipc.Response {
 	if strings.TrimSpace(req.Reason) == "" {
 		return ipc.Response{OK: false, Error: "Add a short reason so an admin knows why this is needed."}
 	}
-	user, ok := consoleUser(req.SubjectUPN, req.SubjectSID)
+	user, ok := requestUser(peer)
 	if !ok {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
@@ -108,12 +110,12 @@ func localRequest(dir string, req ipc.Request) ipc.Response {
 	return ipc.Response{OK: true, Detail: "Request submitted."}
 }
 
-func localUnlock(dir string, req ipc.Request) ipc.Response {
+func localUnlock(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 	state, err := Load(dir)
 	if err != nil {
 		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
 	}
-	user, ok := consoleUser(req.SubjectUPN, req.SubjectSID)
+	user, ok := requestUser(peer)
 	if !ok {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before using an unlock code."}
 	}
@@ -126,29 +128,50 @@ func localUnlock(dir string, req ipc.Request) ipc.Response {
 	return ipc.Response{OK: true, ExpiresAt: until, Detail: "Unlocked."}
 }
 
-func consoleUser(upn, sid string) (policy.AccessUser, bool) {
-	var active []policy.AccessUser
-	for _, user := range platform.ReadSessions() {
+func requestUser(peer ipc.Peer) (policy.AccessUser, bool) {
+	if peer.InteractiveUser() {
+		user := policy.AccessUser{
+			SID:   strings.TrimSpace(peer.SID),
+			Name:  strings.TrimSpace(peer.Name),
+			Logon: strings.TrimSpace(peer.Logon),
+			UPN:   strings.TrimSpace(peer.UPN),
+		}
+		if user.Logon == "" {
+			user.Logon = platform.WindowsLogon(peer.Domain, peer.Name)
+		}
+		if user.Name == "" {
+			user.Name = firstNonEmptyAgent(user.Logon, user.UPN, user.SID)
+		}
+		if user.UPN == "" {
+			user.UPN = firstNonEmptyAgent(user.Logon, user.Name, user.SID)
+		}
+		if user.SID != "" {
+			user.ObjectID = policy.ObjectIDFromEntraSID(user.SID)
+		}
+		if user.UPN != "" || user.SID != "" {
+			return user, true
+		}
+	}
+	return consoleUser()
+}
+
+func consoleUser() (policy.AccessUser, bool) {
+	for _, user := range readInteractiveSessions() {
 		if user.Locked || (strings.TrimSpace(user.UPN) == "" && strings.TrimSpace(user.SID) == "") {
 			continue
 		}
-		active = append(active, user)
-	}
-	if strings.TrimSpace(upn) == "" && strings.TrimSpace(sid) == "" {
-		if len(active) == 0 {
-			return policy.AccessUser{}, false
-		}
-		return active[0], true
-	}
-	for _, user := range active {
-		if upn != "" && strings.EqualFold(user.UPN, upn) {
-			return user, true
-		}
-		if sid != "" && strings.EqualFold(user.SID, sid) {
-			return user, true
-		}
+		return user, true
 	}
 	return policy.AccessUser{}, false
+}
+
+func firstNonEmptyAgent(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func clientFrom(state State) *client.Client {

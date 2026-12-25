@@ -149,12 +149,12 @@ func FilterEvents(events []ipc.TrayEvent, filter string) []ipc.TrayEvent {
 	return out
 }
 
-func EventLine(event ipc.TrayEvent) string {
-	name := strings.TrimSpace(event.Name)
+func EventColumns(event ipc.TrayEvent) (when, name, ids, action, match string) {
+	name = strings.TrimSpace(event.Name)
 	if name == "" {
 		name = "USB device"
 	}
-	ids := strings.TrimSpace(event.VendorID)
+	ids = strings.TrimSpace(event.VendorID)
 	if event.ProductID != "" {
 		if ids != "" {
 			ids += ":"
@@ -172,7 +172,7 @@ func EventLine(event ipc.TrayEvent) string {
 	if rule == "" {
 		rule = strings.TrimSpace(event.Reason)
 	}
-	match := policy
+	match = policy
 	if rule != "" {
 		if match != "" {
 			match += " / "
@@ -182,7 +182,23 @@ func EventLine(event ipc.TrayEvent) string {
 	if match == "" {
 		match = "no matching rule recorded"
 	}
-	return fmt.Sprintf("%s   %s   %s   %s   %s", FormatSyncTime(event.ObservedAt), name, ids, empty(event.Action, "Unknown"), match)
+	return FormatSyncTime(event.ObservedAt), name, ids, empty(event.Action, "Unknown"), match
+}
+
+func EventLine(event ipc.TrayEvent) string {
+	when, name, ids, action, match := EventColumns(event)
+	return fmt.Sprintf("%-20s  %-22s  %-13s  %-18s  %s", when, clip(name, 22), clip(ids, 13), clip(action, 18), match)
+}
+
+func clip(value string, width int) string {
+	runes := []rune(value)
+	if len(runes) <= width {
+		return value
+	}
+	if width <= 1 {
+		return string(runes[:width])
+	}
+	return string(runes[:width-1]) + "…"
 }
 
 func empty(value, fallback string) string {
