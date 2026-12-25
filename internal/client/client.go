@@ -54,6 +54,32 @@ type SignatureNotice struct {
 	Path        string `json:"path"`
 }
 
+type UpdateBinary struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+	Path   string `json:"path"`
+}
+
+type UpdateBinaries struct {
+	Agent UpdateBinary `json:"agent"`
+	Tray  UpdateBinary `json:"tray"`
+}
+
+type UpdateManifest struct {
+	TargetVersion  string         `json:"targetVersion"`
+	RolloutMode    string         `json:"rolloutMode"`
+	Binaries       UpdateBinaries `json:"binaries"`
+	MinVersion     string         `json:"minVersion,omitempty"`
+	ForceUpdate    bool           `json:"forceUpdate,omitempty"`
+	RequestedAt    string         `json:"requestedAt,omitempty"`
+	DesiredVersion string         `json:"desiredVersion,omitempty"`
+	EndpointID     string         `json:"endpointId,omitempty"`
+	Signed         string         `json:"signed,omitempty"`
+	Signature      string         `json:"signature,omitempty"`
+	SigningKey     string         `json:"signingKey,omitempty"`
+}
+
 type PolicyBundle struct {
 	Policy         policy.Document
 	Grants         []policy.Grant
@@ -63,9 +89,16 @@ type PolicyBundle struct {
 	PolicyName     string
 	Signatures     *SignatureNotice
 	YaraSignatures *SignatureNotice
+	Update         *UpdateManifest
 	Signed         string
 	Signature      []byte
 	SigningKey     []byte
+}
+
+type HeartbeatResult struct {
+	OK             bool            `json:"ok"`
+	SyncGeneration int             `json:"syncGeneration"`
+	Update         *UpdateManifest `json:"update"`
 }
 
 type Event struct {
@@ -180,14 +213,20 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		PolicyName     string              `json:"policyName"`
 		Signatures     *SignatureNotice    `json:"signatures"`
 		YaraSignatures *SignatureNotice    `json:"yaraSignatures"`
+		Update         *UpdateManifest     `json:"update"`
 	}
 	if err := json.Unmarshal([]byte(payload.Signed), &signed); err != nil {
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
 	}
+	if signed.Update != nil {
+		if err := verifyUpdateManifest(signed.Update, key); err != nil {
+			return PolicyBundle{}, err
+		}
+	}
 	return PolicyBundle{
 		Policy: signed.Policy, Grants: signed.Grants, Subjects: signed.Subjects, Compliance: signed.Compliance,
 		PolicyID: signed.PolicyID, PolicyName: signed.PolicyName,
-		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures,
+		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures, Update: signed.Update,
 		Signed: payload.Signed, Signature: signature, SigningKey: key,
 	}, nil
 }
@@ -244,6 +283,7 @@ func (c *Client) Usage(records []UsageRecord) error {
 }
 
 const SignatureDownloadLimit = 256 << 20
+const UpdateDownloadLimit = 64 << 20
 
 type AppliedPolicy struct {
 	Version          int
@@ -253,9 +293,17 @@ type AppliedPolicy struct {
 	SignatureVersion string
 	YaraSHA256       string
 	YaraVersion      string
+	TrayVersion      string
+	UpdateStatus     string
+	UpdateError      string
 }
 
 func (c *Client) Heartbeat(version, entraDeviceID string, adGroups []string, reportGroups bool, applied *AppliedPolicy) error {
+	_, err := c.HeartbeatUpdate(version, entraDeviceID, adGroups, reportGroups, applied)
+	return err
+}
+
+func (c *Client) HeartbeatUpdate(version, entraDeviceID string, adGroups []string, reportGroups bool, applied *AppliedPolicy) (HeartbeatResult, error) {
 	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID}
 	if reportGroups {
 		if adGroups == nil {
@@ -276,9 +324,50 @@ func (c *Client) Heartbeat(version, entraDeviceID string, adGroups []string, rep
 		payload["yaraSignatureSha256"] = applied.YaraSHA256
 		payload["yaraSignatureVersion"] = applied.YaraVersion
 	}
+	if applied != nil && applied.TrayVersion != "" {
+		payload["trayVersion"] = applied.TrayVersion
+	}
+	if applied != nil && applied.UpdateStatus != "" {
+		payload["updateStatus"] = applied.UpdateStatus
+		payload["updateError"] = applied.UpdateError
+	}
 	body, _ := json.Marshal(payload)
-	_, err := c.do(http.MethodPost, "/api/v1/agent/heartbeat", body, true)
-	return err
+	response, err := c.do(http.MethodPost, "/api/v1/agent/heartbeat", body, true)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	var result HeartbeatResult
+	if err := json.Unmarshal(response, &result); err != nil {
+		return HeartbeatResult{}, err
+	}
+	if result.Update != nil {
+		if err := verifyUpdateManifest(result.Update, nil); err != nil {
+			return HeartbeatResult{}, err
+		}
+	}
+	return result, nil
+}
+
+func (c *Client) UpdateManifest(pinned []byte) (UpdateManifest, error) {
+	response, err := c.do(http.MethodGet, "/api/v1/agent/update/manifest", nil, true)
+	if err != nil {
+		return UpdateManifest{}, err
+	}
+	var manifest UpdateManifest
+	if err := json.Unmarshal(response, &manifest); err != nil {
+		return UpdateManifest{}, err
+	}
+	if err := verifyUpdateManifest(&manifest, pinned); err != nil {
+		return UpdateManifest{}, err
+	}
+	return manifest, nil
+}
+
+func (c *Client) DownloadUpdate(path string) ([]byte, error) {
+	if err := SafeUpdatePath(path); err != nil {
+		return nil, err
+	}
+	return c.doLimited(http.MethodGet, path, nil, true, UpdateDownloadLimit)
 }
 
 func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser) error {
@@ -365,6 +454,40 @@ func safeSignaturePath(path string) error {
 	return nil
 }
 
+func SafeUpdatePath(path string) error {
+	if path == "/api/v1/agent/update/binary/agent" || path == "/api/v1/agent/update/binary/tray" {
+		return nil
+	}
+	return fmt.Errorf("update download path was rejected")
+}
+
+func verifyUpdateManifest(manifest *UpdateManifest, pinned []byte) error {
+	if manifest == nil {
+		return nil
+	}
+	if err := SafeUpdatePath(manifest.Binaries.Agent.Path); err != nil && manifest.Binaries.Agent.Path != "" {
+		return fmt.Errorf("update manifest path was rejected")
+	}
+	if err := SafeUpdatePath(manifest.Binaries.Tray.Path); err != nil && manifest.Binaries.Tray.Path != "" {
+		return fmt.Errorf("update manifest path was rejected")
+	}
+	if manifest.Signed == "" || manifest.Signature == "" {
+		return nil
+	}
+	key, err := base64.StdEncoding.DecodeString(manifest.SigningKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return fmt.Errorf("update manifest signature was rejected")
+	}
+	if len(pinned) > 0 && (len(pinned) != len(key) || subtle.ConstantTimeCompare(pinned, key) != 1) {
+		return fmt.Errorf("update signing key does not match the pinned key")
+	}
+	signature, err := base64.StdEncoding.DecodeString(manifest.Signature)
+	if err != nil || !ed25519.Verify(key, []byte(manifest.Signed), signature) {
+		return fmt.Errorf("update manifest signature was rejected")
+	}
+	return nil
+}
+
 func (c *Client) do(method, path string, body []byte, clientCert bool) ([]byte, error) {
 	return c.doOnce(method, path, body, clientCert, false, 1<<20)
 }
@@ -388,8 +511,12 @@ func (c *Client) doOnce(method, path string, body []byte, clientCert bool, retri
 	if c.Token != "" {
 		request.Header.Set("authorization", "Bearer "+c.Token)
 	}
+	timeout := 20 * time.Second
+	if limit > 1<<20 {
+		timeout = 120 * time.Second
+	}
 	httpClient := &http.Client{
-		Timeout:   20 * time.Second,
+		Timeout:   timeout,
 		Transport: &http.Transport{TLSClientConfig: c.tlsConfig(clientCert)},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse

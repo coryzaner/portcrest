@@ -22,7 +22,7 @@ type Product struct {
 }
 
 func Load() Product {
-	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "0.1.1"}
+	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "2612.3"}
 	if raw, err := os.ReadFile(find("config/product.json")); err == nil {
 		_ = json.Unmarshal(raw, &product)
 	}

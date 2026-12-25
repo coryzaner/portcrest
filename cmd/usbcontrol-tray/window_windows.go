@@ -76,6 +76,7 @@ var (
 	bannerLabel, modeLabel, hostLabel, endpointLabel   uintptr
 	enrollLabel, policyLabel, postureLabel, syncLabel  uintptr
 	rulesLabel, grantsLabel, requestsLabel, scanLabel  uintptr
+	updateLabel                                        uintptr
 	activityList, reasonEdit, minutesBox, vendorEdit   uintptr
 	productEdit, serialEdit, classEdit, nameEdit       uintptr
 	unlockEdit                                         uintptr
@@ -130,8 +131,9 @@ func createMainWindow(instance uintptr) {
 	syncLabel = labeled(mainHwnd, "Last sync", 560, 148)
 	rulesLabel = ctl(mainHwnd, "STATIC", "Rules: waiting for the agent service", 0, 24, 204, 920, 22, 0)
 	scanLabel = ctl(mainHwnd, "STATIC", "", 0, 24, 226, 920, 20, 0)
-	grantsLabel = ctl(mainHwnd, "STATIC", "Temporary access: none", 0, 24, 248, 920, 36, 0)
-	requestsLabel = ctl(mainHwnd, "STATIC", "Access requests: none", 0, 24, 284, 920, 36, 0)
+	updateLabel = ctl(mainHwnd, "STATIC", "Client: waiting for the agent service", 0, 24, 246, 920, 20, 0)
+	grantsLabel = ctl(mainHwnd, "STATIC", "Temporary access: none", 0, 24, 268, 920, 36, 0)
+	requestsLabel = ctl(mainHwnd, "STATIC", "Access requests: none", 0, 24, 304, 920, 36, 0)
 
 	section(mainHwnd, "Recent USB activity and block log", 24, 328)
 	button(mainHwnd, "All", 620, 324, 70, 26, idFilterAll)
@@ -286,6 +288,11 @@ func refreshMain() {
 		setText(rulesLabel, view.Detail)
 	}
 	setText(scanLabel, view.Scan)
+	if view.UpdateStatus != "" {
+		setText(updateLabel, "Client: "+view.UpdateStatus)
+	} else {
+		setText(updateLabel, "Client: waiting for the agent service")
+	}
 	setText(grantsLabel, grantSummary(view))
 	setText(requestsLabel, requestSummary(view))
 	fillActivity(view)

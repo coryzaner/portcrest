@@ -78,6 +78,9 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 			_ = Save(dir, state)
 			return err
 		}
+		if bundle.Update != nil {
+			MaybeApplyUpdate(dir, &state, remote, bundle.Update)
+		}
 		_ = Save(dir, state)
 		_ = SealCache(dir, bundle.Signed, bundle.Signature)
 		prepare(enforcer, subjects, state.EndpointID, host, keyboard, compliance, doc.Scan)
@@ -133,7 +136,20 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		_ = remote.Usage(usage)
 	}
 	groups, reportGroups := platform.DomainGroups()
-	_ = remote.Heartbeat(brand.Load().Version, "", groups, reportGroups, appliedFrom(state))
+	applied := appliedFrom(state)
+	update := LoadUpdateStatus(dir)
+	if applied == nil {
+		applied = &client.AppliedPolicy{}
+	}
+	applied.TrayVersion = update.TrayVersion
+	applied.UpdateStatus = update.Status
+	applied.UpdateError = update.Error
+	beat, beatErr := remote.HeartbeatUpdate(brand.Load().Version, "", groups, reportGroups, applied)
+	if beatErr == nil {
+		MaybeApplyUpdate(dir, &state, remote, beat.Update)
+	} else {
+		_ = remote.Heartbeat(brand.Load().Version, "", groups, reportGroups, applied)
+	}
 	if remote.Token != state.Token {
 		state.Token = remote.Token
 		_ = Save(dir, state)

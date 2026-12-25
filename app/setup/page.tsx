@@ -26,6 +26,29 @@ export default async function SetupPage() {
         <article className="step"><em>Step 3</em><h2>Verify the endpoint</h2><p className="note">Check the actual endpoint, signed policy, inventory and heartbeat before enabling device restrictions.</p></article>
       </section>
       <section className="card stack">
+        <h2>Client updates</h2>
+        <p>Server release {ctx.service.updatePolicy(ctx.tenant.id).serverVersion}. After a computer is enrolled, the portal pushes usbcontrol-agent.exe and PortCrest-Tray.exe over the mTLS gateway. Use PortCrest Setup only for the first install.</p>
+        <p className="note">Automatic updates: {ctx.service.updatePolicy(ctx.tenant.id).autoUpdateEnabled ? "on" : "off"}. Rollout: {ctx.service.updatePolicy(ctx.tenant.id).paused ? "paused" : "active"}. Target {ctx.service.updatePolicy(ctx.tenant.id).targetVersion}.</p>
+        {ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra" ? (
+          <div className="row">
+            <form method="post" action="/api/v1/updates/policy">
+              <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+              <input type="hidden" name="autoUpdateEnabled" value={ctx.service.updatePolicy(ctx.tenant.id).autoUpdateEnabled ? "0" : "1"} />
+              <button className="button" type="submit">{ctx.service.updatePolicy(ctx.tenant.id).autoUpdateEnabled ? "Turn automatic updates off" : "Turn automatic updates on"}</button>
+            </form>
+            <form method="post" action="/api/v1/updates/policy">
+              <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+              <input type="hidden" name="paused" value={ctx.service.updatePolicy(ctx.tenant.id).paused ? "0" : "1"} />
+              <button className="button" type="submit">{ctx.service.updatePolicy(ctx.tenant.id).paused ? "Resume rollouts" : "Pause rollouts"}</button>
+            </form>
+            <form method="post" action="/api/v1/endpoints/update">
+              <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+              <button className="button" type="submit">Update all outdated endpoints</button>
+            </form>
+          </div>
+        ) : <p className="note">Client update controls are limited to administrators and approvers.</p>}
+      </section>
+      <section className="card stack">
         <h2>PortCrest Setup · Windows x64</h2>
         <p>Download and open PortCrest Setup. Windows asks for administrator rights, then the installer enrolls this computer, starts the agent service, and adds the tray icon. USB enforcement stays in dry-run.</p>
         {downloadsReady ? <div className="row"><form method="post" action="/api/v1/setup/download"><input type="hidden" name="tenantId" value={ctx.tenant.id} /><button className="button" type="submit">Download PortCrest Setup (.exe) · token lasts 24 hours</button></form><a href="/downloads/SHA256SUMS.txt">SHA-256 checksums</a></div> : <p className="note">Windows setup package has not yet been built on this server.</p>}

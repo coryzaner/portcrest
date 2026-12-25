@@ -44,8 +44,15 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
       </section>
       <section className="card stack">
         <p>Signed in: {row.consoleUser || "—"} {user?.riskLevel ? <span className={user.riskLevel === "high" ? "pill stop" : "pill"}>{user.riskLevel} risk</span> : null}</p>
-        <p>Management: {row.intune}. Agent {row.agentVersion}.</p>
+        <p>Management: {row.intune}. Agent {row.agentVersion}. Tray {row.trayVersion || "—"}. Server {row.latestAgentVersion}. {row.updateStatus}{row.updateError ? ` · ${row.updateError}` : ""}.</p>
         <p>Sync: {row.syncStatus}. Applied policy v{row.appliedPolicyVersion || "—"}.</p>
+        {ctx.viewer.role !== "auditor" && !row.revoked ? (
+          <form method="post" action="/api/v1/endpoints/update">
+            <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+            <input type="hidden" name="endpointId" value={row.id} />
+            <button className="button" type="submit">Push update now</button>
+          </form>
+        ) : null}
         <p><Link href={`/investigations?endpoint=${encodeURIComponent(row.id)}`}>Open the activity timeline</Link></p>
         {canAdmin ? (
           <form method="post" action="/api/v1/endpoints/revoke">

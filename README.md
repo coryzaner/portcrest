@@ -4,7 +4,7 @@ Identity-driven removable-media and USB access governance for IT and OT.
 
 PortCrest sits between Microsoft Entra ID, enrolled Windows and Linux computers, and the people who approve temporary device access. Operators write policy once. Agents enforce it on the endpoint. Every allow, block, scan, and approval lands in a hash-chained audit log that can be exported to a SIEM.
 
-This repository is the 0.1.1 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement.
+This repository is the 2612.3 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement. After a computer is enrolled, later agent and tray updates are pulled from the portal over the mTLS gateway.
 
 ## Why PortCrest
 

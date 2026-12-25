@@ -11,6 +11,9 @@ go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
   -ico cmd/usbcontrol-tray/portcrest.ico \
   -manifest cmd/usbcontrol-tray/portcrest.manifest \
   -o cmd/usbcontrol-tray/rsrc_windows_amd64.syso
+go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
+  -manifest cmd/usbcontrol-agent/portcrest.manifest \
+  -o cmd/usbcontrol-agent/rsrc_windows_amd64.syso
 
 gateway=${USBC_GATEWAY_HOST:-}
 case "$gateway" in *[!A-Za-z0-9.-]*) echo "USBC_GATEWAY_HOST must be a certificate-matching hostname or IPv4 address" >&2; exit 1;; esac
