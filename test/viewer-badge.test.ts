@@ -42,8 +42,12 @@ test("signed-in badge shows name, email, role, source, and the matching auth act
 
   const local = signedInBadge({ ...base, mode: "demo", simulated: true, role: "admin", email: "dev@example.com", label: "Dev Viewer" }, { entraLogin: false });
   assert.equal(local.sourceLabel, "Local");
-  assert.equal(local.action, "sign-in");
-  assert.equal(local.actionHref, "/api/v1/auth/entra/start");
+  assert.equal(local.action, "none");
+  assert.equal(local.actionHref, "");
+
+  const localEntra = signedInBadge({ ...base, mode: "demo", simulated: true, role: "admin", email: "dev@example.com", label: "Dev Viewer" }, { entraLogin: true });
+  assert.equal(localEntra.action, "sign-in");
+  assert.equal(localEntra.actionHref, "/api/v1/auth/entra/start");
 
   const hosted = signedInBadge({ ...base, mode: "platform", email: "ops@example.com" }, { entraLogin: false, cloudflareAccess: true });
   assert.equal(hosted.sourceLabel, "Cloudflare Access");

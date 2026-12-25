@@ -51,15 +51,16 @@ export function signedInBadge(viewer: Viewer, options: { entraLogin?: boolean; c
     };
   }
   if (local) {
+    const entraReady = Boolean(options.entraLogin);
     return {
       name: viewer.label,
       email: viewer.email || "",
       roleLabel: roleBadgeLabel(viewer.role),
       sourceLabel,
-      action: "sign-in",
-      actionHref: "/api/v1/auth/entra/start",
+      action: entraReady ? "sign-in" : "none",
+      actionHref: entraReady ? "/api/v1/auth/entra/start" : "",
       actionMethod: "get",
-      actionLabel: "Sign in",
+      actionLabel: entraReady ? "Sign in" : "",
     };
   }
   return {

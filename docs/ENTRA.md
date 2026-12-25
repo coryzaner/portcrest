@@ -13,6 +13,7 @@ These are application permissions, not delegated. The sync job runs without a si
 | `Group.Read.All` | List security groups so a policy can target them. |
 | `GroupMember.Read.All` | Read who is in those groups, including devices. |
 | `User.Read.All` | Read people (email, object id, on-premises SID) so a console logon can be matched to a deny or a group. |
+| `Device.Read.All` | Read directory device objects so enrolled computers can be matched to Entra devices and groups. |
 | `DeviceManagementManagedDevices.Read.All` | Read Intune managed devices and compliance state. |
 | `IdentityRiskyUser.Read.All` | Read Identity Protection risk. A missing permission leaves risk unknown. |
 | `InformationProtectionPolicy.Read.All` | Read tenant Microsoft Purview sensitivity labels so DLP rules can match a label GUID or name. |
@@ -44,6 +45,11 @@ Used only for the OpenID Connect login, and only the scopes below.
 
 The authority is `https://login.microsoftonline.com/{ENTRA_TENANT_ID}`. The redirect URI is taken only from `ENTRA_REDIRECT_URI`. It is not built from the request host. The id token is checked for RS256, audience (the client id), issuer (`https://login.microsoftonline.com/{tid}/v2.0`), expiry, nonce, and tenant allowlist. App roles map to console roles. A directory user with no app role is signed in as `requester`. State and nonce are bound to an HttpOnly cookie. After login the browser is sent to `/`. The active organization comes from a membership row for that user. The `usbc_tenant` cookie only chooses among organizations that row already allows.
 
+Register both of these Web redirect URIs on the app:
+
+- `{origin}/api/v1/auth/entra/callback` — sign-in return. Set `ENTRA_REDIRECT_URI` to this exact value.
+- `{origin}/api/v1/auth/entra/consent/callback` — admin-consent return. Set `ENTRA_CONSENT_REDIRECT_URI` when it differs from the sign-in URI with the path swapped. A missing consent URI produces `AADSTS50011`.
+
 A hosted console can use the platform sign-in. Microsoft sign-in is the option for a customer who runs the server themselves (`USBC_AUTH=entra`), and a link on the Directory page when the three Entra variables are set. There is no password form in this app.
 
 ## Environment
@@ -54,7 +60,9 @@ A hosted console can use the platform sign-in. Microsoft sign-in is the option f
 | `ENTRA_CLIENT_SECRET` | A client secret from that registration. |
 | `ENTRA_TENANT_ID` | The only directory used for sign-in and, unless `ENTRA_TENANT_ALLOWLIST` adds more, the only directory used for Graph. |
 | `ENTRA_REDIRECT_URI` | The exact `https` callback registered on the app, ending in `/api/v1/auth/entra/callback`. |
-| `USBC_SESSION_SECRET` | At least 16 characters. Signs the Microsoft session cookie. If it is unset, the process uses a random key that changes on restart. |
+| `ENTRA_CONSENT_REDIRECT_URI` | Optional. The exact admin-consent callback, ending in `/api/v1/auth/entra/consent/callback`. When unset, the console swaps the path on `ENTRA_REDIRECT_URI`. |
+| `USBC_SESSION_SECRET` | At least 16 characters. Signs the Microsoft session cookie. Console and gateway must share this value. If it is unset, the process persists a generated key under `USBC_SECRETS_DIR`. |
+| `USBC_AUDIT_KEY` | At least 16 characters. Seals the audit hash chain. Console and gateway must share this value. |
 | `USBC_AUTH` | Set to `entra` when this console's login is Microsoft instead of the local demo viewer. |
 
 Set the four `ENTRA_*` values in the host's secret store. Do not paste them into chat, a file in the repository, or `NEXT_PUBLIC_*`.

@@ -53,7 +53,7 @@ Local lab stack: PostgreSQL plus the console.
 docker compose up --build
 ```
 
-Open http://127.0.0.1:3000. The database password in `compose.yaml` is a development default. Override `POSTGRES_PASSWORD` before sharing the stack.
+Open http://127.0.0.1:3000. The database password in `compose.yaml` is a development default. Override `POSTGRES_PASSWORD` before sharing the stack. Compose also persists `USBC_SESSION_SECRET` and `USBC_AUDIT_KEY` on the `tls-data` volume so the console and gateway share one audit chain. Set those variables yourself before exposing the stack.
 
 Without Docker:
 
@@ -120,7 +120,8 @@ Copy `.env.example` for local overrides. Do not commit secrets.
 | --- | --- |
 | `USBC_STAGE` | `preview` or `production`. Production refuses to start without a real auth mode. |
 | `USBC_AUTH` | `entra`, `cloudflare`, or `platform`. Unset is demo only outside production. |
-| `USBC_SESSION_SECRET` | At least 16 characters. Signs the Microsoft session cookie. |
+| `USBC_SESSION_SECRET` | At least 16 characters. Signs the Microsoft session cookie. The console and gateway must share this value, or `USBC_AUDIT_KEY`. |
+| `USBC_AUDIT_KEY` | At least 16 characters. Seals the audit hash chain. If unset, the process uses `USBC_SESSION_SECRET`, then a key persisted under `USBC_SECRETS_DIR`. |
 | `USBC_PUBLIC_ORIGIN` | Public console origin used for CSRF checks and approval links. Example: `https://portcrest.example.com`. |
 | `DATABASE_URL` / `PG*` | PostgreSQL. `DATA_DIR` selects SQLite instead. |
 | `USBC_DEMO` | Set `0` to skip sample organizations on an empty database. |

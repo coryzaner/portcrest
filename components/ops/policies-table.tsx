@@ -60,7 +60,7 @@ export function PoliciesTable({ rows, tenantId, readOnly }: { rows: PolicyRecord
                   <Button variant="outline" asChild><a href={`#policy-${open.id}`}>Edit policy</a></Button>
                   <QuickActions tenantId={tenantId} readOnly={readOnly} kind="policy" policyId={open.id} />
                 </div>
-                {!open.archived && open.scope !== "All computers" ? (
+                {!open.archived ? (
                   <form method="post" action="/api/v1/policies/archive">
                     <input type="hidden" name="tenantId" value={tenantId} />
                     <input type="hidden" name="policyId" value={open.id} />

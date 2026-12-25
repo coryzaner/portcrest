@@ -13,6 +13,7 @@ import { Providers } from "./ops/providers";
 import { TopBar } from "./ops/top-bar";
 import { SignedInBadge } from "./ops/signed-in-badge";
 import { signedInBadge } from "../src/viewer-badge";
+import { ActionErrorBanner } from "./ops/action-error";
 
 export function Shell({ product, viewer, tenants, tenant, path, counts, endpoints, users, entraLogin = false, cloudflareAccess = false, children }: {
   product: Product;
@@ -43,6 +44,7 @@ export function Shell({ product, viewer, tenants, tenant, path, counts, endpoint
                 {viewer.simulated ? <Alert variant="warning"><AlertTitle>Simulated sign-in</AlertTitle><AlertDescription>This dev server treats you as {viewer.label}. A published console uses the host sign-in. A customer server can use Microsoft sign-in.</AlertDescription></Alert> : null}
                 {(tenant.id === "ten_lab" || tenant.id === "ten_northwind") ? <Alert variant="warning"><AlertTitle>Sample organization</AlertTitle><AlertDescription>These computers, USB devices, and the directory are examples you can click through before a Microsoft tenant is connected.</AlertDescription></Alert> : null}
                 {viewer.role === "requester" ? <Alert><AlertTitle>Requester</AlertTitle><AlertDescription>This session can view USB access requests made for this account. Operator pages, exports, and write actions stay closed.</AlertDescription></Alert> : readOnly ? <Alert><AlertTitle>USBControl.Auditor</AlertTitle><AlertDescription>This session is read only. Write actions are disabled here. The server still rejects them.</AlertDescription></Alert> : null}
+                <ActionErrorBanner />
                 {children}
               </div>
             </main>

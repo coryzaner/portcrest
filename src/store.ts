@@ -4,7 +4,7 @@ import path from "node:path";
 import type { IntuneState, PolicyDocument } from "./types.js";
 import type { ChainedEvent } from "./chain.js";
 import "pg";
-import { seedDemo } from "./seed.js";
+import { repairSampleLabApprovers, seedDemo } from "./seed.js";
 
 /** Thrown when a write would move a record onto another organization. */
 export class RecordConflict extends Error {
@@ -415,6 +415,7 @@ export async function openSqlite(dir: string): Promise<Store> {
   `);
   const store = new SqliteStore(db);
   if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
+  else repairSampleLabApprovers(store);
   return store;
 }
 

@@ -39,9 +39,12 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
   const [encryptedContainers, setEncryptedContainers] = useState<"block" | "audit" | "off">(current?.dlp.encryptedContainers || "audit");
   const [rules, setRules] = useState<DlpRuleRow[]>(current?.dlp.rules || []);
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
   const labels: PurviewLabelOption[] = purview.labels || [];
   function choose(id: string) {
     const next = policies.find((policy) => policy.id === id);
+    setSaved(false);
+    setError("");
     setPolicyId(id);
     setEnabled(next?.dlp.enabled || false);
     setEncryptedContainers(next?.dlp.encryptedContainers || "audit");
@@ -49,9 +52,11 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
   }
   async function save() {
     setError("");
-    const response = await fetch("/api/v1/dlp/save", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId, policyId, dlp: { enabled, rules, encryptedContainers } }) });
+    setSaved(false);
+    const response = await fetch("/api/v1/dlp/save", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ tenantId, policyId, dlp: { enabled, rules, encryptedContainers } }) });
     const payload = await response.json().catch(() => ({})) as { error?: string };
     if (!response.ok) { setError(payload.error || "Could not save DLP policy."); return; }
+    setSaved(true);
     router.refresh();
   }
   return (
@@ -79,7 +84,6 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
           </select>
         </label>
         <p className="note">Encrypted file bodies are not decrypted without the MIP SDK. Unencrypted Purview-labeled Office and PDF files are inspected locally from <span className="mono">MSIP_Label_*</span> metadata. Matching uses the label GUID first (case-insensitive) and the label name as a fallback.</p>
-        {error ? <p className="error">{error}</p> : null}
         <div className="min-w-0 overflow-x-auto">
           <table>
             <thead><tr><th>Detector</th><th>On</th><th>Action</th><th>Label</th></tr></thead>
@@ -100,7 +104,10 @@ export function DlpBoard({ tenantId, readOnly, entraConfigured, policies, events
             </tbody>
           </table>
         </div>
-        <div><Button type="button" disabled={readOnly} onClick={() => { void save(); }}>Save DLP policy</Button></div>
+        {error ? <p className="error" role="alert">{error}</p> : null}
+        {saved ? <p className="okbox" role="status">Saved. Computers pick this up the next time the agent checks in.</p> : null}
+        <div><Button type="button" disabled={readOnly || !policyId} onClick={() => { void save(); }}>Save DLP policy</Button></div>
+        {policies.length === 0 ? <p className="note">No active policy is available. Create or restore a policy before saving DLP settings.</p> : null}
       </section>
       <OpsTable data={events} columns={columns} search={(row) => `${row.detector} ${row.rule} ${row.path} ${row.user} ${row.computer} ${row.action}`} getRowId={(row) => row.id} emptyTitle="No DLP events" emptyBody="Blocked and audited matches from endpoints show up here." facets={[{ id: "action", label: "Action", options: [{ value: "block", label: "Block" }, { value: "audit", label: "Audit" }], value: (row) => row.action }]} />
     </div>

@@ -20,6 +20,8 @@ export default async function PolicyDetailPage({ params, searchParams }: { param
   const mode = policyMode(policy.document.storage.defaultAccess);
   const endpoints = ctx.service.endpoints(ctx.tenant.id).filter((row) => !row.revoked && row.expectedPolicyId === policy.id);
   const { templates } = ctx.service.policies(ctx.tenant.id);
+  const liveAll = ctx.service.activePolicies(ctx.tenant.id).filter((item) => item.document.scope.kind === "all");
+  const lastBaseline = policy.document.scope.kind === "all" && liveAll.length <= 1 && liveAll.some((item) => item.id === policy.id);
   return (
     <div className="stack">
       <div>
@@ -41,12 +43,16 @@ export default async function PolicyDetailPage({ params, searchParams }: { param
           <h2>Edit this policy</h2>
           <span className="pill quiet">{policy.archived ? "Archived · " : ""}{mode.label}</span>
         </div>
-        {policy.document.scope.kind !== "all" && !policy.archived ? (
-          <form method="post" action="/api/v1/policies/archive">
-            <input type="hidden" name="tenantId" value={ctx.tenant.id} />
-            <input type="hidden" name="policyId" value={policy.id} />
-            <button className="button ghost small" type="submit">Archive policy</button>
-          </form>
+        {!policy.archived ? (
+          lastBaseline ? (
+            <p className="note">This is the only all-computers policy. Add another policy before archiving it, so computers still have a fallback.</p>
+          ) : (
+            <form method="post" action="/api/v1/policies/archive">
+              <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+              <input type="hidden" name="policyId" value={policy.id} />
+              <button className="button ghost small" type="submit" disabled={readOnly}>{readOnly ? "Archive policy (read only)" : "Archive policy"}</button>
+            </form>
+          )
         ) : null}
         <p><Link href={`/policy/simulate?policyId=${encodeURIComponent(policy.id)}`}>Test this policy</Link></p>
         <div className="templates">

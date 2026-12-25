@@ -15,7 +15,8 @@ export default async function PolicyPage({ searchParams }: { searchParams: Promi
   const { policies, templates } = ctx.service.policies(ctx.tenant.id);
   const endpoints = ctx.service.endpoints(ctx.tenant.id).filter((row) => !row.revoked);
   const appliedName = templates.find((template) => template.id === query.applied)?.name;
-  const baseline = [...policies].reverse().find((policy) => policy.document.scope.kind === "all") || policies[policies.length - 1];
+  const live = policies.filter((policy) => !policy.archived);
+  const baseline = [...live].reverse().find((policy) => policy.document.scope.kind === "all") || live[live.length - 1];
   const readOnly = ctx.viewer.role === "auditor";
   return (
     <div className="stack">
@@ -24,11 +25,7 @@ export default async function PolicyPage({ searchParams }: { searchParams: Promi
           <h1>Policies</h1>
           <p className="lede">Each policy says what USB storage can do: Dry-Run / Audit, Allow, Read-Only, or Block. Open a policy to edit it, or assign one directly from an endpoint page.</p>
         </div>
-        <form method="post" action="/api/v1/policies">
-          <input type="hidden" name="tenantId" value={ctx.tenant.id} />
-          <input type="hidden" name="name" value="New policy" />
-          <Button type="submit" disabled={readOnly}>{readOnly ? "Create policy (read only)" : "Create policy wizard"}</Button>
-        </form>
+        {readOnly ? <Button type="button" disabled>Create policy (read only)</Button> : <Button asChild><Link href="/policies/new">Create policy wizard</Link></Button>}
       </div>
       {appliedName ? <p className="okbox">Applied “{appliedName}”. The approved list was kept.</p> : null}
       <PurviewLabelsPanel tenantId={ctx.tenant.id} readOnly={readOnly} entraConfigured={entraAppConfigured()} state={ctx.service.purviewLabels(ctx.tenant.id)} />
