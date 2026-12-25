@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -67,14 +68,14 @@ func servePipe(ctx context.Context, name string, handler Handler) {
 func handlePipe(handle windows.Handle, handler Handler) {
 	file := os.NewFile(uintptr(handle), "usbcontrol-pipe")
 	defer file.Close()
-	peer, err := peerOf(handle)
-	if err != nil {
-		peer = Peer{}
-	}
 	var req Request
 	if err := json.NewDecoder(io.LimitReader(file, maxIPCBytes)).Decode(&req); err != nil {
 		_ = json.NewEncoder(file).Encode(Response{OK: false, Error: "The request was not valid."})
 		return
+	}
+	peer, err := peerOf(handle)
+	if err != nil {
+		peer = Peer{}
 	}
 	_ = json.NewEncoder(file).Encode(Dispatch(peer, req, handler))
 }
@@ -124,7 +125,103 @@ func peerOf(handle windows.Handle) (Peer, error) {
 	if sid == "" {
 		return Peer{}, fmt.Errorf("caller sid unavailable")
 	}
-	return Peer{OK: true, PID: int(pid), SID: sid}, nil
+	peer := Peer{OK: true, PID: int(pid), SID: sid}
+	if account, domain, _, lookupErr := user.User.Sid.LookupAccount(""); lookupErr == nil {
+		peer.Name = account
+		peer.Domain = domain
+		peer.Logon = windowsLogon(domain, account)
+	}
+	if named := impersonatePipeUser(handle); named.UPN != "" || named.Name != "" {
+		if named.Name != "" {
+			peer.Name = named.Name
+		}
+		if named.Domain != "" {
+			peer.Domain = named.Domain
+		}
+		if named.Logon != "" {
+			peer.Logon = named.Logon
+		}
+		if named.UPN != "" {
+			peer.UPN = named.UPN
+		}
+	}
+	if peer.UPN == "" && peer.Logon != "" {
+		if upn, transErr := windows.TranslateAccountName(peer.Logon, windows.NameSamCompatible, windows.NameUserPrincipal, 256); transErr == nil {
+			peer.UPN = upn
+		}
+	}
+	if peer.UPN == "" {
+		peer.UPN = peer.Logon
+	}
+	return peer, nil
+}
+
+func windowsLogon(domain, user string) string {
+	user = strings.TrimSpace(user)
+	domain = strings.TrimSpace(domain)
+	if user == "" {
+		return ""
+	}
+	if strings.Contains(user, `\`) {
+		return user
+	}
+	if domain == "" {
+		return user
+	}
+	return domain + `\` + user
+}
+
+func impersonatePipeUser(handle windows.Handle) Peer {
+	if err := impersonateNamedPipeClient(handle); err != nil {
+		return Peer{}
+	}
+	defer revertToSelf()
+	peer := Peer{}
+	if sam := userNameEx(windows.NameSamCompatible); sam != "" {
+		peer.Logon = sam
+		if i := strings.LastIndex(sam, `\`); i >= 0 {
+			peer.Domain = sam[:i]
+			peer.Name = sam[i+1:]
+		} else {
+			peer.Name = sam
+		}
+	}
+	peer.UPN = userNameEx(windows.NameUserPrincipal)
+	return peer
+}
+
+func userNameEx(format uint32) string {
+	n := uint32(0)
+	_ = windows.GetUserNameEx(format, nil, &n)
+	if n == 0 {
+		n = 256
+	}
+	buf := make([]uint16, n)
+	if err := windows.GetUserNameEx(format, &buf[0], &n); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(windows.UTF16ToString(buf))
+}
+
+var (
+	advapi32                       = windows.NewLazySystemDLL("advapi32.dll")
+	procImpersonateNamedPipeClient = advapi32.NewProc("ImpersonateNamedPipeClient")
+	procRevertToSelf               = advapi32.NewProc("RevertToSelf")
+)
+
+func impersonateNamedPipeClient(handle windows.Handle) error {
+	r1, _, err := procImpersonateNamedPipeClient.Call(uintptr(handle))
+	if r1 == 0 {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("could not impersonate the named-pipe caller")
+	}
+	return nil
+}
+
+func revertToSelf() {
+	_, _, _ = procRevertToSelf.Call()
 }
 
 func openPipe(name string) (*os.File, error) {

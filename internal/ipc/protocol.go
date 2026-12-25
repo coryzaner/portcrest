@@ -8,11 +8,15 @@ import (
 )
 
 type Peer struct {
-	OK  bool
-	PID int
-	UID int
-	GID int
-	SID string
+	OK     bool
+	PID    int
+	UID    int
+	GID    int
+	SID    string
+	Name   string
+	Domain string
+	Logon  string
+	UPN    string
 }
 
 const maxIPCBytes = 256 * 1024

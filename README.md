@@ -6,6 +6,10 @@ PortCrest sits between Microsoft Entra ID, enrolled Windows and Linux computers,
 
 This repository is the 2612.3 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement. After a computer is enrolled, later agent and tray updates are pulled from the portal over the mTLS gateway.
 
+## Versioning
+
+PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.3** (December 2026, build 3). The console, agent, tray, and setup package show `2612.3`. `package.json` stores the same release as three-part semver `2612.3.0`. Windows file resources use four-part `2612.3.0.0`, with the string `ProductVersion` set to `2612.3`.
+
 ## Why PortCrest
 
 USB control fails in two common ways: a blanket block that stops real work, or an allow list that nobody can audit. PortCrest keeps the decision with identity, time, and evidence.
@@ -70,13 +74,17 @@ Cross-compile from Linux or macOS:
 
 ```bash
 export CGO_ENABLED=0
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-agent usbcontrol-agent.exe "PortCrest USB Control agent"
+GOARCH=amd64 sh scripts/embed-windows-version.sh cmd/usbcontrol-tray PortCrest-Tray.exe "PortCrest USB Control tray"
 GOOS=windows GOARCH=amd64 go build -o usbcontrol-agent.exe ./cmd/usbcontrol-agent
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o PortCrest-Tray.exe ./cmd/usbcontrol-tray
 ```
 
+`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.3`. Tray and setup also embed the icon and application manifest in that same resource.
+
 On Windows, `scripts/ci.sh` is not required; build the same packages, then run `scripts/test-windows.ps1`. Intune packaging is in [docs/INTUNE.md](docs/INTUNE.md).
 
-The tray opens a PortCrest endpoint window with hostname, enrollment, dry-run or enforcing mode, active policy name and version, default USB posture, last sync time, recent USB allow/block decisions, just-in-time access requests, and offline unlock. The setup package enrolls the service and tray and leaves USB enforcement in dry-run. Re-running setup stops the existing service, replaces the installed binaries, and reports the real Windows error if a file is still locked.
+The tray opens a PortCrest endpoint window with Overview, Activity Log, Request Access, and Offline Unlock tabs. Overview shows hostname, enrollment, dry-run or enforcing mode, active policy name and version, default USB posture, last sync time, which policy applies, temporary access, and recent requests. The setup package enrolls the service and tray and leaves USB enforcement in dry-run. Re-running setup stops the existing service, replaces the installed binaries, and reports the real Windows error if a file is still locked.
 
 ### Pilot vs enforcement
 

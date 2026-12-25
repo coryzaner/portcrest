@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"usbcontrol.dev/agent/internal/brand"
 	"usbcontrol.dev/agent/internal/ipc"
 )
 
@@ -70,9 +71,10 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 	if posture == "" {
 		posture = "Not reported"
 	}
-	tooltip := fmt.Sprintf("PortCrest · %s · %s", mode, host)
-	detail := fmt.Sprintf("Host: %s\nEndpoint: %s\nMode: %s\nPolicy: %s\nPolicy version: %d\nDefault USB posture: %s\nSync: %s\nLast sync: %s",
-		host, empty(resp.EndpointID, "not enrolled"), mode, policyName, resp.PolicyVersion, posture, syncStatus, FormatSyncTime(lastSync))
+	productVersion := brand.Load().Version
+	tooltip := fmt.Sprintf("PortCrest %s · %s · %s", productVersion, mode, host)
+	detail := fmt.Sprintf("PortCrest %s\nHost: %s\nEndpoint: %s\nMode: %s\nPolicy: %s\nPolicy version: %d\nDefault USB posture: %s\nSync: %s\nLast sync: %s",
+		productVersion, host, empty(resp.EndpointID, "not enrolled"), mode, policyName, resp.PolicyVersion, posture, syncStatus, FormatSyncTime(lastSync))
 	if summary := strings.TrimSpace(resp.RuleSummary); summary != "" {
 		detail += "\nRules: " + summary
 	}
@@ -153,12 +155,12 @@ func FilterEvents(events []ipc.TrayEvent, filter string) []ipc.TrayEvent {
 	return out
 }
 
-func EventLine(event ipc.TrayEvent) string {
-	name := strings.TrimSpace(event.Name)
+func EventColumns(event ipc.TrayEvent) (when, name, ids, action, match string) {
+	name = strings.TrimSpace(event.Name)
 	if name == "" {
 		name = "USB device"
 	}
-	ids := strings.TrimSpace(event.VendorID)
+	ids = strings.TrimSpace(event.VendorID)
 	if event.ProductID != "" {
 		if ids != "" {
 			ids += ":"
@@ -176,7 +178,7 @@ func EventLine(event ipc.TrayEvent) string {
 	if rule == "" {
 		rule = strings.TrimSpace(event.Reason)
 	}
-	match := policy
+	match = policy
 	if rule != "" {
 		if match != "" {
 			match += " / "
@@ -186,7 +188,23 @@ func EventLine(event ipc.TrayEvent) string {
 	if match == "" {
 		match = "no matching rule recorded"
 	}
-	return fmt.Sprintf("%s   %s   %s   %s   %s", FormatSyncTime(event.ObservedAt), name, ids, empty(event.Action, "Unknown"), match)
+	return FormatSyncTime(event.ObservedAt), name, ids, empty(event.Action, "Unknown"), match
+}
+
+func EventLine(event ipc.TrayEvent) string {
+	when, name, ids, action, match := EventColumns(event)
+	return fmt.Sprintf("%-20s  %-22s  %-13s  %-18s  %s", when, clip(name, 22), clip(ids, 13), clip(action, 18), match)
+}
+
+func clip(value string, width int) string {
+	runes := []rune(value)
+	if len(runes) <= width {
+		return value
+	}
+	if width <= 1 {
+		return string(runes[:width])
+	}
+	return string(runes[:width-1]) + "…"
 }
 
 func empty(value, fallback string) string {

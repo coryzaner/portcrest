@@ -32,10 +32,11 @@ test("the built gateway bundle starts without a dynamic require error", async ()
       if (child.exitCode !== null) throw new Error(log || "gateway exited");
       const response = await fetch(`http://127.0.0.1:${httpPort}/api/health`);
       if (!response.ok) throw new Error(`health ${response.status}`);
-      return response.json() as Promise<{ ok?: boolean; product?: string }>;
+      return response.json() as Promise<{ ok?: boolean; product?: string; version?: string }>;
     });
     assert.equal(health.ok, true);
     assert.equal(health.product, "USB Control");
+    assert.equal(health.version, "2612.3");
     assert.equal(log.includes("Dynamic require"), false);
     assert.equal(log.includes("ERR_MODULE_NOT_FOUND"), false);
     const tlsStatus = await waitFor(() => tlsHealth(agentPort));

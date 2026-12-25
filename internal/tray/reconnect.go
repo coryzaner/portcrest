@@ -1,6 +1,10 @@
 package tray
 
-import "time"
+import (
+	"time"
+
+	"usbcontrol.dev/agent/internal/brand"
+)
 
 const (
 	minBackoff = 2 * time.Second
@@ -22,16 +26,17 @@ func NextBackoff(prev time.Duration) time.Duration {
 
 // OfflineView is the persistent tray state while the service pipe is down.
 func OfflineView(console string, connecting bool) View {
+	version := brand.Load().Version
 	mode := "Service offline"
-	tooltip := "PortCrest · Service offline"
-	detail := "The PortCrest agent service is not reachable over local IPC. The tray stays open and reconnects automatically."
+	tooltip := "PortCrest " + version + " · Service offline"
+	detail := "PortCrest " + version + ". The PortCrest agent service is not reachable over local IPC. The tray stays open and reconnects automatically."
 	if connecting {
 		mode = "Connecting..."
-		tooltip = "PortCrest · Connecting..."
-		detail = "Connecting to the PortCrest agent service. USB status will appear when the service answers."
+		tooltip = "PortCrest " + version + " · Connecting..."
+		detail = "PortCrest " + version + ". Connecting to the PortCrest agent service. USB status will appear when the service answers."
 	}
 	return View{
-		Connected: false,
+		Connected:     false,
 		Mode:          mode,
 		Tooltip:       tooltip,
 		Detail:        detail,

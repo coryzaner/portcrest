@@ -21,5 +21,8 @@ tsconfig.tsbuildinfo
 /cmd/usbcontrol-setup/rsrc_windows_amd64.syso
 /cmd/usbcontrol-tray/rsrc_windows_amd64.syso
 /cmd/usbcontrol-agent/rsrc_windows_amd64.syso
+/cmd/usbcontrol-agent/version_windows_*.syso
+/cmd/usbcontrol-setup/version_windows_*.syso
+/cmd/usbcontrol-tray/version_windows_*.syso
 /cmd/usbcontrol-setup/payload/*.exe
 

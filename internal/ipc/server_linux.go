@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -108,5 +110,11 @@ func peerFrom(conn net.Conn) (Peer, error) {
 	if credErr != nil || cred == nil || cred.Pid <= 0 {
 		return Peer{}, fmt.Errorf("peer credentials unavailable")
 	}
-	return Peer{OK: true, PID: int(cred.Pid), UID: int(cred.Uid), GID: int(cred.Gid)}, nil
+	peer := Peer{OK: true, PID: int(cred.Pid), UID: int(cred.Uid), GID: int(cred.Gid)}
+	if u, err := user.LookupId(strconv.Itoa(int(cred.Uid))); err == nil {
+		peer.Name = u.Username
+		peer.Logon = u.Username
+		peer.UPN = u.Username
+	}
+	return peer, nil
 }
