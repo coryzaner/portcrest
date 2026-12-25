@@ -72,7 +72,7 @@ func handlePipe(handle windows.Handle, handler Handler) {
 		peer = Peer{}
 	}
 	var req Request
-	if err := json.NewDecoder(io.LimitReader(file, 32*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(file, maxIPCBytes)).Decode(&req); err != nil {
 		_ = json.NewEncoder(file).Encode(Response{OK: false, Error: "The request was not valid."})
 		return
 	}
@@ -94,8 +94,8 @@ func createPipe(name string) (windows.Handle, error) {
 		windows.PIPE_ACCESS_DUPLEX,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
 		windows.PIPE_UNLIMITED_INSTANCES,
-		32*1024,
-		32*1024,
+		maxIPCBytes,
+		maxIPCBytes,
 		0,
 		&sa,
 	)

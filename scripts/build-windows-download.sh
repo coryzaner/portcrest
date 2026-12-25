@@ -9,6 +9,7 @@ go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
   -o cmd/usbcontrol-setup/rsrc_windows_amd64.syso
 go run github.com/akavel/rsrc@v0.10.2 -arch amd64 \
   -ico cmd/usbcontrol-tray/portcrest.ico \
+  -manifest cmd/usbcontrol-tray/portcrest.manifest \
   -o cmd/usbcontrol-tray/rsrc_windows_amd64.syso
 
 gateway=${USBC_GATEWAY_HOST:-}

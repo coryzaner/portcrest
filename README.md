@@ -76,7 +76,7 @@ GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o PortCrest-Tray.ex
 
 On Windows, `scripts/ci.sh` is not required; build the same packages, then run `scripts/test-windows.ps1`. Intune packaging is in [docs/INTUNE.md](docs/INTUNE.md).
 
-The tray shows connection, policy version, and whether the agent is in dry-run. The setup package enrolls the service and tray and leaves USB enforcement in dry-run.
+The tray opens a PortCrest endpoint window with hostname, enrollment, dry-run or enforcing mode, active policy name and version, default USB posture, last sync time, recent USB allow/block decisions, just-in-time access requests, and offline unlock. The setup package enrolls the service and tray and leaves USB enforcement in dry-run. Re-running setup stops the existing service, replaces the installed binaries, and reports the real Windows error if a file is still locked.
 
 ### Pilot vs enforcement
 

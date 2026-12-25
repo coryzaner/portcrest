@@ -3,21 +3,34 @@ package tray
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"usbcontrol.dev/agent/internal/ipc"
 )
 
 type View struct {
-	Connected bool
-	Enrolled  bool
-	DryRun    bool
-	Hostname  string
-	Endpoint  string
-	Mode      string
-	Tooltip   string
-	Detail    string
-	Console   string
-	Scan      string
+	Connected      bool
+	Enrolled       bool
+	DryRun         bool
+	Hostname       string
+	Endpoint       string
+	Mode           string
+	Tooltip        string
+	Detail         string
+	Console        string
+	Scan           string
+	PolicyName     string
+	PolicyID       string
+	PolicyVersion  int
+	DefaultPosture string
+	RuleSummary    string
+	SyncStatus     string
+	LastSyncAt     string
+	LastSyncLabel  string
+	Enrollment     string
+	Events         []ipc.TrayEvent
+	Grants         []ipc.TrayGrant
+	Requests       []ipc.TrayRequest
 }
 
 func FromResponse(resp ipc.Response, err error, console string) View {
@@ -30,29 +43,144 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 	}
 	mode := "Enforcing"
 	if resp.DryRun {
-		mode = "Dry-run"
+		mode = "Dry-Run"
 	}
 	scan := strings.TrimSpace(resp.ScanMessage)
+	policyName := strings.TrimSpace(resp.PolicyName)
+	if policyName == "" {
+		policyName = strings.TrimSpace(resp.PolicyID)
+	}
+	if policyName == "" {
+		policyName = "No policy applied yet"
+	}
+	syncStatus := strings.TrimSpace(resp.SyncStatus)
+	if syncStatus == "" {
+		syncStatus = "Never synced"
+	}
+	lastSync := strings.TrimSpace(resp.LastSyncAt)
+	if lastSync == "" {
+		lastSync = strings.TrimSpace(resp.CachedAt)
+	}
+	enrollment := "Not enrolled"
+	if resp.EndpointID != "" {
+		enrollment = "Enrolled"
+	}
+	posture := strings.TrimSpace(resp.DefaultPosture)
+	if posture == "" {
+		posture = "Not reported"
+	}
 	tooltip := fmt.Sprintf("PortCrest · %s · %s", mode, host)
-	detail := fmt.Sprintf("Host: %s\nEndpoint: %s\nMode: %s\nPolicy version: %d\nSync: %s", host, empty(resp.EndpointID, "not enrolled"), mode, resp.PolicyVersion, empty(resp.SyncStatus, "unknown"))
+	detail := fmt.Sprintf("Host: %s\nEndpoint: %s\nMode: %s\nPolicy: %s\nPolicy version: %d\nDefault USB posture: %s\nSync: %s\nLast sync: %s",
+		host, empty(resp.EndpointID, "not enrolled"), mode, policyName, resp.PolicyVersion, posture, syncStatus, FormatSyncTime(lastSync))
+	if summary := strings.TrimSpace(resp.RuleSummary); summary != "" {
+		detail += "\nRules: " + summary
+	}
 	if scan != "" {
 		detail += "\nScan: " + scan
 	}
 	if resp.Detail != "" {
 		detail += "\n" + resp.Detail
 	}
-	return View{
-		Connected: true,
-		Enrolled:  resp.EndpointID != "",
-		DryRun:    resp.DryRun,
-		Hostname:  host,
-		Endpoint:  resp.EndpointID,
-		Mode:      mode,
-		Tooltip:   tooltip,
-		Detail:    detail,
-		Console:   console,
-		Scan:      scan,
+	if console == "" {
+		console = strings.TrimSpace(resp.ConsoleURL)
 	}
+	return View{
+		Connected:      true,
+		Enrolled:       resp.EndpointID != "",
+		DryRun:         resp.DryRun,
+		Hostname:       host,
+		Endpoint:       resp.EndpointID,
+		Mode:           mode,
+		Tooltip:        tooltip,
+		Detail:         detail,
+		Console:        console,
+		Scan:           scan,
+		PolicyName:     policyName,
+		PolicyID:       resp.PolicyID,
+		PolicyVersion:  resp.PolicyVersion,
+		DefaultPosture: posture,
+		RuleSummary:    resp.RuleSummary,
+		SyncStatus:     syncStatus,
+		LastSyncAt:     lastSync,
+		LastSyncLabel:  FormatSyncTime(lastSync),
+		Enrollment:     enrollment,
+		Events:         resp.Events,
+		Grants:         resp.Grants,
+		Requests:       resp.Requests,
+	}
+}
+
+func FormatSyncTime(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "Never"
+	}
+	when, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		when, err = time.Parse(time.RFC3339Nano, value)
+	}
+	if err != nil {
+		return value
+	}
+	return when.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+func FilterEvents(events []ipc.TrayEvent, filter string) []ipc.TrayEvent {
+	filter = strings.ToLower(strings.TrimSpace(filter))
+	if filter == "" || filter == "all" {
+		return events
+	}
+	var out []ipc.TrayEvent
+	for _, event := range events {
+		action := strings.ToLower(event.Action)
+		switch filter {
+		case "blocked":
+			if strings.Contains(action, "block") || strings.Contains(action, "dry-run") {
+				out = append(out, event)
+			}
+		case "allowed":
+			if action == "allowed" || action == "read-only" {
+				out = append(out, event)
+			}
+		}
+	}
+	return out
+}
+
+func EventLine(event ipc.TrayEvent) string {
+	name := strings.TrimSpace(event.Name)
+	if name == "" {
+		name = "USB device"
+	}
+	ids := strings.TrimSpace(event.VendorID)
+	if event.ProductID != "" {
+		if ids != "" {
+			ids += ":"
+		}
+		ids += event.ProductID
+	}
+	if ids == "" {
+		ids = "unknown"
+	}
+	policy := strings.TrimSpace(event.PolicyName)
+	if policy == "" {
+		policy = strings.TrimSpace(event.PolicyID)
+	}
+	rule := strings.TrimSpace(event.RuleID)
+	if rule == "" {
+		rule = strings.TrimSpace(event.Reason)
+	}
+	match := policy
+	if rule != "" {
+		if match != "" {
+			match += " / "
+		}
+		match += rule
+	}
+	if match == "" {
+		match = "no matching rule recorded"
+	}
+	return fmt.Sprintf("%s   %s   %s   %s   %s", FormatSyncTime(event.ObservedAt), name, ids, empty(event.Action, "Unknown"), match)
 }
 
 func empty(value, fallback string) string {

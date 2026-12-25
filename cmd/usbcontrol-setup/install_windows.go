@@ -29,17 +29,6 @@ const (
 )
 
 func installAndEnroll(cfg setupConfig) string {
-	if cfg.Expired {
-		return "This download's enrollment token has expired. Download PortCrest Setup again from the console."
-	}
-	enrollURL, agentURL, err := enrollmentURL(cfg.Server)
-	if err != nil {
-		return err.Error()
-	}
-	pem, err := loadPublicCA(cfg.CAFile)
-	if err != nil {
-		return err.Error()
-	}
 	programFiles := os.Getenv("ProgramFiles")
 	programData := os.Getenv("ProgramData")
 	if programFiles == "" || programData == "" {
@@ -47,6 +36,21 @@ func installAndEnroll(cfg setupConfig) string {
 	}
 	installDir := filepath.Join(programFiles, installDirName)
 	dataDir := filepath.Join(programData, installDirName)
+	alreadyEnrolled := false
+	if st, err := agent.Load(dataDir); err == nil && st.EndpointID != "" {
+		alreadyEnrolled = true
+	}
+	if cfg.Expired && !alreadyEnrolled {
+		return "This download's enrollment token has expired. Download PortCrest Setup again from the console."
+	}
+	enrollURL, agentURL, err := enrollmentURL(cfg.Server)
+	if err != nil {
+		return err.Error()
+	}
+	pem, err := loadPublicCA(cfg.CAFile)
+	if err != nil && !alreadyEnrolled {
+		return err.Error()
+	}
 	if err := os.MkdirAll(installDir, 0755); err != nil {
 		return "Cannot create the install directory: " + err.Error()
 	}
@@ -55,14 +59,19 @@ func installAndEnroll(cfg setupConfig) string {
 	}
 	agentPath := filepath.Join(installDir, "usbcontrol-agent.exe")
 	trayPath := filepath.Join(installDir, "PortCrest-Tray.exe")
+	stopExistingInstall()
 	if err := writeEmbedded("payload/usbcontrol-agent.exe", agentPath); err != nil {
-		return "This setup package does not include the agent binary. Rebuild PortCrest Setup."
+		return payloadInstallError("agent", agentPath, err)
 	}
 	if err := writeEmbedded("payload/PortCrest-Tray.exe", trayPath); err != nil {
-		return "This setup package does not include the tray companion. Rebuild PortCrest Setup."
+		return payloadInstallError("tray", trayPath, err)
 	}
 	caCopy := filepath.Join(dataDir, "ca.crt")
-	if err := os.WriteFile(caCopy, pem, 0600); err != nil {
+	if len(pem) > 0 {
+		if err := os.WriteFile(caCopy, pem, 0600); err != nil {
+			return "Could not save trusted CA."
+		}
+	} else if _, err := os.Stat(caCopy); err != nil {
 		return "Could not save trusted CA."
 	}
 	if _, err := agent.Load(dataDir); err != nil {
@@ -145,10 +154,33 @@ func loadPublicCA(caFile string) ([]byte, error) {
 
 func writeEmbedded(name, dest string) error {
 	raw, err := payloadFS.ReadFile(name)
-	if err != nil || len(raw) < 64 {
-		return fmt.Errorf("missing embedded file")
+	if ready := payloadReady(raw, err); ready != nil {
+		return ready
 	}
-	return os.WriteFile(dest, raw, 0755)
+	var last error
+	for attempt := 0; attempt < 8; attempt++ {
+		last = os.WriteFile(dest, raw, 0755)
+		if last == nil {
+			return nil
+		}
+		time.Sleep(400 * time.Millisecond)
+		stopExistingInstall()
+	}
+	return last
+}
+
+func stopExistingInstall() {
+	_ = exec.Command("sc.exe", "stop", serviceName).Run()
+	for i := 0; i < 20; i++ {
+		out, err := exec.Command("sc.exe", "query", serviceName).CombinedOutput()
+		text := strings.ToLower(string(out))
+		if err != nil || strings.Contains(text, "stopped") || strings.Contains(text, "does not exist") {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	_ = exec.Command("taskkill.exe", "/IM", "PortCrest-Tray.exe", "/F").Run()
+	time.Sleep(300 * time.Millisecond)
 }
 
 func protectDir(dir string) error {

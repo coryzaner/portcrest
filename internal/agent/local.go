@@ -39,17 +39,44 @@ func localStatus(dir string) ipc.Response {
 	}
 	host, _ := os.Hostname()
 	runtime := LoadRuntime(dir)
+	now := time.Now().UTC()
+	doc := state.Policy
+	policyID := state.AppliedPolicyID
+	policyName := state.AppliedPolicyName
+	cachedAt := ""
+	if cached, ok := OpenCache(dir, decodeKey(state.SigningKey)); ok {
+		if cached.Policy.USB.DefaultAction != "" || cached.Policy.Storage.DefaultAccess != "" || len(cached.Policy.USB.Rules) > 0 {
+			doc = cached.Policy
+		}
+		if cached.PolicyID != "" {
+			policyID = cached.PolicyID
+		}
+		if cached.PolicyName != "" {
+			policyName = cached.PolicyName
+		}
+		cachedAt = cached.CachedAt
+		if state.AppliedPolicyVersion == 0 {
+			state.AppliedPolicyVersion = cached.Version
+		}
+	}
+	if policyName == "" {
+		policyName = policyID
+	}
+	status, lastSync := syncStatusFor(state, cachedAt, now)
 	resp := ipc.Response{
 		OK: true, EndpointID: state.EndpointID, Hostname: host, Detail: "enrolled",
 		DryRun: runtime.DryRun, ConsoleURL: runtime.ConsoleURL,
 		PolicyVersion: state.AppliedPolicyVersion, PolicyHash: state.AppliedPolicyHash,
+		PolicyID: policyID, PolicyName: policyName, DefaultPosture: DefaultPosture(doc),
+		RuleSummary: RuleSummary(doc, policyName), CachedAt: cachedAt, LastSyncAt: lastSync, SyncStatus: status,
+		Events: RecentEvents(dir), Grants: publicGrants(state, now), Requests: RecentRequests(dir),
 	}
-	if status, err := client.ReadStatus(dir); err == nil {
-		resp.ScanPhase = status.Phase
-		resp.ScanMessage = status.Message
-		resp.ScanOutcome = status.Outcome
-		resp.ScanThreat = status.Threat
-		resp.ScanProgress = status.Progress
+	if scanStatus, err := client.ReadStatus(dir); err == nil {
+		resp.ScanPhase = scanStatus.Phase
+		resp.ScanMessage = scanStatus.Message
+		resp.ScanOutcome = scanStatus.Outcome
+		resp.ScanThreat = scanStatus.Threat
+		resp.ScanProgress = scanStatus.Progress
 	}
 	return resp
 }
@@ -70,6 +97,14 @@ func localRequest(dir string, req ipc.Request) ipc.Response {
 	if err := clientFrom(state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user); err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
+	minutes := req.Minutes
+	if minutes <= 0 {
+		minutes = 60
+	}
+	RecordRequest(dir, ipc.TrayRequest{
+		Name: req.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
+		Class: req.ClassName, Reason: strings.TrimSpace(req.Reason), Minutes: minutes, Status: "pending",
+	})
 	return ipc.Response{OK: true, Detail: "Request submitted."}
 }
 
