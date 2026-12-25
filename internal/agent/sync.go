@@ -28,7 +28,7 @@ func localSync(dir string, enforcer platform.Enforcer) ipc.Response {
 	if err != nil || state.EndpointID == "" {
 		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
 	}
-	return pullAndApply(dir, &state, clientFrom(state), enforcer)
+	return pullAndApply(dir, &state, clientFrom(dir, state), enforcer)
 }
 
 func pullAndApply(dir string, state *State, source policySource, enforcer platform.Enforcer) ipc.Response {
@@ -48,6 +48,12 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	}
 	state.Policy = bundle.Policy
 	state.Grants = append([]policy.Grant{}, bundle.Grants...)
+	if bundle.UninstallPINHash != "" {
+		state.UninstallPINHash = bundle.UninstallPINHash
+	}
+	if len(bundle.EndpointGroupIDs) > 0 {
+		state.EndpointGroupIDs = append([]string{}, bundle.EndpointGroupIDs...)
+	}
 	if state.SigningKey == "" && len(bundle.SigningKey) == ed25519.PublicKeySize {
 		state.SigningKey = base64.StdEncoding.EncodeToString(bundle.SigningKey)
 	}
@@ -140,6 +146,7 @@ func applyBundle(enforcer platform.Enforcer, bundle client.PolicyBundle, state *
 	local := platform.ReadSessions()
 	subjects := platform.BindSubjects(local, bundle.Subjects)
 	prepare(enforcer, subjects, state.EndpointID, host, state.Keyboard, bundle.Compliance, bundle.Policy.Scan)
+	prepareGroups(enforcer, state.EndpointGroupIDs)
 	devices, err := enforcer.Scan()
 	if err != nil {
 		return err

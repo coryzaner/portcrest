@@ -36,7 +36,7 @@ test("the built gateway bundle starts without a dynamic require error", async ()
     });
     assert.equal(health.ok, true);
     assert.equal(health.product, "USB Control");
-    assert.equal(health.version, "2612.4");
+    assert.equal(health.version, "2612.5");
     assert.equal(log.includes("Dynamic require"), false);
     assert.equal(log.includes("ERR_MODULE_NOT_FOUND"), false);
     const tlsStatus = await waitFor(() => tlsHealth(agentPort));

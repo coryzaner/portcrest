@@ -24,7 +24,10 @@ function serve(tlsOn: boolean) {
   return async (req: http.IncomingMessage, res: http.ServerResponse) => {
     try {
       const path = req.url || "/";
-      if (!tlsOn && agentGatewayPath(path.split("?")[0])) {
+      const pathname = path.split("?")[0];
+      const deviceKey = Boolean(req.headers["x-portcrest-signature"]);
+      const enroll = pathname === "/api/v1/enroll" || pathname === "/api/agent/enroll";
+      if (!tlsOn && agentGatewayPath(pathname) && !deviceKey && !enroll) {
         res.writeHead(404, { "content-type": "application/json", "cache-control": "private, no-store" });
         res.end(JSON.stringify({ error: "Agents connect through the certificate gateway." }));
         return;
@@ -82,7 +85,7 @@ const tlsOptions = {
   requestCert: true,
   rejectUnauthorized: false,
 };
-http.createServer(serve(false)).listen(httpPort, "127.0.0.1");
+http.createServer(serve(false)).listen(httpPort, process.env.USBC_HTTP_BIND || "127.0.0.1");
 https.createServer(tlsOptions, serve(true)).listen(enrollPort, bind);
 https.createServer(tlsOptions, serve(true)).listen(agentPort, bind);
 console.log(`console http://127.0.0.1:${httpPort}`);

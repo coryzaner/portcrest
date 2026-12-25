@@ -88,7 +88,7 @@ export type ScanException = {
 };
 
 export type DlpAction = "block" | "audit";
-export type DlpKind = "purview-label" | "credit-card" | "password" | "private-key" | "aws-token" | "github-token" | "api-token" | "ssn" | "email";
+export type DlpKind = "purview-label" | "credit-card" | "password" | "private-key" | "aws-token" | "github-token" | "api-token" | "ssn" | "email" | "gcp-token" | "azure-token" | "gitlab-token" | "slack-token" | "stripe-token" | "jwt" | "db-connection" | "iban" | "passport" | "drivers-license" | "mrn" | "dob";
 
 export type DlpRule = {
   id: string;
@@ -106,6 +106,17 @@ export type DlpSettings = {
   enabled: boolean;
   rules: DlpRule[];
   encryptedContainers?: EncryptedContainerAction;
+  secretsPack?: boolean;
+  piiPack?: boolean;
+  maxFileBytes?: number;
+};
+
+export type ForensicsSettings = {
+  enabled: boolean;
+  shadowCopy: boolean;
+  maxFileBytes: number;
+  retentionFiles: number;
+  retentionBytes: number;
 };
 
 export type ApprovalRoute = "security" | "manager" | "manager-then-security";
@@ -145,7 +156,7 @@ export type InspectSettings = {
 
 export type PolicyDocument = {
   usb: { defaultAction: Action; rules: USBRule[] };
-  removable: { blockExecution: boolean; readOnly: boolean; requireEncryption: boolean; encryptionUnknown: "readOnly" | "block" };
+  removable: { blockExecution: boolean; readOnly: boolean; requireEncryption: boolean; encryptionUnknown: "readOnly" | "block"; unencryptedAction?: "block" | "readOnly" };
   channels: {
     printer: Action;
     wifi: Action;
@@ -170,6 +181,8 @@ export type PolicyDocument = {
   posture: PostureSettings;
   review: ReviewSettings;
   inspect: InspectSettings;
+  compound: { conflict: "deny-overrides" | "priority"; rules: import("./compound.js").CompoundRule[] };
+  forensics: ForensicsSettings;
 };
 
 export type Device = {

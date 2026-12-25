@@ -35,6 +35,9 @@ import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationK
 import { RecordConflict, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
 import type { AccessException, Device, DlpSettings, PolicyDocument } from "./types.js";
 import { issueToken, verifyToken } from "./unlock.js";
+import { issueBreakGlass, verifyBreakGlass } from "./breakglass.js";
+import { hashPin, publicPinState, verifyPin } from "./pin.js";
+import { csvCell } from "./csv.js";
 import { loadProduct } from "./product.js";
 import { publicKeyRaw, signCanonical } from "./signing.js";
 import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
@@ -872,10 +875,11 @@ export class Service {
     return { endpoint, plainToken, csrPem: meta.csrPem };
   }
 
-  finishEnroll(endpointId: string, fingerprint: string) {
+  finishEnroll(endpointId: string, fingerprint: string, devicePublicKey = "") {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) throw new ServiceError(404, "That computer was not found.");
     endpoint.certFingerprint = fingerprint;
+    if (devicePublicKey.trim()) endpoint.devicePublicKey = devicePublicKey.trim().slice(0, 120);
     this.store.updateEndpoint(endpoint);
   }
 
@@ -951,7 +955,7 @@ export class Service {
     return endpoint;
   }
 
-  agentPolicy(endpoint: Endpoint, sessions: { upn?: string; sid?: string; name?: string; objectId?: string; locked?: boolean; active?: boolean }[] = []) {
+  agentPolicy(endpoint: Endpoint, sessions: { upn?: string; sid?: string; name?: string; objectId?: string; locked?: boolean; active?: boolean; groupIds?: string[] }[] = []) {
     this.touch(endpoint);
     this.expireGrants(endpoint.tenantId);
     this.expireExceptions(endpoint.tenantId);
@@ -985,6 +989,8 @@ export class Service {
       policy: expected.document, grants, subjects, compliance: endpoint.intune || "",
       signatures: notice.signatures, yaraSignatures: notice.yaraSignatures,
       update: this.agentUpdateManifest(endpoint),
+      uninstallPinHash: endpoint.uninstallPinHash || this.store.getTenant(endpoint.tenantId)?.uninstallPinHash || "",
+      endpointGroupIds: endpoint.groupIds || [],
     };
     return { ...snapshot, ...signCanonical(snapshot) };
   }
@@ -1033,7 +1039,11 @@ export class Service {
     return { stored: Math.min(devices.length, 200) };
   }
 
-  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string }) {
+  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string; consoleUser?: string; userSid?: string; userUpn?: string; groupIds?: string[] }) {
+    if (info.consoleUser) endpoint.consoleUser = clip(info.consoleUser, 180);
+    if (info.userSid) endpoint.consoleUserSid = clip(info.userSid, 180);
+    if (info.userUpn) endpoint.consoleUserUpn = clip(info.userUpn, 180);
+    if (Array.isArray(info.groupIds)) endpoint.consoleGroups = info.groupIds.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
     endpoint.lastSeenAt = nowIso();
     if (info.machineId) this.bindMachineId(endpoint, info.machineId);
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
@@ -2852,6 +2862,109 @@ export class Service {
   private assertAdminActor(actor: Actor) {
     this.assertNotAuditor(actor);
     if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change authentication settings.");
+  }
+
+  pinState(tenantId: string, endpointId = "") {
+    const tenant = this.requireTenant(tenantId);
+    if (endpointId) {
+      const endpoint = this.ownedEndpoint(tenantId, endpointId);
+      return { tenant: publicPinState(tenant.uninstallPinHash), endpoint: publicPinState(endpoint.uninstallPinHash) };
+    }
+    return { tenant: publicPinState(tenant.uninstallPinHash) };
+  }
+
+  setUninstallPin(tenantId: string, pin: string, actor: Actor, endpointId = "") {
+    this.assertAdminActor(actor);
+    const hash = hashPin(pin);
+    if (endpointId) {
+      const endpoint = this.ownedEndpoint(tenantId, endpointId);
+      endpoint.uninstallPinHash = hash;
+      this.store.updateEndpoint(endpoint);
+      this.audit(tenantId, endpoint.id, "endpoint.pin.rotated", "audit", actor.label, `Uninstall PIN rotated for ${endpoint.hostname}`, {}, deviceBlank());
+      return publicPinState(hash);
+    }
+    const tenant = this.requireTenant(tenantId);
+    tenant.uninstallPinHash = hash;
+    this.store.updateTenant(tenant);
+    this.audit(tenantId, "", "tenant.pin.rotated", "audit", actor.label, "Organization uninstall PIN rotated", {}, deviceBlank());
+    return publicPinState(hash);
+  }
+
+  verifyUninstallPin(tenantId: string, pin: string, endpointId = "") {
+    const tenant = this.requireTenant(tenantId);
+    const endpoint = endpointId ? this.ownedEndpoint(tenantId, endpointId) : undefined;
+    const stored = endpoint?.uninstallPinHash || tenant.uninstallPinHash || "";
+    if (!stored) return { ok: true, required: false };
+    const ok = verifyPin(pin, stored);
+    if (!ok && endpoint) {
+      this.audit(tenantId, endpoint.id, "endpoint.tamper.attempt", "block", endpoint.hostname, `Unauthorized stop or uninstall attempt on ${endpoint.hostname}`, {}, deviceBlank());
+    }
+    return { ok, required: true };
+  }
+
+  issueBreakGlassCode(tenantId: string, input: { endpointId: string; minutes: number; reason: string; ticket: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin" && actor.role !== "approver") throw new ServiceError(403, "Only an administrator or approver can issue a break-glass code.");
+    const endpoint = this.ownedEndpoint(tenantId, input.endpointId);
+    if (endpoint.revokedAt) throw new ServiceError(409, "That computer was revoked.");
+    const issued = issueBreakGlass({ endpointId: endpoint.id, minutes: input.minutes, reason: input.reason, ticket: input.ticket });
+    this.store.putRecord({
+      id: newId("bg"), tenantId, kind: "break-glass",
+      json: { endpointId: endpoint.id, nonce: issued.claims.nonce, exp: issued.claims.exp, reason: issued.claims.reason, ticket: issued.claims.ticket, issuedAt: nowIso(), issuedBy: actor.label, usedAt: "" },
+    });
+    this.audit(tenantId, endpoint.id, "breakglass.issued", "allow", actor.label, `Break-glass code issued for ${endpoint.hostname} ticket ${issued.claims.ticket}`, {}, deviceBlank());
+    return { token: issued.token, expiresAt: new Date(issued.claims.exp * 1000).toISOString(), endpointId: endpoint.id, hostname: endpoint.hostname };
+  }
+
+  reportBreakGlass(endpoint: Endpoint, token: string) {
+    const checked = verifyBreakGlass(publicKeyRaw(), endpoint.id, token, Math.floor(Date.now() / 1000));
+    if (!checked.ok) throw new ServiceError(400, checked.reason);
+    const rows = this.store.listRecords(endpoint.tenantId, "break-glass");
+    const row = rows.find((item) => (item.json as { nonce?: string }).nonce === checked.claims.nonce);
+    if (row) {
+      const json = row.json as { usedAt?: string };
+      if (json.usedAt) throw new ServiceError(400, "That code was already used.");
+      this.store.putRecord({ ...row, json: { ...json, usedAt: nowIso() } });
+    }
+    this.audit(endpoint.tenantId, endpoint.id, "breakglass.used", "allow", endpoint.hostname, `Offline break-glass unlock used on ${endpoint.hostname}`, {}, deviceBlank());
+    return { ok: true, expiresAt: new Date(checked.claims.exp * 1000).toISOString() };
+  }
+
+  recordForensics(endpoint: Endpoint, records: { sha256?: string; name?: string; size?: number; user?: string; serial?: string; timestamp?: string; copied?: boolean }[]) {
+    this.touch(endpoint);
+    const stored = [];
+    for (const item of records.slice(0, 100)) {
+      const sha256hex = String(item.sha256 || "").toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(sha256hex)) continue;
+      const row = {
+        id: newId("fx"),
+        sha256: sha256hex,
+        name: clip(item.name || "", 180),
+        size: Math.max(0, Math.min(Number(item.size) || 0, 32 << 20)),
+        user: clip(item.user || endpoint.consoleUser || "", 180),
+        serial: clip(item.serial || "", 128),
+        timestamp: clip(item.timestamp || nowIso(), 40),
+        copied: Boolean(item.copied),
+        endpointId: endpoint.id,
+        hostname: endpoint.hostname,
+      };
+      this.store.putRecord({ id: row.id, tenantId: endpoint.tenantId, kind: "forensics", json: row });
+      this.audit(endpoint.tenantId, endpoint.id, "forensics.file", "audit", row.user || endpoint.hostname, `${row.name} ${row.sha256}`, {}, { vendorId: "", productId: "", serial: row.serial, class: "storage", name: row.name });
+      stored.push(row);
+    }
+    return { stored: stored.length };
+  }
+
+  forensicsView(tenantId: string) {
+    return this.store.listRecords(tenantId, "forensics").map((row) => row.json as { id: string; sha256: string; name: string; size: number; user: string; serial: string; timestamp: string; copied: boolean; endpointId: string; hostname: string }).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }
+
+  forensicsCsv(tenantId: string) {
+    const lines = ["when,file,sha256,size,user,serial,computer,copied"];
+    for (const row of this.forensicsView(tenantId)) {
+      lines.push([row.timestamp, row.name, row.sha256, String(row.size), row.user, row.serial, row.hostname, row.copied ? "yes" : "no"].map(csvCell).join(","));
+    }
+    return `${lines.join("\r\n")}\r\n`;
   }
 }
 

@@ -1,0 +1,35 @@
+# Single-port PortCrest edge. Caddy terminates HTTPS on :443 and splits
+# console traffic from agent traffic. Lab stacks behind cloudflared can keep
+# using compose.override.yaml and leave Caddy unpublished.
+
+{
+	email {$PORTCREST_ACME_EMAIL:admin@localhost}
+}
+
+{$PORTCREST_HOST:localhost} {
+	encode gzip
+	handle /api/agent/* {
+		reverse_proxy console:8787
+	}
+	handle /api/v1/agent/* {
+		reverse_proxy console:8787
+	}
+	handle /api/v1/enroll {
+		reverse_proxy console:8787
+	}
+	handle /gateway/* {
+		reverse_proxy console:8787
+	}
+	handle {
+		reverse_proxy console:3000
+	}
+}
+
+# Optional split hostnames. Uncomment and set DNS when the console and agents
+# should not share a name:
+# console.example.com {
+# 	reverse_proxy console:3000
+# }
+# agents.example.com {
+# 	reverse_proxy console:8787
+# }

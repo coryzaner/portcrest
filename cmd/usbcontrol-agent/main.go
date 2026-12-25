@@ -47,6 +47,8 @@ func main() {
 		os.Exit(run(importSignatures(os.Args[2:])))
 	case "apply-update":
 		os.Exit(run(applyUpdate(os.Args[2:])))
+	case "authorize-stop", "uninstall":
+		os.Exit(run(authorizeStop(os.Args[2:])))
 	default:
 		usage()
 		os.Exit(2)
@@ -54,7 +56,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "Usage: usbcontrol-agent enroll|run|service|status|request|unlock|confirm-keyboard|sync|import-signatures|apply-update|version\n")
+	fmt.Fprintf(os.Stderr, "Usage: usbcontrol-agent enroll|run|service|status|request|unlock|confirm-keyboard|sync|import-signatures|apply-update|authorize-stop|uninstall|version\n")
 }
 
 func applyUpdate(args []string) error {
@@ -124,7 +126,7 @@ func enroll(args []string) error {
 		name, _ = os.Hostname()
 	}
 	product := brand.Load()
-	enrolled, err := (&client.Client{Server: *server, Token: token, CAFile: *ca, SystemRoots: *system}).Enroll(name, runtime.GOOS, runtime.GOARCH, product.Version)
+	enrolled, err := (&client.Client{Server: *server, Token: token, CAFile: *ca, SystemRoots: *system, DataDir: *data}).Enroll(name, runtime.GOOS, runtime.GOARCH, product.Version)
 	if err != nil {
 		return err
 	}

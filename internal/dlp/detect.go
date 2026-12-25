@@ -65,6 +65,7 @@ func detectText(text, path, sum string, rules []Rule) []Finding {
 			out = append(out, finding(rule, "password", path, sum, "********", count))
 		}
 	}
+	out = append(out, detectPacks(text, path, sum, rules)...)
 	return out
 }
 

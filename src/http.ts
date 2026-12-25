@@ -18,6 +18,7 @@ import { dlpCsv, unusedCsv, unusedJson, windowDays } from "./wave2.js";
 import { safeFileName } from "./signatures.js";
 import { agentUpdatePath } from "./updates.js";
 import { scimList, scimResourceTypes, scimSchemas, serviceProviderConfig } from "./scim.js";
+import { verifyDeviceSignature } from "./device-key.js";
 
 export type HandleOptions = {
   clientCertFingerprint?: string;
@@ -252,6 +253,18 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requireRole(viewer, "admin");
     return json(service.publicSso(tenantIdFor(tenantOf(request, url)), requestOrigin(request)));
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/settings/pin") {
+    requireRole(viewer, "admin");
+    return json(service.pinState(tenantIdFor(tenantOf(request, url)), url.searchParams.get("endpointId") || ""));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/forensics") {
+    requireRole(viewer, "approver");
+    return json({ records: service.forensicsView(tenantIdFor(tenantOf(request, url))) });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/forensics.csv") {
+    requireRole(viewer, "approver");
+    return file(service.forensicsCsv(tenantIdFor(tenantOf(request, url))), "text/csv; charset=utf-8", "portcrest-forensics.csv");
+  }
   if (request.method === "GET" && url.pathname === "/api/v1/investigations") {
     requireRole(viewer, "approver");
     const types = (url.searchParams.get("types") || "").split(",").map((item) => item.trim()).filter(Boolean);
@@ -325,9 +338,10 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   const body = await readBody(request);
   const requestedTenant = String(body.tenantId || tenantOf(request, url) || "");
   const tenantId = url.pathname === "/api/v1/tenants" ? "" : tenantIdFor(requestedTenant);
-  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent"].includes(url.pathname)) {
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
     requireRole(viewer, "admin");
   }
+  if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver");
   if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer);
   if (["/api/v1/grants/issue", "/api/v1/reviews/decide", "/api/v1/policy/simulate"].includes(url.pathname)) requireRole(viewer, "approver");
   switch (url.pathname) {
@@ -584,6 +598,18 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       const row = service.setAnomalyStatus(tenantId, String(body.id || ""), String(body.status || ""), actor);
       return done(request, "/insights", { anomaly: row });
     }
+    case "/api/v1/settings/pin": {
+      const saved = service.setUninstallPin(tenantId, String(body.pin || ""), actor);
+      return done(request, "/settings", saved);
+    }
+    case "/api/v1/endpoints/pin": {
+      const saved = service.setUninstallPin(tenantId, String(body.pin || ""), actor, String(body.endpointId || ""));
+      return done(request, `/endpoints/${encodeURIComponent(String(body.endpointId || ""))}`, saved);
+    }
+    case "/api/v1/breakglass/issue": {
+      const issued = service.issueBreakGlassCode(tenantId, { endpointId: String(body.endpointId || ""), minutes: Number(body.minutes || 60), reason: String(body.reason || ""), ticket: String(body.ticket || "") }, actor);
+      return done(request, "/access", issued);
+    }
     case "/api/v1/dlp/save": {
       const policy = service.saveDlp(tenantId, String(body.policyId || ""), body.dlp as DlpSettings, actor);
       return done(request, "/dlp", { policyId: policy.id });
@@ -635,6 +661,8 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
 
 async function agent(request: Request, url: URL, options: HandleOptions): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return json({ error: "Not found." }, 404);
+  url = new URL(request.url);
+  url.pathname = canonicalAgentPath(url.pathname);
   const store = await storeFor(deploymentStage());
   const service = new Service(store);
   const pathname = agentUpdatePath(url.pathname) || url.pathname;
@@ -655,7 +683,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
     });
     const signed = await signCsr(enrolled.csrPem);
     enrolled.endpoint.certFingerprint = signed.fingerprint;
-    service.finishEnroll(enrolled.endpoint.id, signed.fingerprint);
+    service.finishEnroll(enrolled.endpoint.id, signed.fingerprint, String(body.devicePublicKey || ""));
     const policy = service.agentPolicy(enrolled.endpoint);
     return json({
       endpointId: enrolled.endpoint.id,
@@ -666,7 +694,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       policy,
     });
   }
-  const endpoint = agentEndpoint(service, store, request, options.clientCertFingerprint);
+  const endpoint = await agentEndpoint(service, store, request, url, options.clientCertFingerprint);
   if (request.method === "GET" && pathname === "/api/v1/agent/update/manifest") {
     return json(service.agentUpdateManifest(endpoint));
   }
@@ -706,6 +734,7 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       objectId: String(session?.objectId || ""),
       locked: Boolean(session?.locked),
       active: session?.active !== false,
+      groupIds: Array.isArray(session?.groupIds) ? session.groupIds.map((item: unknown) => String(item)) : [],
     })) : [];
     return json(service.agentPolicy(endpoint, sessions));
   }
@@ -734,6 +763,10 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       trayVersion: String(body.trayVersion || ""),
       updateStatus: String(body.updateStatus || ""),
       updateError: String(body.updateError || ""),
+      consoleUser: String(body.consoleUser || ""),
+      userSid: String(body.userSid || ""),
+      userUpn: String(body.userUpn || ""),
+      groupIds: Array.isArray(body.groupIds) ? body.groupIds.map((item) => String(item)) : undefined,
     }));
   }
   if (url.pathname === "/api/v1/agent/access" && request.method === "POST") {
@@ -756,10 +789,44 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
     if (!admit(options, "unlock", `${ip}:${endpoint.id}`)) return json({ error: "Too many unlock attempts. Wait a minute and try again." }, 429);
     return json(service.reportUnlock(endpoint, body as { code?: string; vendorId?: string; productId?: string; serial?: string; className?: string }));
   }
+  if (url.pathname === "/api/v1/agent/breakglass" && request.method === "POST") {
+    return json(service.reportBreakGlass(endpoint, String(body.code || body.token || "")));
+  }
+  if (url.pathname === "/api/v1/agent/forensics" && request.method === "POST") {
+    return json(service.recordForensics(endpoint, Array.isArray(body.records) ? body.records : []));
+  }
+  if (url.pathname === "/api/v1/agent/tamper" && request.method === "POST") {
+    const checked = service.verifyUninstallPin(endpoint.tenantId, String(body.pin || ""), endpoint.id);
+    if (!checked.ok) return json({ error: "The uninstall PIN was rejected." }, 403);
+    return json({ ok: true });
+  }
   return json({ error: "Not found." }, 404);
 }
 
-function agentEndpoint(service: Service, store: Store, request: Request, fingerprint?: string) {
+async function agentEndpoint(service: Service, store: Store, request: Request, url: URL, fingerprint?: string) {
+  const deviceId = (request.headers.get("x-portcrest-endpoint-id") || "").trim();
+  if (deviceId) {
+    const endpoint = store.getEndpoint(deviceId);
+    if (!endpoint || endpoint.revokedAt) throw new ServiceError(401, "Unauthorized");
+    if (!endpoint.devicePublicKey) throw new ServiceError(401, "This computer has no registered device key.");
+    const body = Buffer.from(await request.clone().arrayBuffer());
+    const checked = verifyDeviceSignature({
+      publicKey: endpoint.devicePublicKey,
+      method: request.method,
+      path: url.pathname,
+      query: url.search.startsWith("?") ? url.search.slice(1) : url.search,
+      timestamp: request.headers.get("x-portcrest-timestamp") || "",
+      nonce: request.headers.get("x-portcrest-nonce") || "",
+      signature: request.headers.get("x-portcrest-signature") || "",
+      body,
+      endpointId: endpoint.id,
+    });
+    if (!checked.ok) throw new ServiceError(401, checked.reason);
+    const header = request.headers.get("authorization") || "";
+    const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+    if (url.pathname !== "/api/v1/agent/refresh") service.assertAgentCredential(endpoint, token);
+    return endpoint;
+  }
   if (!fingerprint) throw new ServiceError(401, "A client certificate is required.");
   const endpoint = store.endpointByCert(fingerprint);
   if (!endpoint || endpoint.revokedAt) throw new ServiceError(401, "Unauthorized");
@@ -771,8 +838,15 @@ function agentEndpoint(service: Service, store: Store, request: Request, fingerp
   return endpoint;
 }
 
+export function canonicalAgentPath(pathname: string): string {
+  if (pathname === "/api/agent/enroll") return "/api/v1/enroll";
+  if (pathname.startsWith("/api/agent/")) return `/api/v1/agent/${pathname.slice("/api/agent/".length)}`;
+  return pathname;
+}
+
 export function agentGatewayPath(pathname: string): boolean {
-  return pathname.startsWith("/api/v1/agent") || pathname === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/") || pathname.startsWith("/v1/agent/");
+  const path = canonicalAgentPath(pathname);
+  return path.startsWith("/api/v1/agent") || path === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/") || pathname.startsWith("/v1/agent/");
 }
 
 async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
@@ -889,9 +963,24 @@ function requireRequesterConsole(viewer: Viewer, method: string, pathname: strin
   throw new ServiceError(403, "Your account can only view and follow its own USB access requests.");
 }
 
+function scimInactive(store: Store, tenantId: string, viewer: Viewer): boolean {
+  const email = (viewer.email || "").trim().toLowerCase();
+  const oid = (viewer.memberId || "").trim();
+  for (const row of store.listRecords(tenantId, "scim-user")) {
+    const user = row.json as { active?: boolean; externalId?: string; userName?: string; emails?: { value?: string }[] };
+    const names = [user.userName || "", ...(user.emails || []).map((item) => item.value || "")].map((item) => item.trim().toLowerCase());
+    const matched = (user.externalId && (user.externalId === oid || user.externalId.toLowerCase() === email)) || names.includes(email) || names.includes(oid.toLowerCase());
+    if (matched && user.active === false) return true;
+  }
+  return false;
+}
+
 export function organizationFor(store: Store, viewer: Viewer, requested: string, env: NodeJS.ProcessEnv = process.env): string {
   if (viewer.mode === "entra" && allowAllTenantUsers(env) && viewer.tid) {
     const matches = store.listTenants().filter((tenant) => tenant.entraTenantId && tenant.entraTenantId === viewer.tid);
+    if (matches.length === 1 && scimInactive(store, matches[0].id, viewer)) {
+      throw new ServiceError(403, "This account is not allowed to open this console.");
+    }
     if (matches.length === 1 && !store.membership(matches[0].id, viewer.memberId)) {
       const role = viewer.role === "admin" || viewer.role === "approver" || viewer.role === "auditor" || viewer.role === "manager" || viewer.role === "requester" ? viewer.role : "requester";
       store.insertMembership({
@@ -904,9 +993,11 @@ export function organizationFor(store: Store, viewer: Viewer, requested: string,
   }
   const rows = store.listMemberships(viewer.memberId);
   if (rows.length === 0) throw new ServiceError(404, "No organization is set up yet.");
-  if (requested && rows.some((row) => row.tenantId === requested)) return requested;
-  if (requested) throw new ServiceError(403, "You are not a member of that organization.");
-  return rows[0].tenantId;
+  const chosen = requested && rows.some((row) => row.tenantId === requested) ? requested : requested ? "" : rows[0].tenantId;
+  if (requested && !chosen) throw new ServiceError(403, "You are not a member of that organization.");
+  const tenantId = chosen || rows[0].tenantId;
+  if (scimInactive(store, tenantId, viewer)) throw new ServiceError(403, "This account is not allowed to open this console.");
+  return tenantId;
 }
 
 function admit(options: HandleOptions, kind: "enroll" | "auth" | "unlock", key: string): boolean {
@@ -969,7 +1060,7 @@ function listField(value: unknown): string[] {
 }
 
 function csvCell(value: string): string {
-  const text = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

@@ -29,10 +29,10 @@ test("re-enrollment with the same machine id requires the current agent credenti
   const service = new Service(store);
   const actor = { label: "Dev Viewer", kind: "person" as const, memberId: "user:dev", stage: "preview" as const, role: "admin" as const };
   const token = service.createToken("ten_lab", "Hardware reenroll", 3600_000, actor);
-  const first = service.enroll(token.token, { hostname: "lab-hw", os: "linux", osVersion: "test", agentVersion: "2612.4", csrPem: "csr", machineId: "machine-1" });
+  const first = service.enroll(token.token, { hostname: "lab-hw", os: "linux", osVersion: "test", agentVersion: "2612.5", csrPem: "csr", machineId: "machine-1" });
   const token2 = service.createToken("ten_lab", "Hardware reenroll 2", 3600_000, actor);
-  assert.throws(() => service.enroll(token2.token, { hostname: "lab-hw-renamed", os: "linux", osVersion: "test", agentVersion: "2612.4", csrPem: "csr", machineId: "machine-1" }), /already enrolled/);
-  const second = service.enroll(token2.token, { hostname: "lab-hw-renamed", os: "linux", osVersion: "test", agentVersion: "2612.4", csrPem: "csr", machineId: "machine-1", agentToken: first.plainToken });
+  assert.throws(() => service.enroll(token2.token, { hostname: "lab-hw-renamed", os: "linux", osVersion: "test", agentVersion: "2612.5", csrPem: "csr", machineId: "machine-1" }), /already enrolled/);
+  const second = service.enroll(token2.token, { hostname: "lab-hw-renamed", os: "linux", osVersion: "test", agentVersion: "2612.5", csrPem: "csr", machineId: "machine-1", agentToken: first.plainToken });
   assert.equal(second.endpoint.id, first.endpoint.id);
   assert.equal(store.listEndpoints("ten_lab").filter((row) => row.machineId === "machine-1").length, 1);
 });

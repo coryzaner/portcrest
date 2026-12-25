@@ -34,6 +34,10 @@ func (e *windowsEnforcer) SetAccess(subjects []policy.AccessUser, endpointID, ho
 	e.opts.Scanner = NewLiveScanner(scan)
 }
 
+func (e *windowsEnforcer) SetEndpointGroups(ids []string) {
+	e.opts.EndpointGroups = append([]string{}, ids...)
+}
+
 func (e *windowsEnforcer) Scan() ([]Observed, error) {
 	devices, err := scanWindowsUSB()
 	if err != nil {
@@ -51,7 +55,7 @@ func (e *windowsEnforcer) Apply(doc policy.Document, grants []policy.Grant, devi
 	if HomeEdition(readEdition(e.root)) {
 		return nil
 	}
-	computer := policy.AccessComputer{EndpointID: e.opts.EndpointID, Hostname: e.opts.Hostname, Compliance: e.opts.Compliance}
+	computer := policy.AccessComputer{EndpointID: e.opts.EndpointID, Hostname: e.opts.Hostname, Compliance: e.opts.Compliance, GroupIDs: e.opts.EndpointGroups}
 	if e.opts.DryRun {
 		_ = WindowsPlan(doc, devices, e.opts.Subjects, computer, grants, now(), e.opts.Scanner)
 		return nil

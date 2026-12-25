@@ -44,9 +44,10 @@ type AccessDevice struct {
 }
 
 type AccessComputer struct {
-	EndpointID string `json:"endpointId"`
-	Hostname   string `json:"hostname"`
-	Compliance string `json:"compliance"`
+	EndpointID string   `json:"endpointId"`
+	Hostname   string   `json:"hostname"`
+	Compliance string   `json:"compliance"`
+	GroupIDs   []string `json:"groupIds,omitempty"`
 }
 
 var serialPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

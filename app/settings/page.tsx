@@ -12,5 +12,6 @@ export default async function SettingsPage() {
   const proto = headerList.get("x-forwarded-proto") || "http";
   const origin = `${proto}://${host}`;
   const sso = ctx.service.publicSso(ctx.tenant.id, origin);
-  return <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} />;
+  const pin = ctx.service.pinState(ctx.tenant.id);
+  return <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} pinSet={pin.tenant.pinSet} />;
 }

@@ -76,7 +76,7 @@ func installAndEnroll(cfg setupConfig) string {
 	}
 	if _, err := agent.Load(dataDir); err != nil {
 		host, _ := os.Hostname()
-		enrolled, err := (&client.Client{Server: enrollURL, Token: cfg.Token, CAFile: caCopy}).Enroll(host, runtime.GOOS, runtime.GOARCH, brand.Load().Version)
+		enrolled, err := (&client.Client{Server: enrollURL, Token: cfg.Token, CAFile: caCopy, DataDir: dataDir}).Enroll(host, runtime.GOOS, runtime.GOARCH, brand.Load().Version)
 		if err != nil {
 			return "Enrollment failed: " + err.Error() + "\r\nNo enforcement was enabled."
 		}
@@ -105,7 +105,7 @@ func installAndEnroll(cfg setupConfig) string {
 	if err != nil {
 		return "Installed, but enrollment state could not be re-read."
 	}
-	remote := &client.Client{Server: st.Server, Token: st.Token, CAFile: st.CAFile, CAPEM: st.CAPEM, CertPEM: st.CertPEM, KeyPEM: st.KeyPEM}
+	remote := &client.Client{Server: st.Server, Token: st.Token, CAFile: st.CAFile, CAPEM: st.CAPEM, CertPEM: st.CertPEM, KeyPEM: st.KeyPEM, EndpointID: st.EndpointID, DataDir: dataDir}
 	pinned, err := base64.StdEncoding.DecodeString(st.SigningKey)
 	if err != nil || len(pinned) != 32 {
 		return fmt.Sprintf("SUCCESS: endpoint %s enrolled and the tray companion was registered. USB enforcement stays in dry-run.", st.EndpointID)

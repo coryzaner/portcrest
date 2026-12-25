@@ -23,7 +23,8 @@ type Options struct {
 	Hostname   string
 	Scanner    Scanner
 	Confirmed  string
-	Compliance string
+	Compliance     string
+	EndpointGroups []string
 }
 
 type ScanResult struct {
@@ -49,7 +50,7 @@ type Event struct {
 }
 
 func ApplyObserved(doc policy.Document, grants []policy.Grant, devices []Observed, opts Options, now time.Time) error {
-	computer := policy.AccessComputer{EndpointID: opts.EndpointID, Hostname: opts.Hostname, Compliance: opts.Compliance}
+	computer := policy.AccessComputer{EndpointID: opts.EndpointID, Hostname: opts.Hostname, Compliance: opts.Compliance, GroupIDs: opts.EndpointGroups}
 	maxAge := time.Duration(doc.Scan.MaxSignatureAgeHours) * time.Hour
 	if maxAge <= 0 {
 		maxAge = 72 * time.Hour

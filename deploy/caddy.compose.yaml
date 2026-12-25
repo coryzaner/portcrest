@@ -1,0 +1,20 @@
+# Optional single-port edge. docker compose -f compose.yaml -f deploy/caddy.compose.yaml up --build
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - console
+    ports:
+      - "443:443"
+      - "80:80"
+    environment:
+      PORTCREST_HOST: ${PORTCREST_HOST:-localhost}
+      PORTCREST_ACME_EMAIL: ${PORTCREST_ACME_EMAIL:-admin@localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:

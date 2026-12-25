@@ -23,6 +23,7 @@ type WindowsSession struct {
 	UPN       string
 	SID       string
 	State     uint32
+	GroupIDs  []string
 }
 
 // WindowsLogon joins a domain and account into DOMAIN\user form.
@@ -54,8 +55,9 @@ func AccessUserFromWindowsSession(session WindowsSession) policy.AccessUser {
 		Name:   firstNonEmptySession(name, logon),
 		Logon:  logon,
 		UPN:    upn,
-		SID:    strings.TrimSpace(session.SID),
-		Locked: !interactiveWindowsState(session.State) || name == "",
+		SID:      strings.TrimSpace(session.SID),
+		Locked:   !interactiveWindowsState(session.State) || name == "",
+		GroupIDs: append([]string{}, session.GroupIDs...),
 	}
 	if user.SID != "" {
 		user.ObjectID = policy.ObjectIDFromEntraSID(user.SID)

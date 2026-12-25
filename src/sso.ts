@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { isBlockedAddress } from "./signatures.js";
+import { fetch as undiciFetch } from "undici";
+import { isBlockedAddress, signatureDispatcher } from "./signatures.js";
 
 export type ConsoleMapRole = "admin" | "approver" | "auditor" | "requester";
 
@@ -134,14 +135,29 @@ export async function assertOidcDiscoveryUrl(raw: string): Promise<URL> {
   }
   url.hostname = host;
   url.hash = "";
+  (url as URL & { pinnedAddresses?: string[] }).pinnedAddresses = addresses;
   return url;
+}
+
+async function pinnedDiscoveryFetch(target: URL): Promise<Response> {
+  const pinned = (target as URL & { pinnedAddresses?: string[] }).pinnedAddresses;
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const addresses = pinned && pinned.length ? pinned : isIP(host) ? [host] : (await lookup(host, { all: true, verbatim: true })).map((row) => row.address);
+  if (addresses.length === 0 || addresses.some((address) => oidcDiscoveryBlocked(address))) {
+    throw new Error("That issuer address is not allowed.");
+  }
+  return undiciFetch(target, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+    dispatcher: signatureDispatcher(addresses),
+  }) as unknown as Response;
 }
 
 export async function discoverOidc(issuer: string): Promise<{ issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string }> {
   const base = issuer.replace(/\/$/, "");
   let current = await assertOidcDiscoveryUrl(`${base}/.well-known/openid-configuration`);
   for (let hop = 0; hop < 3; hop += 1) {
-    const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    const response = await pinnedDiscoveryFetch(current);
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
       if (!location) throw new Error("Discovery redirected without a location.");

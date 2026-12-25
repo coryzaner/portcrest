@@ -36,6 +36,12 @@ type State struct {
 	UsedNonces              []string        `json:"usedNonces,omitempty"`
 	FailCount               int             `json:"failCount"`
 	FailWindow              int64           `json:"failWindow"`
+	BreakGlassUntil         string          `json:"breakGlassUntil,omitempty"`
+	UsedBreakGlass          []string        `json:"usedBreakGlass,omitempty"`
+	PendingBreakGlass       []string        `json:"pendingBreakGlass,omitempty"`
+	UninstallPINHash        string          `json:"uninstallPinHash,omitempty"`
+	DevicePublicKey         string          `json:"devicePublicKey,omitempty"`
+	EndpointGroupIDs        []string        `json:"endpointGroupIds,omitempty"`
 }
 
 func Load(dir string) (State, error) {

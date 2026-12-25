@@ -12,7 +12,7 @@ type SsoView = {
   scim: { baseUrl: string; tokens: { id: string; createdAt: string; lastUsedAt: string; revokedAt: string; active: boolean }[] };
 };
 
-export function SettingsBoard({ tenantId, readOnly, sso }: { tenantId: string; readOnly: boolean; sso: SsoView }) {
+export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false }: { tenantId: string; readOnly: boolean; sso: SsoView; pinSet?: boolean }) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
@@ -115,6 +115,20 @@ export function SettingsBoard({ tenantId, readOnly, sso }: { tenantId: string; r
           <label className="field">Auditor group<input name="auditorGroup" defaultValue={sso.saml.roleMaps.find((row) => row.role === "auditor")?.group || ""} disabled={readOnly} /></label>
           <label className="field">Viewer group<input name="viewerGroup" defaultValue={sso.saml.roleMaps.find((row) => row.role === "requester")?.group || ""} disabled={readOnly} /></label>
           <div><Button type="submit" disabled={readOnly}>Save SAML</Button></div>
+        </form>
+      </section>
+
+      <section className="card stack">
+        <h2>Uninstall protection PIN</h2>
+        <p className="note">{pinSet ? "A PIN is set. Saving a new PIN rotates it. The PIN is stored only as a hash." : "No uninstall PIN is set. After you save one, Windows stop and uninstall ask for it."}</p>
+        <form className="fields" onSubmit={async (event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const saved = await post("/api/v1/settings/pin", { pin: form.get("pin") });
+          if (saved) setOk("Uninstall PIN saved.");
+        }}>
+          <label className="field">New PIN<input name="pin" type="password" minLength={6} maxLength={64} disabled={readOnly} autoComplete="new-password" /></label>
+          <div><Button type="submit" disabled={readOnly}>Save uninstall PIN</Button></div>
         </form>
       </section>
 

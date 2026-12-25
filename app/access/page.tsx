@@ -2,6 +2,7 @@ import { consoleLock, loadConsole, ready } from "../lib/context";
 import { accessList } from "../../src/service";
 import { ago } from "../lib/text";
 import { pageOf } from "../../src/paging";
+import { BreakGlassForm } from "../../components/BreakGlassForm";
 
 export default async function AccessPage({ searchParams }: { searchParams: Promise<{ issued?: string; q?: string; cursor?: string }> }) {
   const ctx = await loadConsole();
@@ -22,6 +23,7 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
         <h1>Temporary access</h1>
         <p className="lede">Temporary access is a time-boxed exception for one person. It needs that person, a reason, and an end time. An explicit deny still wins. If the computer is offline, read them the code. The code is not stored in the audit log.</p>
       </div>
+      <BreakGlassForm tenantId={ctx.tenant.id} endpoints={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname }))} readOnly={ctx.viewer.role === "auditor"} />
       {waiting.length === 0 ? (
         <div className="empty">
           <h2>No one is waiting</h2>

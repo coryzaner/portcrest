@@ -51,8 +51,23 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <a className="button ghost" href="/dlp">DLP events</a>
           <a className="button ghost" href="/reports/coverage">Coverage</a>
           <a className="button ghost" href="/reports/device-types">Device types</a>
+          <a className="button ghost" href={`/api/v1/forensics.csv?tenant=${encodeURIComponent(ctx.tenant.id)}`}>File forensics CSV</a>
         </div>
       </div>
+      <section className="card stack">
+        <h2>File forensics</h2>
+        <p className="note">SHA-256, filename, size, user, device serial, and time for files written to allowed removable media. Shadow copies stay bounded on the endpoint.</p>
+        {ctx.service.forensicsView(ctx.tenant.id).length === 0 ? <p className="note">No file-forensics records yet.</p> : (
+          <table>
+            <thead><tr><th>When</th><th>File</th><th>SHA-256</th><th>Size</th><th>User</th><th>Serial</th><th>Computer</th></tr></thead>
+            <tbody>
+              {ctx.service.forensicsView(ctx.tenant.id).slice(0, 50).map((row) => (
+                <tr key={row.id}><td>{row.timestamp.replace("T", " ").slice(0, 16)}</td><td>{row.name}</td><td className="mono">{row.sha256.slice(0, 16)}</td><td>{row.size}</td><td>{row.user}</td><td>{row.serial}</td><td>{row.hostname}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
       <section className="grid stats">
         <article className="card stat"><strong>{summary.blockedByUser.reduce((sum, row) => sum + row.count, 0)}</strong><span>Blocked attempts</span></article>
         <article className="card stat"><strong>{summary.scans.clean}</strong><span>Clean scans</span></article>

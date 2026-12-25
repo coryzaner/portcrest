@@ -34,6 +34,7 @@ services:
       USBC_SECRETS_DIR: /var/lib/usb-control/secrets
       USBC_SESSION_SECRET: ${USBC_SESSION_SECRET:-}
       USBC_AUDIT_KEY: ${USBC_AUDIT_KEY:-}
+      USBC_HTTP_BIND: 0.0.0.0
     volumes:
       - tls-data:/var/lib/usb-control
     ports:
@@ -45,6 +46,23 @@ services:
       retries: 10
       start_period: 25s
     restart: unless-stopped
+  caddy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - console
+    ports:
+      - "443:443"
+      - "80:80"
+    environment:
+      PORTCREST_HOST: ${PORTCREST_HOST:-localhost}
+      PORTCREST_ACME_EMAIL: ${PORTCREST_ACME_EMAIL:-admin@localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
 volumes:
   db-data:
   tls-data:
+  caddy-data:
+  caddy-config:

@@ -52,10 +52,14 @@ func Effects(doc policy.Document, grants []policy.Grant, devices []Observed, now
 		if device.Class == "storage" || device.Class == "volume" {
 			decision, scanMode = storageDecision(doc, grants, device, now, users, computer)
 		} else {
-			decision = policy.ApplyGrant(policy.Evaluate(doc, policy.Device{
+			var person *policy.AccessUser
+			if len(users) > 0 {
+				person = &users[0]
+			}
+			decision = policy.ApplyGrant(policy.EvaluateWith(doc, policy.Device{
 				VendorID: device.VendorID, ProductID: device.ProductID, Serial: device.Serial, Class: device.Class,
 				Name: device.Name, Encrypted: device.Encrypted, Baseline: device.Baseline,
-			}), grants, policy.Device{
+			}, policy.CompoundContext{User: person, Endpoint: computer}), grants, policy.Device{
 				VendorID: device.VendorID, ProductID: device.ProductID, Serial: device.Serial, Class: device.Class, Baseline: device.Baseline,
 			}, now)
 		}
@@ -100,10 +104,36 @@ func storageDecision(doc policy.Document, grants []policy.Grant, device Observed
 	for i := range active {
 		person := active[i]
 		storage := policy.DecideStorage(doc, &person, target, computer, grants, now)
+		if compound, ok := policy.EvaluateCompound(doc.Compound, observed, policy.CompoundContext{User: &person, Endpoint: computer, Groups: computer.GroupIDs, Posture: postureFlags(computer)}); ok {
+			if compound.Action == policy.Block {
+				storage = policy.StorageDecision{Access: policy.LevelBlock, Tier: "compound", Reason: compound.Reason, Scan: storage.Scan}
+			} else if compound.ReadOnly && storage.Access == policy.LevelWrite {
+				storage.Access = policy.LevelRead
+				storage.Reason = compound.Reason
+			} else if compound.Action == policy.Allow && storage.Access == policy.LevelBlock && storage.Tier != "deny" {
+				storage.Access = policy.LevelWrite
+				storage.Reason = compound.Reason
+			}
+		}
 		decisions = append(decisions, policy.ConstrainStorage(doc, storage, observed, person, computer.Compliance))
 	}
 	chosen := policy.CombineStorage(decisions)
 	return policy.DecisionFromStorage(doc, chosen), chosen.Scan
+}
+
+func postureFlags(computer policy.AccessComputer) []string {
+	var flags []string
+	compliance := strings.ToLower(strings.TrimSpace(computer.Compliance))
+	if compliance != "" {
+		flags = append(flags, compliance)
+		if compliance == "compliant" {
+			flags = append(flags, "intune-compliant")
+		}
+		if compliance == "noncompliant" || compliance == "non-compliant" {
+			flags = append(flags, "intune-noncompliant")
+		}
+	}
+	return flags
 }
 
 func safeMount(path string) bool {

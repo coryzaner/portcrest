@@ -94,16 +94,16 @@ func TestUpdateLoopGuardStopsAfterThreeFailures(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < 3; i++ {
-		if !AllowUpdateAttempt(dir, "2612.4", now) {
+		if !AllowUpdateAttempt(dir, "2612.5", now) {
 			t.Fatalf("attempt %d should be allowed", i+1)
 		}
-		RecordUpdateFailure(dir, "2612.4", now)
+		RecordUpdateFailure(dir, "2612.5", now)
 		now = now.Add(time.Duration(1<<i) * time.Minute)
 	}
-	if AllowUpdateAttempt(dir, "2612.4", now.Add(24*time.Hour)) {
+	if AllowUpdateAttempt(dir, "2612.5", now.Add(24*time.Hour)) {
 		t.Fatal("fourth attempt for the same target must be blocked")
 	}
-	if !AllowUpdateAttempt(dir, "2612.5", now) {
+	if !AllowUpdateAttempt(dir, "2612.6", now) {
 		t.Fatal("a new target version should reset the guard")
 	}
 }
@@ -111,7 +111,7 @@ func TestUpdateLoopGuardStopsAfterThreeFailures(t *testing.T) {
 func TestShouldApplyUpdateHonorsPauseManualPushAndBackoff(t *testing.T) {
 	dir := t.TempDir()
 	manifest := client.UpdateManifest{
-		TargetVersion: "2612.4",
+		TargetVersion: "2612.5",
 		RolloutMode:   "auto",
 		Binaries: client.UpdateBinaries{
 			Agent: client.UpdateBinary{SHA256: "aa", Size: 2, Path: "/api/v1/agent/update/binary/agent"},
@@ -130,11 +130,11 @@ func TestShouldApplyUpdateHonorsPauseManualPushAndBackoff(t *testing.T) {
 		t.Fatal("manual rollout waits for a push")
 	}
 	manifest.ForceUpdate = true
-	manifest.DesiredVersion = "2612.4"
+	manifest.DesiredVersion = "2612.5"
 	if !ShouldApplyUpdate("2612.2", "2612.2", manifest, dir, time.Now().UTC()) {
 		t.Fatal("a portal push should update even in manual mode")
 	}
-	if ShouldApplyUpdate("2612.4", "2612.4", manifest, dir, time.Now().UTC()) {
+	if ShouldApplyUpdate("2612.5", "2612.5", manifest, dir, time.Now().UTC()) {
 		t.Fatal("already current endpoints stay put")
 	}
 }
@@ -186,42 +186,42 @@ func TestApplyStagedBinariesSwapsAndRollsBack(t *testing.T) {
 }
 
 func TestUpdateStatusLabel(t *testing.T) {
-	if got := UpdateStatusLabel("2612.4", "2612.4", "up_to_date", ""); got != "Up to date (2612.4)" {
+	if got := UpdateStatusLabel("2612.5", "2612.5", "up_to_date", ""); got != "Up to date (2612.5)" {
 		t.Fatalf("%s", got)
 	}
-	if got := UpdateStatusLabel("2612.2", "2612.4", "applying", ""); got != "Updating to 2612.4..." {
+	if got := UpdateStatusLabel("2612.2", "2612.5", "applying", ""); got != "Updating to 2612.5..." {
 		t.Fatalf("%s", got)
 	}
 }
 
 func TestUpdateStageDirUsesProtectedDataDir(t *testing.T) {
 	dataDir := t.TempDir()
-	stage, err := updateStageDir(dataDir, "2612.4")
+	stage, err := updateStageDir(dataDir, "2612.5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(dataDir, "updates", "2612.4")
+	want := filepath.Join(dataDir, "updates", "2612.5")
 	if stage != want {
 		t.Fatalf("stage dir = %q, want %q", stage, want)
 	}
 	if strings.Contains(stage, string(os.PathSeparator)+"PortCrest"+string(os.PathSeparator)) {
 		t.Fatalf("stage dir fell back to an unprotected ProgramData sibling: %s", stage)
 	}
-	if _, err := updateStageDir("", "2612.4"); err == nil {
+	if _, err := updateStageDir("", "2612.5"); err == nil {
 		t.Fatal("empty data dir must not fall back to ProgramData")
 	}
 
 	agent := peBytes("staged-agent")
 	tray := peBytes("staged-tray")
 	manifest := client.UpdateManifest{
-		TargetVersion: "2612.4",
+		TargetVersion: "2612.5",
 		Binaries: client.UpdateBinaries{
 			Agent: client.UpdateBinary{SHA256: sha256Hex(agent), Size: int64(len(agent)), Path: "/api/v1/agent/update/binary/agent"},
 			Tray:  client.UpdateBinary{SHA256: sha256Hex(tray), Size: int64(len(tray)), Path: "/api/v1/agent/update/binary/tray"},
 		},
 	}
 	if runtime.GOOS == "windows" {
-		if _, err := prepareUpdateStage(dataDir, "2612.4"); err != nil {
+		if _, err := prepareUpdateStage(dataDir, "2612.5"); err != nil {
 			t.Skip("Windows update path lockdown requires SYSTEM or Administrator: " + err.Error())
 		}
 	}
@@ -247,7 +247,7 @@ func TestReverifyStagedBinaryBlocksSwapOnHashMismatch(t *testing.T) {
 	if err := os.MkdirAll(install, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stage := prepareStageOrSkip(t, dataDir, "2612.4")
+	stage := prepareStageOrSkip(t, dataDir, "2612.5")
 	oldAgent := peBytes("old-agent")
 	oldTray := peBytes("old-tray")
 	newAgent := peBytes("new-agent")
@@ -274,7 +274,7 @@ func TestReverifyStagedBinaryBlocksSwapOnHashMismatch(t *testing.T) {
 	if err := ReverifyStagedFile(filepath.Join(stage, "usbcontrol-agent.exe"), sha256Hex(newAgent)); err == nil {
 		t.Fatal("tampered staged agent must fail SHA-256 re-verification")
 	}
-	if err := ApplyPendingUpdate(install, dataDir, stage, "2612.4", sha256Hex(newAgent), sha256Hex(newTray)); err == nil {
+	if err := ApplyPendingUpdate(install, dataDir, stage, "2612.5", sha256Hex(newAgent), sha256Hex(newTray)); err == nil {
 		t.Fatal("hash mismatch must block apply-update")
 	}
 	gotAgent, _ := os.ReadFile(filepath.Join(install, "usbcontrol-agent.exe"))
@@ -329,14 +329,14 @@ func TestShouldApplyUpdateRejectsYYMMDowngradeUnlessForced(t *testing.T) {
 			Tray:  client.UpdateBinary{SHA256: "bb", Size: 2, Path: "/api/v1/agent/update/binary/tray"},
 		},
 	}
-	if ShouldApplyUpdate("2612.4", "2612.4", manifest, dir, time.Now().UTC()) {
-		t.Fatal("a stale 2612.2 manifest must not downgrade a 2612.4 agent")
+	if ShouldApplyUpdate("2612.5", "2612.5", manifest, dir, time.Now().UTC()) {
+		t.Fatal("a stale 2612.2 manifest must not downgrade a 2612.5 agent")
 	}
-	if !ShouldApplyUpdate("2612.2", "2612.2", client.UpdateManifest{TargetVersion: "2612.4", RolloutMode: "auto"}, dir, time.Now().UTC()) {
-		t.Fatal("2612.4 must be newer than 2612.2")
+	if !ShouldApplyUpdate("2612.2", "2612.2", client.UpdateManifest{TargetVersion: "2612.5", RolloutMode: "auto"}, dir, time.Now().UTC()) {
+		t.Fatal("2612.5 must be newer than 2612.2")
 	}
 	manifest.ForceUpdate = true
-	if !ShouldApplyUpdate("2612.4", "2612.4", manifest, dir, time.Now().UTC()) {
+	if !ShouldApplyUpdate("2612.5", "2612.5", manifest, dir, time.Now().UTC()) {
 		t.Fatal("an explicit force flag may apply an older manifest")
 	}
 }
