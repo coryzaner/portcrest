@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadProduct } from "../src/product.js";
 
-test("the product version is the 2612.8 query-performance release", () => {
-  assert.equal(loadProduct().version, "2612.8");
+test("the product version is the 2612.9 query-performance release", () => {
+  assert.equal(loadProduct().version, "2612.9");
 });
 
 test("events indexes stay idempotent in schema and migrations", () => {
