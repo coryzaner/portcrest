@@ -57,7 +57,7 @@ func TestWriteBundleNeverIncludesSecretsOrEscapesDestination(t *testing.T) {
 	path, err := WriteBundle(BundleInput{
 		DataDir:     dataDir,
 		Destination: outDir,
-		TrayLog:     "tray started\npassword=hunter2\n",
+		TrayLog:     "tray started\npassword=hunter2\n{\"token\":\"tok-live\",\"unlockKey\":\"unlock-me\"}\n-----BEGIN RSA PRIVATE KEY-----\nABC123\n-----END RSA PRIVATE KEY-----\n",
 		Snapshot:    []byte(`{"endpointId":"ep_lab","token":"tok-live"}`),
 	})
 	if err != nil {
@@ -86,13 +86,26 @@ func TestWriteBundleNeverIncludesSecretsOrEscapesDestination(t *testing.T) {
 		combined.Write(buf[:n])
 	}
 	text := combined.String()
-	for _, secret := range []string{"tok-live", "PRIVATE", "unlock-me", "hunter2"} {
+	for _, secret := range []string{"tok-live", "PRIVATE", "unlock-me", "hunter2", "ABC123", "BEGIN RSA PRIVATE KEY"} {
 		if strings.Contains(text, secret) {
 			t.Fatalf("bundle leaked %q: %s", secret, text)
 		}
 	}
 	if !strings.Contains(text, "ep_lab") {
 		t.Fatal("bundle omitted safe endpoint id")
+	}
+}
+
+func TestRedactLogTextRemovesJSONSecretsAndPEMBlocks(t *testing.T) {
+	raw := "sync {\"token\":\"live-bearer\",\"unlockKey\":\"unlock-me\",\"password\":\"hunter2\",\"authorization\":\"Bearer abc\"}\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nendpoint ep_lab\n"
+	clean := RedactText(raw)
+	for _, secret := range []string{"live-bearer", "unlock-me", "hunter2", "Bearer abc", "MIIEvQIBADANBg", "BEGIN PRIVATE KEY"} {
+		if strings.Contains(clean, secret) {
+			t.Fatalf("secret %q survived: %s", secret, clean)
+		}
+	}
+	if !strings.Contains(clean, "ep_lab") {
+		t.Fatal("safe log text was removed")
 	}
 }
 

@@ -14,12 +14,27 @@ func TestToastGateDebouncesTheSameDevice(t *testing.T) {
 	if !gate.Allow(event, now) {
 		t.Fatal("first block should notify")
 	}
-	event.ObservedAt = now.Add(2 * time.Second).Format(time.RFC3339)
-	if gate.Allow(event, now.Add(2*time.Second)) {
+	flap := event
+	flap.ObservedAt = now.Add(2 * time.Second).Format(time.RFC3339)
+	if gate.Allow(flap, now.Add(2*time.Second)) {
 		t.Fatal("flapping device notified again inside the debounce window")
 	}
-	if !gate.Allow(event, now.Add(31*time.Second)) {
-		t.Fatal("device should notify again after the debounce window")
+	if !gate.Allow(flap, now.Add(31*time.Second)) {
+		t.Fatal("a later distinct block should notify after the debounce window")
+	}
+}
+
+func TestToastGateDoesNotRenotifyTheSameBlockEvent(t *testing.T) {
+	gate := NewToastGate(45 * time.Second)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	event := ipc.TrayEvent{VendorID: "0781", ProductID: "5581", Serial: "STICK-1", Action: "Blocked", Decision: "block", ObservedAt: now.Format(time.RFC3339), Reason: "default for removable storage"}
+	if !gate.Allow(event, now) {
+		t.Fatal("first block should notify")
+	}
+	for _, later := range []time.Duration{5 * time.Second, 45 * time.Second, 90 * time.Second, 10 * time.Minute} {
+		if gate.Allow(event, now.Add(later)) {
+			t.Fatalf("same block event re-notified after %s", later)
+		}
 	}
 }
 

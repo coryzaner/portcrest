@@ -12,7 +12,11 @@ func openRequestWizard() {
 
 func openRequestForPending() {
 	focusRequest()
-	event := pendingRequest
+	event := getPendingRequest()
+	if pending, ok := readPendingPrefill(); ok {
+		event = pending
+		setPendingRequest(pending)
+	}
 	if event.VendorID == "" && event.Serial == "" && event.Name == "" {
 		return
 	}

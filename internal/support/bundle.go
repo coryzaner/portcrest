@@ -45,6 +45,10 @@ func SafeJoin(root, name string) (string, error) {
 	return joined, nil
 }
 
+func RedactText(message string) string {
+	return logfile.Redact(message)
+}
+
 func RedactJSON(raw []byte) []byte {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
@@ -121,7 +125,7 @@ func WriteBundle(input BundleInput) (string, error) {
 		}
 	}
 	if strings.TrimSpace(input.TrayLog) != "" {
-		if err := add("tray.log", logfile.Redact(input.TrayLog)); err != nil {
+		if err := add("tray.log", RedactText(input.TrayLog)); err != nil {
 			return "", err
 		}
 	}
@@ -145,7 +149,7 @@ func WriteBundle(input BundleInput) (string, error) {
 				continue
 			}
 			seen[item.dest] = true
-			body := logfile.Redact(string(raw))
+			body := RedactText(string(raw))
 			if strings.HasSuffix(item.dest, ".json") {
 				body = string(RedactJSON(raw))
 			}

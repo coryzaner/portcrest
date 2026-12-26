@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"usbcontrol.dev/agent/internal/client"
 	"usbcontrol.dev/agent/internal/policy"
@@ -27,12 +28,21 @@ type QueuedRequest struct {
 	QueuedAt        string            `json:"queuedAt,omitempty"`
 }
 
+var requestQueueLocks sync.Map
+
+func queueLock(dir string) *sync.Mutex {
+	actual, _ := requestQueueLocks.LoadOrStore(dir, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
+
 // RequestQueue is a bounded on-disk queue of exception requests.
 type RequestQueue struct {
 	dir      string
 	maxItems int
 	maxBytes int
 }
+
+func (q *RequestQueue) lock() *sync.Mutex { return queueLock(q.dir) }
 
 func OpenRequestQueue(dir string) *RequestQueue {
 	return &RequestQueue{dir: dir, maxItems: requestQueueMaxItems, maxBytes: requestQueueMaxBytes}
@@ -41,6 +51,9 @@ func OpenRequestQueue(dir string) *RequestQueue {
 func (q *RequestQueue) path() string { return filepath.Join(q.dir, "requests.jsonl") }
 
 func (q *RequestQueue) Enqueue(item QueuedRequest) error {
+	mu := q.lock()
+	mu.Lock()
+	defer mu.Unlock()
 	lines, err := q.read()
 	if err != nil {
 		return err
@@ -57,6 +70,13 @@ func (q *RequestQueue) Enqueue(item QueuedRequest) error {
 }
 
 func (q *RequestQueue) Pending() ([]QueuedRequest, error) {
+	mu := q.lock()
+	mu.Lock()
+	defer mu.Unlock()
+	return q.pendingLocked()
+}
+
+func (q *RequestQueue) pendingLocked() ([]QueuedRequest, error) {
 	lines, err := q.read()
 	if err != nil {
 		return nil, err
@@ -81,6 +101,13 @@ func (q *RequestQueue) Depth() int {
 }
 
 func (q *RequestQueue) Drop(clientRequestID string) error {
+	mu := q.lock()
+	mu.Lock()
+	defer mu.Unlock()
+	return q.dropLocked(clientRequestID)
+}
+
+func (q *RequestQueue) dropLocked(clientRequestID string) error {
 	lines, err := q.read()
 	if err != nil {
 		return err
@@ -162,12 +189,19 @@ func flushRequestQueue(queue *RequestQueue, submit func(QueuedRequest) (string, 
 	if queue == nil || submit == nil {
 		return
 	}
-	pending, err := queue.Pending()
+	mu := queue.lock()
+	mu.Lock()
+	pending, err := queue.pendingLocked()
+	mu.Unlock()
 	if err != nil {
 		return
 	}
 	for _, item := range pending {
 		if _, err := submit(item); err != nil {
+			if client.PermanentReject(err) {
+				_ = queue.Drop(item.ClientRequestID)
+				continue
+			}
 			return
 		}
 		_ = queue.Drop(item.ClientRequestID)

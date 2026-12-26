@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"usbcontrol.dev/agent/internal/client"
@@ -83,6 +84,80 @@ func TestRequestQueueFlushOnReconnectKeepsOrder(t *testing.T) {
 	left, _ := queue.Pending()
 	if len(left) != 0 {
 		t.Fatalf("queue not empty after flush: %d", len(left))
+	}
+}
+
+func TestRequestQueueConcurrentEnqueueAndFlush(t *testing.T) {
+	dir := t.TempDir()
+	queue := OpenRequestQueue(dir)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			_ = queue.Enqueue(QueuedRequest{
+				ClientRequestID: "c-" + strconv.Itoa(i),
+				Reason:          "Need USB", Minutes: 15, Access: "write",
+				Device: policy.Device{VendorID: "0781", ProductID: "5581", Serial: "S", Class: "storage"},
+			})
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		flushRequestQueue(queue, func(item QueuedRequest) (string, error) {
+			return "gr-" + item.ClientRequestID, nil
+		})
+	}
+	<-done
+	flushRequestQueue(queue, func(item QueuedRequest) (string, error) {
+		return "gr-" + item.ClientRequestID, nil
+	})
+	left, err := queue.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("concurrent flush left %d items", len(left))
+	}
+}
+
+func TestRequestQueueDropsPermanentRejectsAndContinues(t *testing.T) {
+	dir := t.TempDir()
+	queue := OpenRequestQueue(dir)
+	for _, id := range []string{"ok-1", "bad-2", "ok-3"} {
+		if err := queue.Enqueue(QueuedRequest{ClientRequestID: id, Reason: "Need USB", Minutes: 15, Device: policy.Device{Serial: id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var submitted []string
+	flushRequestQueue(queue, func(item QueuedRequest) (string, error) {
+		submitted = append(submitted, item.ClientRequestID)
+		if item.ClientRequestID == "bad-2" {
+			return "", &client.HTTPError{Status: 400, Message: "Temporary access is turned off for this computer."}
+		}
+		return "gr-" + item.ClientRequestID, nil
+	})
+	if len(submitted) != 3 || submitted[0] != "ok-1" || submitted[2] != "ok-3" {
+		t.Fatalf("flush stopped on poison pill: %v", submitted)
+	}
+	left, _ := queue.Pending()
+	if len(left) != 0 {
+		t.Fatalf("permanent reject stayed queued: %#v", left)
+	}
+}
+
+func TestRequestQueueStopsOnTransientServerError(t *testing.T) {
+	dir := t.TempDir()
+	queue := OpenRequestQueue(dir)
+	for _, id := range []string{"t-1", "t-2"} {
+		if err := queue.Enqueue(QueuedRequest{ClientRequestID: id, Reason: "Need USB", Minutes: 15}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flushRequestQueue(queue, func(item QueuedRequest) (string, error) {
+		return "", &client.HTTPError{Status: 503, Message: "unavailable"}
+	})
+	left, _ := queue.Pending()
+	if len(left) != 2 {
+		t.Fatalf("transient error dropped queued items: %d", len(left))
 	}
 }
 

@@ -665,6 +665,49 @@ func verifyUpdateManifest(manifest *UpdateManifest, pinned []byte) error {
 	return nil
 }
 
+// HTTPError is a completed HTTP response with a non-success status.
+type HTTPError struct {
+	Status  int
+	Message string
+}
+
+func (e *HTTPError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("HTTP %d", e.Status)
+}
+
+func PermanentReject(err error) bool {
+	var httpErr *HTTPError
+	if !errorsAsHTTP(err, &httpErr) {
+		return false
+	}
+	if httpErr.Status == 408 || httpErr.Status == 429 {
+		return false
+	}
+	return httpErr.Status >= 400 && httpErr.Status < 500
+}
+
+func errorsAsHTTP(err error, target **HTTPError) bool {
+	for err != nil {
+		if httpErr, ok := err.(*HTTPError); ok {
+			*target = httpErr
+			return true
+		}
+		type unwrap interface{ Unwrap() error }
+		wrapped, ok := err.(unwrap)
+		if !ok {
+			return false
+		}
+		err = wrapped.Unwrap()
+	}
+	return false
+}
+
 func (c *Client) do(method, path string, body []byte, clientCert bool) ([]byte, error) {
 	return c.doOnce(method, path, body, clientCert, false, 1<<20)
 }
@@ -737,7 +780,7 @@ func (c *Client) doOnce(method, path string, body []byte, clientCert bool, retri
 		if parsed.Error == "" {
 			parsed.Error = response.Status
 		}
-		return nil, fmt.Errorf("%s", parsed.Error)
+		return nil, &HTTPError{Status: response.StatusCode, Message: parsed.Error}
 	}
 	return payload, nil
 }

@@ -9,9 +9,10 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"usbcontrol.dev/agent/internal/ipc"
 )
 
-const appUserModelID = "PortCrest.Tray"
+const appUserModelID = AppUserModelID
 
 var (
 	shell32                            = windows.NewLazySystemDLL("shell32.dll")
@@ -45,18 +46,19 @@ func initToastRuntime() {
 
 // ShowBlockedToast raises a native Windows toast with a Request exception action.
 // The toast XML uses only escaped text; no shell command is interpolated.
-func ShowBlockedToast(title, body string) error {
+func ShowBlockedToast(title, body string, event ipc.TrayEvent) error {
 	initToastRuntime()
-	return showWinRTToast(toastXML(title, body))
+	return showWinRTToast(toastXML(title, body, event))
 }
 
-func toastXML(title, body string) string {
-	return `<toast launch="request-exception" activationType="foreground">` +
+func toastXML(title, body string, event ipc.TrayEvent) string {
+	launch := xmlEscape(BuildRequestURI(event))
+	return `<toast launch="` + launch + `" activationType="protocol">` +
 		`<visual><binding template="ToastGeneric">` +
 		`<text>` + xmlEscape(title) + `</text>` +
 		`<text>` + xmlEscape(body) + `</text>` +
 		`</binding></visual>` +
-		`<actions><action content="Request exception" arguments="request-exception" activationType="foreground"/></actions>` +
+		`<actions><action content="Request exception" arguments="` + launch + `" activationType="protocol"/></actions>` +
 		`</toast>`
 }
 

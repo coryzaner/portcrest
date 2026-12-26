@@ -18,13 +18,14 @@ type ToastGate struct {
 	mu       sync.Mutex
 	cooldown time.Duration
 	last     map[string]time.Time
+	seen     map[string]struct{}
 }
 
 func NewToastGate(cooldown time.Duration) *ToastGate {
 	if cooldown <= 0 {
 		cooldown = defaultToastCooldown
 	}
-	return &ToastGate{cooldown: cooldown, last: map[string]time.Time{}}
+	return &ToastGate{cooldown: cooldown, last: map[string]time.Time{}, seen: map[string]struct{}{}}
 }
 
 func DeviceToastKey(event ipc.TrayEvent) string {
@@ -36,12 +37,20 @@ func (g *ToastGate) Allow(event ipc.TrayEvent, now time.Time) bool {
 		return true
 	}
 	key := DeviceToastKey(event)
+	eventID := BlockKey(event)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if _, notified := g.seen[eventID]; notified {
+		return false
+	}
 	if previous, ok := g.last[key]; ok && now.Sub(previous) < g.cooldown {
 		return false
 	}
 	g.last[key] = now
+	g.seen[eventID] = struct{}{}
+	if len(g.seen) > 256 {
+		g.seen = map[string]struct{}{eventID: {}}
+	}
 	return true
 }
 

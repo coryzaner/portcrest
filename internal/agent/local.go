@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -154,7 +156,7 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
 	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: usbids.FriendlyName(req.VendorID, req.ProductID, req.Name)}
-	clientRequestID := time.Now().UTC().Format("20060102150405") + "-" + strings.TrimSpace(req.Serial) + "-" + strings.TrimSpace(req.VendorID)
+	clientRequestID := mintClientRequestID()
 	requestID, err := clientFrom(dir, state).RequestWithID(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access, clientRequestID)
 	if err != nil {
 		if client.OfflineError(err) {
@@ -279,6 +281,14 @@ func clientFrom(dir string, state State) *client.Client {
 		remote.DeviceKey = key
 	}
 	return remote
+}
+
+func mintClientRequestID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "req-" + time.Now().UTC().Format("20060102150405.000000000")
+	}
+	return "req-" + time.Now().UTC().Format("20060102150405") + "-" + hex.EncodeToString(buf[:])
 }
 
 func spoolDepth(dir string) int {

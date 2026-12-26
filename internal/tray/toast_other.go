@@ -2,7 +2,12 @@
 
 package tray
 
-func ShowBlockedToast(title, body string) error {
+import "usbcontrol.dev/agent/internal/ipc"
+
+func ShowBlockedToast(title, body string, event ipc.TrayEvent) error {
+	_ = title
+	_ = body
+	_ = event
 	return errToastUnsupported
 }
 

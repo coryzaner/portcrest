@@ -70,8 +70,21 @@ var (
 	lastBlockKey     string
 	encryptionPrompt bool
 	toastGate        = tray.NewToastGate(45 * time.Second)
+	pendingMu        sync.Mutex
 	pendingRequest   ipc.TrayEvent
 )
+
+func setPendingRequest(event ipc.TrayEvent) {
+	pendingMu.Lock()
+	pendingRequest = event
+	pendingMu.Unlock()
+}
+
+func getPendingRequest() ipc.TrayEvent {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	return pendingRequest
+}
 
 func latestView() tray.View {
 	latestMu.Lock()
@@ -126,6 +139,7 @@ func ptr(p *uint16) uintptr { return uintptr(unsafe.Pointer(p)) }
 
 func runTray() {
 	runtime.LockOSThread()
+	applyLaunchPrefill()
 	if !acquireTrayMutex() {
 		if wantsRequestException() {
 			signalExistingTray()
@@ -133,6 +147,7 @@ func runTray() {
 		return
 	}
 	tray.InitToastRuntime()
+	_ = tray.RegisterDesktopIntegration()
 	instance := call(kernel, "GetModuleHandleW", 0)
 	icon = loadBrandIcon(instance, 32)
 	iconSmall = loadBrandIcon(instance, 16)
@@ -198,7 +213,7 @@ func notifyBlocked(view tray.View) {
 		return
 	}
 	lastBlockKey = tray.BlockKey(event)
-	pendingRequest = event
+	setPendingRequest(event)
 	title, detail := tray.BlockNotice(event)
 	encryptionPrompt = tray.EncryptionRestricted(event.Reason)
 	body := detail + ". Click to request access."
@@ -207,7 +222,8 @@ func notifyBlocked(view tray.View) {
 	} else {
 		body = tray.FriendlyEventName(event) + " · " + detail + ". Request exception"
 	}
-	if err := tray.ShowBlockedToast(title, body); err != nil {
+	toastErr := tray.ShowBlockedToast(title, body, event)
+	if toastErr != nil || !tray.ToastDeliveryReady() {
 		copyInfo(title, body)
 		nid.flags = nifMessage | nifIcon | nifTip | nifInfo
 		nid.infoFlags = niifWarning
@@ -507,6 +523,9 @@ func itoa(value uint32) string {
 }
 
 func wantsRequestException() bool {
+	if _, err := launchPrefill(); err == nil {
+		return true
+	}
 	for _, arg := range os.Args[1:] {
 		if strings.Contains(strings.ToLower(arg), "request-exception") {
 			return true
@@ -515,11 +534,68 @@ func wantsRequestException() bool {
 	return false
 }
 
+func launchPrefill() (tray.RequestPrefill, error) {
+	for _, arg := range os.Args[1:] {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(arg)), "portcrest:") {
+			return tray.ParseRequestURI(arg)
+		}
+	}
+	return tray.RequestPrefill{}, errString("no request link")
+}
+
+func applyLaunchPrefill() {
+	prefill, err := launchPrefill()
+	if err != nil {
+		return
+	}
+	setPendingRequest(ipc.TrayEvent{
+		VendorID: prefill.VendorID, ProductID: prefill.ProductID, Serial: prefill.Serial,
+		Class: prefill.Class, Name: prefill.Name,
+	})
+	_ = writePendingPrefill(prefill)
+}
+
 func signalExistingTray() {
+	applyLaunchPrefill()
 	found := call(user32, "FindWindowW", uintptr(unsafe.Pointer(w("PortCrestTrayWindow"))), 0)
 	if found != 0 {
 		call(user32, "PostMessageW", found, wmRequestException, 0, 0)
 	}
+}
+
+func pendingPrefillPath() string {
+	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+		return filepath.Join(local, "PortCrest", "pending-request.json")
+	}
+	return filepath.Join(os.TempDir(), "portcrest-pending-request.json")
+}
+
+func writePendingPrefill(prefill tray.RequestPrefill) error {
+	path := pendingPrefillPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(prefill)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o600)
+}
+
+func readPendingPrefill() (ipc.TrayEvent, bool) {
+	raw, err := os.ReadFile(pendingPrefillPath())
+	if err != nil {
+		return ipc.TrayEvent{}, false
+	}
+	_ = os.Remove(pendingPrefillPath())
+	var prefill tray.RequestPrefill
+	if json.Unmarshal(raw, &prefill) != nil {
+		return ipc.TrayEvent{}, false
+	}
+	if prefill.VendorID == "" || prefill.ProductID == "" {
+		return ipc.TrayEvent{}, false
+	}
+	return ipc.TrayEvent{VendorID: prefill.VendorID, ProductID: prefill.ProductID, Serial: prefill.Serial, Class: prefill.Class, Name: prefill.Name}, true
 }
 
 func openBitLockerToGo() {
