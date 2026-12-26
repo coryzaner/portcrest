@@ -343,11 +343,11 @@ func TestShouldApplyUpdateRejectsYYMMDowngradeUnlessForced(t *testing.T) {
 
 func TestShouldApplyUpdateTreatsSemverAndDisplayVersionsAsCurrent(t *testing.T) {
 	dir := t.TempDir()
-	manifest := client.UpdateManifest{TargetVersion: "2612.7.0", RolloutMode: "auto"}
-	if ShouldApplyUpdate("2612.7", "2612.7", manifest, dir, time.Now().UTC()) {
-		t.Fatal("2612.7.0 is the same product version as 2612.7 and must not restage updates\\2612.7")
+	manifest := client.UpdateManifest{TargetVersion: "2612.8.0", RolloutMode: "auto"}
+	if ShouldApplyUpdate("2612.8", "2612.8", manifest, dir, time.Now().UTC()) {
+		t.Fatal("2612.8.0 is the same product version as 2612.8 and must not restage updates\\2612.8")
 	}
-	if ShouldApplyUpdate("2612.7.0", "2612.7", client.UpdateManifest{TargetVersion: "2612.7", RolloutMode: "auto"}, dir, time.Now().UTC()) {
-		t.Fatal("display version 2612.7 must match a 2612.7.0 agent")
+	if ShouldApplyUpdate("2612.8.0", "2612.8", client.UpdateManifest{TargetVersion: "2612.8", RolloutMode: "auto"}, dir, time.Now().UTC()) {
+		t.Fatal("display version 2612.8 must match a 2612.8.0 agent")
 	}
 }
