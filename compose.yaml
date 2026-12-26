@@ -35,8 +35,15 @@ services:
       USBC_SESSION_SECRET: ${USBC_SESSION_SECRET:-}
       USBC_AUDIT_KEY: ${USBC_AUDIT_KEY:-}
       USBC_HTTP_BIND: 127.0.0.1
+      PATCH_STORAGE_DIR: /var/lib/usb-control/patches
+      PATCH_STORAGE_BACKEND: ${PATCH_STORAGE_BACKEND:-local}
+      PATCH_UPSTREAM_PROXY_URL: ${PATCH_UPSTREAM_PROXY_URL:-}
+      PATCH_UPSTREAM_PROXY_TOKEN: ${PATCH_UPSTREAM_PROXY_TOKEN:-}
     volumes:
       - tls-data:/var/lib/usb-control
+      # Bind-mount host or NFS/SAN storage for cached patch packages:
+      # /var/lib/usb-control/patches:/var/lib/usb-control/patches
+      - ${PATCH_STORAGE_DIR:-/var/lib/usb-control/patches}:/var/lib/usb-control/patches
     ports:
       - "127.0.0.1:3000:3000"
     healthcheck:

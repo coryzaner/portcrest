@@ -108,26 +108,40 @@ type UpdateManifest struct {
 }
 
 type PolicyBundle struct {
-	Policy         policy.Document
-	Grants         []policy.Grant
-	Subjects       []policy.AccessUser
-	Compliance     string
-	PolicyID       string
-	PolicyName     string
-	Signatures     *SignatureNotice
-	YaraSignatures *SignatureNotice
+	Policy           policy.Document
+	Grants           []policy.Grant
+	Subjects         []policy.AccessUser
+	Compliance       string
+	PolicyID         string
+	PolicyName       string
+	Signatures       *SignatureNotice
+	YaraSignatures   *SignatureNotice
 	Update           *UpdateManifest
-	UninstallPINHash  string
-	EndpointGroupIDs  []string
-	Signed            string
-	Signature         []byte
-	SigningKey        []byte
+	UninstallPINHash string
+	EndpointGroupIDs []string
+	Signed           string
+	Signature        []byte
+	SigningKey       []byte
 }
 
 type HeartbeatResult struct {
 	OK             bool            `json:"ok"`
 	SyncGeneration int             `json:"syncGeneration"`
 	Update         *UpdateManifest `json:"update"`
+	PatchJobs      []PatchJob      `json:"patchJobs"`
+	PatchScan      bool            `json:"patchScan"`
+}
+
+type PatchJob struct {
+	JobID      string          `json:"jobId"`
+	Kind       string          `json:"kind"`
+	Mode       string          `json:"mode"`
+	PackageIDs []string        `json:"packageIds"`
+	KBs        []string        `json:"kbs"`
+	Package    json.RawMessage `json:"package"`
+	Signed     string          `json:"signed"`
+	Signature  string          `json:"signature"`
+	SigningKey string          `json:"signingKey"`
 }
 
 type Event struct {
@@ -162,8 +176,8 @@ func (c *Client) Enroll(hostname, osName, osVersion, agentVersion string) (Enrol
 	}
 	body, _ := json.Marshal(map[string]string{
 		"hostname": hostname, "os": osName, "osVersion": osVersion, "agentVersion": agentVersion,
-		"machineId": machineID(),
-		"csrPem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
+		"machineId":       machineID(),
+		"csrPem":          string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
 		"devicePublicKey": devicePublic,
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/enroll", body, false)
@@ -199,11 +213,11 @@ func (c *Client) Enroll(hostname, osName, osVersion, agentVersion string) (Enrol
 }
 
 type ConsoleSession struct {
-	UPN      string `json:"upn"`
-	SID      string `json:"sid"`
-	Name     string `json:"name"`
-	ObjectID string `json:"objectId"`
-	Source   string `json:"source"`
+	UPN      string   `json:"upn"`
+	SID      string   `json:"sid"`
+	Name     string   `json:"name"`
+	ObjectID string   `json:"objectId"`
+	Source   string   `json:"source"`
 	Locked   bool     `json:"locked"`
 	Active   bool     `json:"active"`
 	GroupIDs []string `json:"groupIds,omitempty"`
@@ -244,17 +258,17 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
 	}
 	var signed struct {
-		Policy         policy.Document     `json:"policy"`
-		Grants         []policy.Grant      `json:"grants"`
-		Subjects       []policy.AccessUser `json:"subjects"`
-		Compliance     string              `json:"compliance"`
+		Policy           policy.Document     `json:"policy"`
+		Grants           []policy.Grant      `json:"grants"`
+		Subjects         []policy.AccessUser `json:"subjects"`
+		Compliance       string              `json:"compliance"`
 		PolicyID         string              `json:"policyId"`
 		PolicyName       string              `json:"policyName"`
 		Signatures       *SignatureNotice    `json:"signatures"`
 		YaraSignatures   *SignatureNotice    `json:"yaraSignatures"`
 		Update           *UpdateManifest     `json:"update"`
-		UninstallPINHash  string              `json:"uninstallPinHash"`
-		EndpointGroupIDs  []string            `json:"endpointGroupIds"`
+		UninstallPINHash string              `json:"uninstallPinHash"`
+		EndpointGroupIDs []string            `json:"endpointGroupIds"`
 	}
 	if err := json.Unmarshal([]byte(payload.Signed), &signed); err != nil {
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
@@ -307,6 +321,36 @@ func (c *Client) Inventory(devices []policy.Device) error {
 	body, _ := json.Marshal(map[string]any{"devices": devices})
 	_, err := c.do(http.MethodPost, "/api/v1/agent/inventory", body, true)
 	return err
+}
+
+func (c *Client) ReportPatchInventory(payload any) error {
+	body, _ := json.Marshal(payload)
+	_, err := c.do(http.MethodPost, "/api/v1/agent/patches/inventory", body, true)
+	return err
+}
+
+func (c *Client) PatchJobs() ([]PatchJob, error) {
+	response, err := c.do(http.MethodGet, "/api/v1/agent/patches/jobs", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Jobs []PatchJob `json:"jobs"`
+	}
+	if err := json.Unmarshal(response, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Jobs, nil
+}
+
+func (c *Client) ReportPatchResult(payload any) error {
+	body, _ := json.Marshal(payload)
+	_, err := c.do(http.MethodPost, "/api/v1/agent/patches/result", body, true)
+	return err
+}
+
+func (c *Client) DownloadPatchPackage(packageID string) ([]byte, error) {
+	return c.doLimited(http.MethodGet, "/api/v1/agent/patches/packages/"+packageID, nil, true, 512<<20)
 }
 
 type UsageRecord struct {

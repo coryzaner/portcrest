@@ -1,4 +1,5 @@
 import { signatureMaxBytes } from "./signatures.js";
+import { patchMaxBytes } from "./patch-storage.js";
 
 export const DEFAULT_BODY_LIMIT = 256 * 1024;
 export const SENSITIVE_BODY_LIMIT = 32 * 1024;
@@ -7,6 +8,7 @@ const SENSITIVE = ["/api/v1/enroll", "/api/v1/agent/unlock"];
 
 export function bodyLimit(pathname: string): number {
   if (pathname === "/api/v1/av/signatures/upload") return signatureMaxBytes();
+  if (pathname === "/api/v1/patches/packages") return patchMaxBytes() + 64 * 1024;
   if (SENSITIVE.includes(pathname) || pathname.startsWith("/api/v1/auth/")) return SENSITIVE_BODY_LIMIT;
   return DEFAULT_BODY_LIMIT;
 }

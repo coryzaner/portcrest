@@ -30,6 +30,10 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 			return localSync(dir, enforcer)
 		case "authorize-stop":
 			return localAuthorizeStop(dir, req)
+		case "reboot-now":
+			return localRebootNow(dir)
+		case "reboot-snooze":
+			return localRebootSnooze(dir, req)
 		default:
 			return ipc.Response{OK: false, Error: "That request was not recognized."}
 		}
@@ -83,6 +87,11 @@ func localStatus(dir string) ipc.Response {
 	if update.Error != "" && (update.Status == "failed" || update.Status == "rolled_back") {
 		resp.UpdateStatus = resp.UpdateStatus + " · " + update.Error
 	}
+	reboot := loadRebootState(dir)
+	resp.RebootRequired = reboot.Required
+	resp.RebootDetail = reboot.Detail
+	resp.MaxDeferrals = reboot.MaxDeferrals
+	resp.DeferralCount = reboot.DeferralCount
 	if scanStatus, err := client.ReadStatus(dir); err == nil {
 		resp.ScanPhase = scanStatus.Phase
 		resp.ScanMessage = scanStatus.Message

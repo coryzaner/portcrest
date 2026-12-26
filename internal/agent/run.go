@@ -166,8 +166,10 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	beat, beatErr := remote.HeartbeatUpdate(brand.Load().Version, "", groups, reportGroups, applied)
 	if beatErr == nil {
 		MaybeApplyUpdate(dir, &state, remote, beat.Update)
+		syncPatches(dir, remote, beat.PatchJobs)
 	} else {
 		_ = remote.Heartbeat(brand.Load().Version, "", groups, reportGroups, applied)
+		syncPatches(dir, remote, nil)
 	}
 	if remote.Token != state.Token {
 		state.Token = remote.Token

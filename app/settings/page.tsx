@@ -13,5 +13,5 @@ export default async function SettingsPage() {
   const origin = `${proto}://${host}`;
   const sso = ctx.service.publicSso(ctx.tenant.id, origin);
   const pin = ctx.service.pinState(ctx.tenant.id);
-  return <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} pinSet={pin.tenant.pinSet} />;
+  return <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} pinSet={pin.tenant.pinSet} patchStorage={ctx.service.patchStorageCard()} />;
 }

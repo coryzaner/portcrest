@@ -33,7 +33,7 @@ type WinVersion struct {
 }
 
 func Load() Product {
-	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "2612.5"}
+	product := Product{ID: "usb-control", Name: "USB Control", Vendor: "", Version: "2612.6"}
 	if raw, err := os.ReadFile(find("config/product.json")); err == nil {
 		_ = json.Unmarshal(raw, &product)
 	}
@@ -54,7 +54,7 @@ func Load() Product {
 }
 
 // DisplayVersion returns the user-facing YYMM.N string, stripping a trailing
-// semver or Win32 `.0` so `2612.5.0` and `2612.5.0.0` both show as `2612.5`.
+// semver or Win32 `.0` so `2612.6.0` and `2612.6.0.0` both show as `2612.6`.
 func DisplayVersion(raw string) string {
 	version := strings.TrimSpace(raw)
 	parts := strings.Split(version, ".")
@@ -74,7 +74,7 @@ func DisplayVersion(raw string) string {
 }
 
 // WindowsVersion maps a product version onto 4-part numeric VERSIONINFO fields.
-// FileVersion is the 4-part string (`2612.5.0.0`); ProductVersion is YYMM.N (`2612.5`).
+// FileVersion is the 4-part string (`2612.6.0.0`); ProductVersion is YYMM.N (`2612.6`).
 func WindowsVersion(raw string) (WinVersion, error) {
 	display := DisplayVersion(raw)
 	parts := strings.Split(display, ".")

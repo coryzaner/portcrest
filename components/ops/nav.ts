@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Plug, ScanSearch, Search, Settings, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
+import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Package, Plug, ScanSearch, Search, Settings, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
 
 export type NavBadge = "approvals" | "dead";
 export type NavItem = { href: string; label: string; icon: LucideIcon; badge?: NavBadge };
@@ -18,6 +18,7 @@ export const NAV: NavGroup[] = [
     { href: "/policy/simulate", label: "Policy Simulator", icon: FlaskConical },
     { href: "/exceptions", label: "Exceptions", icon: ShieldExclamationPoint },
     { href: "/scans", label: "AV Scans", icon: ScanSearch },
+    { href: "/patches", label: "Patch Management", icon: Package },
     { href: "/dlp", label: "DLP", icon: ShieldAlert },
     { href: "/review", label: "Access Reviews", icon: ClipboardCheck },
   ] },

@@ -70,6 +70,46 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
           </form>
         ) : <p className="note">Revoking a computer is limited to administrators.</p>}
       </section>
+      <section className="card stack">
+        <h2>Patch & software</h2>
+        {(() => {
+          const inventory = ctx.service.patchInventory(ctx.tenant.id, row.id);
+          const history = ctx.service.patchJobHistory(ctx.tenant.id, row.id);
+          if (!inventory) return <p className="note">No patch inventory has been reported yet.</p>;
+          return (
+            <>
+              <p>Missing critical {inventory.missingCriticalPatches}. Missing important {inventory.missingImportantPatches}. Outdated apps {inventory.outdatedApps}. Reboot pending: {inventory.rebootPending ? "yes" : "no"}.</p>
+              <p className="note">Collected {inventory.collectedAt || "—"}.</p>
+              <table>
+                <thead><tr><th>Product</th><th>Version</th><th>Publisher</th></tr></thead>
+                <tbody>{inventory.apps.slice(0, 25).map((app) => <tr key={`${app.name}-${app.version}`}><td>{app.name}</td><td>{app.version}</td><td>{app.publisher}</td></tr>)}</tbody>
+              </table>
+              <table>
+                <thead><tr><th>KB</th><th>Title</th><th>Severity</th></tr></thead>
+                <tbody>{inventory.osUpdates.slice(0, 15).map((item) => <tr key={item.kb + item.title}><td>{item.kb}</td><td>{item.title}</td><td>{item.severity}</td></tr>)}</tbody>
+              </table>
+              {history.length ? <p className="note">Last job {history[0].status} at {history[0].at.slice(0, 16).replace("T", " ")}.</p> : <p className="note">No patch jobs have run on this computer yet.</p>}
+              {ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra" ? (
+                <div className="spread">
+                  <form method="post" action="/api/v1/patches/jobs">
+                    <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+                    <input type="hidden" name="kind" value="scan" />
+                    <input type="hidden" name="endpointId" value={row.id} />
+                    <button className="button" type="submit">Scan Now</button>
+                  </form>
+                  <form method="post" action="/api/v1/patches/jobs">
+                    <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+                    <input type="hidden" name="kind" value="patch" />
+                    <input type="hidden" name="mode" value="winget" />
+                    <input type="hidden" name="endpointId" value={row.id} />
+                    <button className="button" type="submit">Patch Now</button>
+                  </form>
+                </div>
+              ) : null}
+            </>
+          );
+        })()}
+      </section>
       <section className="card">
         <h2>Recent activity</h2>
         <p className="note">Showing {events.length} events. The timeline has the rest.</p>

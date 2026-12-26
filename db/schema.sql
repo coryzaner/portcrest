@@ -83,3 +83,30 @@ CREATE TABLE IF NOT EXISTS tenant_update_policy (
   min_version text NOT NULL DEFAULT '',
   json jsonb NOT NULL DEFAULT '{}'::jsonb
 );
+CREATE TABLE IF NOT EXISTS patch_inventory (
+  endpoint_id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  hostname text NOT NULL DEFAULT '',
+  missing_critical integer NOT NULL DEFAULT 0,
+  missing_important integer NOT NULL DEFAULT 0,
+  oldest_critical_days integer NOT NULL DEFAULT 0,
+  reboot_pending boolean NOT NULL DEFAULT false,
+  collected_at text NOT NULL DEFAULT '',
+  json jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS patch_inventory_tenant ON patch_inventory (tenant_id);
+CREATE TABLE IF NOT EXISTS patch_packages (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  sha256 text NOT NULL,
+  stored_name text NOT NULL,
+  json jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS patch_packages_tenant ON patch_packages (tenant_id);
+CREATE TABLE IF NOT EXISTS patch_jobs (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  status text NOT NULL DEFAULT 'queued',
+  json jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS patch_jobs_tenant ON patch_jobs (tenant_id);

@@ -4,11 +4,11 @@ Identity-driven removable-media and USB access governance for IT and OT.
 
 PortCrest sits between Microsoft Entra ID, enrolled Windows and Linux computers, and the people who approve temporary device access. Operators write policy once. Agents enforce it on the endpoint. Every allow, block, scan, and approval lands in a hash-chained audit log that can be exported to a SIEM.
 
-This repository is the 2612.5 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement. After a computer is enrolled, later agent and tray updates are pulled from the portal over the mTLS gateway.
+This repository is the 2612.6 console, mTLS gateway, Windows agent and tray, and Linux agent. Windows installs stay in **pilot / dry-run** until an operator explicitly enables enforcement. After a computer is enrolled, later agent and tray updates are pulled from the portal over the mTLS gateway.
 
 ## Versioning
 
-PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.5** (December 2026, build 5). The console, agent, tray, and setup package show `2612.5`. `package.json` stores the same release as three-part semver `2612.5.0`. Windows file resources use four-part `2612.5.0.0`, with the string `ProductVersion` set to `2612.5`.
+PortCrest uses Microsoft Intune / Configuration Manager `YYMM.N` versions. `YY` is the two-digit year, `MM` is the month, and `N` is the build in that month. This release is **2612.6** (December 2026, build 6). The console, agent, tray, and setup package show `2612.6`. `package.json` stores the same release as three-part semver `2612.6.0`. Windows file resources use four-part `2612.6.0.0`, with the string `ProductVersion` set to `2612.6`.
 
 ## Why PortCrest
 
@@ -21,6 +21,7 @@ USB control fails in two common ways: a blanket block that stops real work, or a
 - **Six-state endpoint health**: `never_synced`, `offline`, `error`, `stale`, `sync_pending`, `synced`
 - **Audit hash chain** with CSV/PDF evidence packs and SIEM export
 - **Non-enforcing pilot default** so a first install reports decisions without changing devices
+- **Patch management** with software inventory, Windows Update and winget jobs, MSI/EXE/MSIX packages, and optional Cloudflare R2/CDN hosting
 
 ## Architecture
 
@@ -59,7 +60,7 @@ docker compose up --build
 
 Open http://127.0.0.1:3000. The database password in `compose.yaml` is a development default. Override `POSTGRES_PASSWORD` before sharing the stack. Compose also persists `USBC_SESSION_SECRET` and `USBC_AUDIT_KEY` on the `tls-data` volume so the console and gateway share one audit chain. Set those variables yourself before exposing the stack.
 
-The default Compose stack does not bind host `:80` or `:443`. Start the optional Caddy edge with `docker compose --profile caddy -f compose.yaml -f deploy/caddy.compose.yaml up --build`. Caddy terminates HTTPS on `:443` and routes `/` to the console and `/api/agent/*` plus `/api/v1/agent/*` to the gateway. Set `PORTCREST_HOST` and `PORTCREST_ACME_EMAIL` for a public name. Lab stacks behind `cloudflared` keep `compose.override.yaml`, which publishes the console on loopback and leaves Caddy unpublished. The plain-HTTP gateway bind stays on `127.0.0.1` unless the Caddy profile file opens it on the compose network. Optional split hostnames are documented in `deploy/Caddyfile`. Agents can authenticate on `:443` with a per-computer Ed25519 device key. Ports `:8443` and `:8444` stay strict mTLS and do not accept a device-key header in place of a client certificate.
+Compose caches patch packages in `PATCH_STORAGE_DIR` (default `/var/lib/usb-control/patches`). Bind-mount host or NFS storage with `/var/lib/usb-control/patches:/var/lib/usb-control/patches`. The default Compose stack does not bind host `:80` or `:443`. Start the optional Caddy edge with `docker compose --profile caddy -f compose.yaml -f deploy/caddy.compose.yaml up --build`. Caddy terminates HTTPS on `:443` and routes `/` to the console and `/api/agent/*` plus `/api/v1/agent/*` to the gateway. Set `PORTCREST_HOST` and `PORTCREST_ACME_EMAIL` for a public name. Lab stacks behind `cloudflared` keep `compose.override.yaml`, which publishes the console on loopback and leaves Caddy unpublished. The plain-HTTP gateway bind stays on `127.0.0.1` unless the Caddy profile file opens it on the compose network. Optional split hostnames are documented in `deploy/Caddyfile`. Agents can authenticate on `:443` with a per-computer Ed25519 device key. Ports `:8443` and `:8444` stay strict mTLS and do not accept a device-key header in place of a client certificate.
 
 Without Docker:
 
@@ -82,7 +83,7 @@ GOOS=windows GOARCH=amd64 go build -o usbcontrol-agent.exe ./cmd/usbcontrol-agen
 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o PortCrest-Tray.exe ./cmd/usbcontrol-tray
 ```
 
-`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.5`. Tray and setup also embed the icon and application manifest in that same resource.
+`scripts/embed-windows-version.sh` writes one `.syso` per package so Explorer shows `ProductVersion` `2612.6`. Tray and setup also embed the icon and application manifest in that same resource.
 
 On Windows, `scripts/ci.sh` is not required; build the same packages, then run `scripts/test-windows.ps1`. Intune packaging is in [docs/INTUNE.md](docs/INTUNE.md).
 
@@ -151,6 +152,12 @@ Copy `.env.example` for local overrides. Do not commit secrets.
 | `USBC_LIVE_USB` | Windows live disable behavior. See the pilot table above. |
 | `USBC_SIEM_WEBHOOK_URL` / `USBC_SIEM_HEC_TOKEN` | Optional SIEM webhook. |
 | `USBC_SIEM_SYSLOG_HOST` / `USBC_SIEM_SYSLOG_PORT` | Optional syslog over TLS. |
+| `PATCH_STORAGE_BACKEND` | `local` (default) or `r2` for optional Cloudflare R2 package hosting. |
+| `PATCH_STORAGE_DIR` | Local or NFS/SAN directory for cached installers. Default `/var/lib/usb-control/patches`. Bind-mount `/var/lib/usb-control/patches:/var/lib/usb-control/patches` in Compose. |
+| `PATCH_UPSTREAM_PROXY_URL` / `PATCH_UPSTREAM_PROXY_TOKEN` | Optional single-URL OT egress proxy. Vendor fetches go to `${PATCH_UPSTREAM_PROXY_URL}/fetch?url=...` with a bearer token. |
+| `PATCH_MAX_PACKAGE_MB` | Maximum installer upload size. Default 512. |
+| `R2_ACCOUNT_ID` / `R2_ENDPOINT` / `R2_BUCKET` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Cloudflare R2 credentials when the backend is `r2`. |
+| `PATCH_CDN_BASE_URL` / `PATCH_CDN_HMAC_KEY` | Optional CDN origin and HMAC key for short-lived package download URLs. |
 
 App roles: `USBControl.Admin`, `USBControl.Approver`, `USBControl.Auditor`, `USBControl.Manager`. A directory user with no app role is a `requester` and can only follow USB requests made for that account. Entra setup is in [docs/ENTRA.md](docs/ENTRA.md).
 

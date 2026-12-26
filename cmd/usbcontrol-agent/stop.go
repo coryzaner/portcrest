@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"usbcontrol.dev/agent/internal/agent"
+	"usbcontrol.dev/agent/internal/ipc"
 )
 
 func authorizeStop(args []string) error {
@@ -18,7 +19,18 @@ func authorizeStop(args []string) error {
 	if strings.TrimSpace(*data) == "" {
 		return fmt.Errorf("authorize-stop needs --data")
 	}
-	return agent.AuthorizeStop(*data, *pin)
+	state, err := agent.Load(*data)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(state.UninstallPINHash) == "" {
+		return agent.AuthorizeStop(*data, *pin)
+	}
+	_, err = ipc.Call("", ipc.Request{Op: "authorize-stop", PIN: *pin})
+	if err != nil {
+		return fmt.Errorf("the uninstall PIN must be verified by the running agent: %w", err)
+	}
+	return nil
 }
 
 func dataDirFromArgs(args []string) string {

@@ -3,7 +3,6 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"usbcontrol.dev/agent/internal/policy"
 )
 
-const stopAuthTTL = 2 * time.Minute
 const forensicWalkLimit = 200
 
 func captureForensics(dir string, doc policy.Document, devices []platform.Observed, subjects []policy.AccessUser, grants []policy.Grant, computer policy.AccessComputer, now time.Time) []map[string]any {
@@ -146,25 +144,31 @@ func flushBreakGlass(dir string, state *State, remote *client.Client) {
 }
 
 func localAuthorizeStop(dir string, req ipc.Request) ipc.Response {
-	if err := AuthorizeStop(dir, req.PIN); err != nil {
+	token, err := IssueStopToken(dir, req.PIN)
+	if err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
-	return ipc.Response{OK: true, Detail: "Stop authorized."}
+	return ipc.Response{OK: true, Detail: "Stop authorized.", StopToken: token}
 }
 
 func AuthorizeStop(dir, pin string) error {
+	_, err := IssueStopToken(dir, pin)
+	return err
+}
+
+func IssueStopToken(dir, pin string) (string, error) {
 	state, err := Load(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if strings.TrimSpace(state.UninstallPINHash) == "" {
-		return writeStopAuth(dir)
+		return issueStopToken(), nil
 	}
 	if !VerifyUninstallPIN(pin, state.UninstallPINHash) {
 		_ = clientFrom(dir, state).ReportTamper(pin)
-		return errString("the uninstall PIN was rejected")
+		return "", errString("the uninstall PIN was rejected")
 	}
-	return writeStopAuth(dir)
+	return issueStopToken(), nil
 }
 
 func StopAuthorized(dir string) bool {
@@ -175,26 +179,13 @@ func StopAuthorized(dir string) bool {
 	if strings.TrimSpace(state.UninstallPINHash) == "" {
 		return true
 	}
-	raw, err := os.ReadFile(stopAuthPath(dir))
-	if err != nil {
-		_ = clientFrom(dir, state).ReportTamper("")
-		return false
-	}
-	unix, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-	if err != nil || time.Now().UTC().Unix()-unix > int64(stopAuthTTL.Seconds()) || unix > time.Now().UTC().Unix()+30 {
+	if consumeStopToken() {
 		_ = os.Remove(stopAuthPath(dir))
-		_ = clientFrom(dir, state).ReportTamper("")
-		return false
+		return true
 	}
 	_ = os.Remove(stopAuthPath(dir))
-	return true
-}
-
-func writeStopAuth(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(stopAuthPath(dir), []byte(strconv.FormatInt(time.Now().UTC().Unix(), 10)), 0o600)
+	_ = clientFrom(dir, state).ReportTamper("")
+	return false
 }
 
 func stopAuthPath(dir string) string {
