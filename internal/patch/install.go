@@ -180,7 +180,11 @@ func packageExec(path, ext string, args []string) (string, []string, error) {
 	case ".msi", "msi":
 		return "msiexec.exe", append([]string{"/i", path, "/qn"}, clean...), nil
 	case ".msix", "msix", ".msixbundle", "msixbundle":
-		return "powershell.exe", MsixArgs(path), nil
+		msix, err := MsixArgs(path)
+		if err != nil {
+			return "", nil, err
+		}
+		return "powershell.exe", msix, nil
 	default:
 		return path, clean, nil
 	}

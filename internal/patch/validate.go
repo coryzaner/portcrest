@@ -2,10 +2,13 @@ package patch
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 )
 
 var wingetID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
@@ -95,6 +98,43 @@ func PackageCommand(path, ext string, args []string) (string, []string, error) {
 	}
 }
 
-func MsixArgs(path string) []string {
-	return []string{"-NoProfile", "-NonInteractive", "-Command", "Add-AppxPackage", "-LiteralPath", path}
+func MsixArgs(path string) ([]string, error) {
+	if err := ValidateMsixPath(path); err != nil {
+		return nil, err
+	}
+	script := "Add-AppxPackage -LiteralPath '" + strings.ReplaceAll(path, "'", "''") + "'"
+	return []string{"-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script)}, nil
+}
+
+func ValidateMsixPath(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("that installer path was rejected")
+	}
+	for _, r := range path {
+		if r < 32 || r == 127 {
+			return fmt.Errorf("that installer path was rejected")
+		}
+	}
+	return nil
+}
+
+func encodePowerShell(script string) string {
+	encoded := utf16.Encode([]rune(script))
+	buf := make([]byte, len(encoded)*2)
+	for i, value := range encoded {
+		binary.LittleEndian.PutUint16(buf[i*2:], value)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func DecodePowerShell(encoded string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw)%2 != 0 {
+		return "", fmt.Errorf("that encoded command was rejected")
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
+	}
+	return string(utf16.Decode(u16)), nil
 }

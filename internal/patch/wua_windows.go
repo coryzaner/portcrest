@@ -81,7 +81,12 @@ func InstallOSUpdates(kbs []string) ([]map[string]any, bool, error) {
 	}
 	installed, installReboot, installErr := installSelected(kbs)
 	if installErr != nil {
-		return results, reboot, installErr
+		return installed, reboot || installReboot, installErr
+	}
+	if len(installed) > 0 {
+		if code, ok := installed[0]["resultCode"].(int); ok && !WuaResultOK(code) {
+			return installed, reboot || installReboot, fmt.Errorf("windows update install failed with result code %d", code)
+		}
 	}
 	return installed, reboot || installReboot || rebootPending(), nil
 }
@@ -218,7 +223,11 @@ func installSelected(kbs []string) ([]map[string]any, bool, error) {
 	defer release(result)
 	code := getInt(result, "ResultCode")
 	reboot := getBool(result, "RebootRequired")
-	return []map[string]any{{"resultCode": code, "rebootRequired": reboot, "approved": approved}}, reboot, nil
+	rows := []map[string]any{{"resultCode": code, "rebootRequired": reboot, "approved": approved}}
+	if !WuaResultOK(code) {
+		return rows, reboot, fmt.Errorf("windows update install failed with result code %d", code)
+	}
+	return rows, reboot, nil
 }
 
 func createUpdateColl() (*iDispatch, error) {

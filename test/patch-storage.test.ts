@@ -67,6 +67,12 @@ test("upstream proxy fetch URLs stay HTTPS and encode the vendor URL", async () 
   assert.throws(() => validateUpstreamUrl("https://169.254.169.254/setup.msi"), /not allowed/i);
   assert.equal(isPrivatePatchAddress("172.16.4.4"), true);
   assert.equal(isPrivatePatchAddress("8.8.8.8"), false);
+  assert.equal(isPrivatePatchAddress("::ffff:192.168.68.40"), true);
+  assert.equal(isPrivatePatchAddress("[::ffff:192.168.68.40]"), true);
+  assert.equal(isPrivatePatchAddress("64:ff9b::a00:1"), true);
+  assert.equal(isPrivatePatchAddress("[64:ff9b::a00:1]"), true);
+  assert.throws(() => validateUpstreamUrl("https://[::ffff:192.168.68.40]/setup.msi"), /not allowed/i);
+  assert.throws(() => validateUpstreamUrl("https://[64:ff9b::a00:1]/setup.msi"), /not allowed/i);
   await assert.rejects(() => assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "10.1.2.3" }]), /blocked address/i);
   await assert.rejects(() => assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "169.254.169.254" }]), /blocked address/i);
   assert.equal((await assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "8.8.8.8" }])).hostname, "vendor.example");

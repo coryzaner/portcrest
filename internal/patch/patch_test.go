@@ -96,12 +96,48 @@ func TestMsixInstallUsesAddAppxPackage(t *testing.T) {
 	if name != "powershell.exe" {
 		t.Fatalf("name = %s", name)
 	}
-	if len(args) < 6 || args[0] != "-NoProfile" || args[3] != "Add-AppxPackage" || args[4] != "-LiteralPath" {
+	if len(args) != 4 || args[0] != "-NoProfile" || args[2] != "-EncodedCommand" {
 		t.Fatalf("args = %#v", args)
 	}
+	script, err := DecodePowerShell(args[3])
+	if err != nil || script != `Add-AppxPackage -LiteralPath 'C:\ProgramData\PortCrest\staging\aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msix'` {
+		t.Fatalf("script = %q err=%v", script, err)
+	}
 	bundle, bundleArgs, err := packageExec(`C:\ProgramData\PortCrest\staging\aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msixbundle`, ".msixbundle", nil)
-	if err != nil || bundle != "powershell.exe" || bundleArgs[3] != "Add-AppxPackage" {
+	if err != nil || bundle != "powershell.exe" || bundleArgs[2] != "-EncodedCommand" {
 		t.Fatalf("bundle exec = %s %#v %v", bundle, bundleArgs, err)
+	}
+}
+
+func TestMsixEncodedCommandKeepsSpacesInPath(t *testing.T) {
+	path := `C:\ProgramData\USB Control\staging\app.msix`
+	args, err := MsixArgs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args[2] != "-EncodedCommand" {
+		t.Fatalf("args = %#v", args)
+	}
+	script, err := DecodePowerShell(args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script != `Add-AppxPackage -LiteralPath 'C:\ProgramData\USB Control\staging\app.msix'` {
+		t.Fatalf("script = %q", script)
+	}
+	if _, err := MsixArgs("C:\\ProgramData\\USB Control\\staging\\app.msix\n"); err == nil {
+		t.Fatal("newline in MSIX path must be rejected")
+	}
+}
+
+func TestWuaResultOKAcceptsSuccessCodesOnly(t *testing.T) {
+	if !WuaResultOK(2) || !WuaResultOK(3) {
+		t.Fatal("Succeeded and SucceededWithErrors must pass")
+	}
+	for _, code := range []int{0, 1, 4, 5} {
+		if WuaResultOK(code) {
+			t.Fatalf("result code %d must fail the job", code)
+		}
 	}
 }
 

@@ -66,20 +66,69 @@ export function validateUpstreamUrl(raw: string): URL {
 export function isPrivatePatchAddress(raw: string): boolean {
   const ip = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
   if (isBlockedAddress(ip)) return true;
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split(".").map((part) => Number(part));
-    if (a === 10 || a === 127) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
+  const embedded = embeddedPatchIPv4(ip);
+  if (embedded) return isPrivatePatchIPv4(embedded);
+  if (isIP(ip) === 4) return isPrivatePatchIPv4(ip);
   if (isIP(ip) === 6 || ip.includes(":")) {
-    const compact = ip.replace(/^0+/, "");
-    if (ip === "::1" || ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:")) return true;
-    if (compact.startsWith("fc") || compact.startsWith("fd")) return true;
+    const full = expandPatchIPv6(ip);
+    if (!full) return true;
+    if (full.startsWith("0064ff9b") || full.startsWith("00000000000000000000ffff")) return true;
+    const first = Number.parseInt(full.slice(0, 4), 16);
+    if (full === "00000000000000000000000000000001") return true;
+    if (Number.isFinite(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80)) return true;
   }
   return false;
+}
+
+function isPrivatePatchIPv4(ip: string): boolean {
+  if (isBlockedAddress(ip)) return true;
+  const [a, b] = ip.split(".").map((part) => Number(part));
+  if (a === 10 || a === 127) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function embeddedPatchIPv4(ip: string): string | undefined {
+  const dotted = /^(?:::ffff:|64:ff9b:(?::|0:){0,4})(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (dotted && isIP(dotted[1]) === 4) return dotted[1];
+  const full = expandPatchIPv6(ip);
+  if (!full) return undefined;
+  if (full.startsWith("00000000000000000000ffff")) return hexToPatchIPv4(full.slice(24));
+  if (full.startsWith("0064ff9b0000000000000000")) return hexToPatchIPv4(full.slice(24));
+  if (full.startsWith("0064ff9b0001")) {
+    // RFC 6052 /48: 64:ff9b:1:XXXX:XX00:00YY:... with the u octet at bits 64-71.
+    return hexToPatchIPv4(full.slice(12, 16) + full.slice(18, 22));
+  }
+  return undefined;
+}
+
+function hexToPatchIPv4(hex: string): string {
+  const bytes = hex.padStart(8, "0").slice(-8);
+  return [0, 2, 4, 6].map((index) => Number.parseInt(bytes.slice(index, index + 2), 16)).join(".");
+}
+
+function expandPatchIPv6(ip: string): string | undefined {
+  if (!ip.includes(":")) return undefined;
+  const [head, tail] = ip.split("::");
+  const left = head ? head.split(":").filter(Boolean) : [];
+  const right = tail ? tail.split(":").filter(Boolean) : [];
+  const last = right.length ? right[right.length - 1] : left[left.length - 1];
+  if (last && last.includes(".")) {
+    const mapped = last.split(".").map((part) => Number(part));
+    if (mapped.length !== 4 || mapped.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return undefined;
+    const hex = mapped.map((part) => part.toString(16).padStart(2, "0")).join("");
+    if (right.length) right[right.length - 1] = hex.slice(0, 4);
+    else left[left.length - 1] = hex.slice(0, 4);
+    const second = hex.slice(4);
+    if (right.length) right.push(second);
+    else left.push(second);
+  }
+  const missing = Math.max(0, 8 - left.length - right.length);
+  const parts = ip.includes("::") ? [...left, ...Array(missing).fill("0"), ...right] : ip.split(":");
+  if (parts.length !== 8) return undefined;
+  return parts.map((part) => part.padStart(4, "0")).join("");
 }
 
 export async function assertPublicPatchUrl(
