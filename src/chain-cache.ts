@@ -5,14 +5,18 @@ type CacheEntry = {
   seq: number;
   hash: string;
   result: VerifyResult;
-  verifiedAt: number;
+  /** Timestamp of the last full `verifyTenantChain` pass. Incremental updates must not advance this. */
+  fullVerifiedAt: number;
 };
 
 const caches = new WeakMap<Store, Map<string, CacheEntry>>();
+const DEFAULT_CHAIN_TTL_MS = 30_000;
+export const MAX_CHAIN_TTL_MS = 300_000;
 
 export function chainTtlMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.USBC_CHAIN_TTL_MS);
-  return Number.isFinite(raw) && raw >= 0 ? raw : 30_000;
+  if (!Number.isFinite(raw) || raw < 0) return DEFAULT_CHAIN_TTL_MS;
+  return Math.min(raw, MAX_CHAIN_TTL_MS);
 }
 
 export function resetChainCache(store?: Store): void {
@@ -43,20 +47,22 @@ export function cachedChainStatus(store: Store, tenantId: string, options: { ful
   const now = options.now ?? Date.now();
   const byTenant = tenantCache(store);
   const cached = byTenant.get(tenantId);
-  if (!options.full && cached && cached.seq === last.seq && cached.hash === last.hash && now - cached.verifiedAt < chainTtlMs()) {
+  const ttlMs = chainTtlMs();
+  const fullFresh = Boolean(cached && now - cached.fullVerifiedAt < ttlMs);
+  if (!options.full && cached && fullFresh && cached.seq === last.seq && cached.hash === last.hash) {
     return { ...cached.result, head: last.hash };
   }
-  if (!options.full && cached?.result.intact && last.seq > cached.seq) {
+  if (!options.full && cached && fullFresh && cached.result.intact && last.seq > cached.seq) {
     const newer = store.eventsAfter(tenantId, cached.seq);
     const step = verifyChainFrom(cached.hash, cached.seq, newer);
     const result: VerifyResult = step.intact
       ? { intact: true, checked: cached.result.checked + step.checked }
       : { ...step, checked: cached.result.checked + step.checked };
-    byTenant.set(tenantId, { seq: last.seq, hash: last.hash, result, verifiedAt: now });
+    byTenant.set(tenantId, { seq: last.seq, hash: last.hash, result, fullVerifiedAt: cached.fullVerifiedAt });
     return { ...result, head: last.hash };
   }
   const result = verifyTenantChain(store, tenantId);
-  byTenant.set(tenantId, { seq: last.seq, hash: last.hash, result, verifiedAt: now });
+  byTenant.set(tenantId, { seq: last.seq, hash: last.hash, result, fullVerifiedAt: now });
   return { ...result, head: last.hash };
 }
 

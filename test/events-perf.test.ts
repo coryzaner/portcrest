@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { cachedChainStatus, resetChainCache, verifyTenantChain } from "../src/chain-cache.js";
+import { seal } from "../src/chain.js";
+import { cachedChainStatus, chainTtlMs, MAX_CHAIN_TTL_MS, resetChainCache, verifyTenantChain } from "../src/chain-cache.js";
 import { deviceTypeReport, deviceTypeReportFromStats } from "../src/device-types.js";
 import { executiveSummary } from "../src/executive.js";
 import { investigate } from "../src/investigations.js";
@@ -100,6 +101,36 @@ test("cached audit-chain verification still catches historical and appended tamp
     assert.equal(appended.chain.intact, false);
     assert.equal(verifyTenantChain(fresh, "ten_lab").intact, false);
     assert.equal(cachedChainStatus(fresh, "ten_lab", { full: true }).intact, false);
+  } finally {
+    if (previous === undefined) delete process.env.USBC_CHAIN_TTL_MS;
+    else process.env.USBC_CHAIN_TTL_MS = previous;
+  }
+});
+
+test("full audit-chain re-check still runs after the TTL even when new events keep arriving", () => {
+  const previous = process.env.USBC_CHAIN_TTL_MS;
+  process.env.USBC_CHAIN_TTL_MS = "30000";
+  try {
+    assert.equal(chainTtlMs({ USBC_CHAIN_TTL_MS: "9999999" }), MAX_CHAIN_TTL_MS);
+    const store = memoryDemo();
+    resetChainCache(store);
+    const started = 1_700_000_000_000;
+    const first = cachedChainStatus(store, "ten_lab", { now: started });
+    assert.equal(first.intact, true);
+
+    const events = store.listEvents("ten_lab");
+    events[1].detail = "tampered-historical-while-busy";
+    const last = store.lastEvent("ten_lab")!;
+    const { prevHash: _prev, hash: _hash, clientEventId: _client, ...body } = last;
+    const appended = seal(last.hash, { ...body, seq: last.seq + 1, recordedAt: "2026-12-26T19:00:00.000Z", detail: "busy-tenant-append" });
+    store.insertEvent({ ...appended, clientEventId: "busy-append" });
+
+    const duringTtl = cachedChainStatus(store, "ten_lab", { now: started + 10_000 });
+    assert.equal(duringTtl.intact, true, "incremental verification may still report the previous full pass inside the TTL");
+
+    const afterTtl = cachedChainStatus(store, "ten_lab", { now: started + 30_000 });
+    assert.equal(afterTtl.intact, false);
+    assert.equal(afterTtl.brokenAt, events[1].seq);
   } finally {
     if (previous === undefined) delete process.env.USBC_CHAIN_TTL_MS;
     else process.env.USBC_CHAIN_TTL_MS = previous;
