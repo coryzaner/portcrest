@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"usbcontrol.dev/agent/internal/client"
 	"usbcontrol.dev/agent/internal/ipc"
 	"usbcontrol.dev/agent/internal/logfile"
+	"usbcontrol.dev/agent/internal/patch"
 	"usbcontrol.dev/agent/internal/platform"
 	"usbcontrol.dev/agent/internal/scan"
 )
@@ -56,6 +58,8 @@ func main() {
 		os.Exit(run(importSignatures(os.Args[2:])))
 	case "apply-update":
 		os.Exit(run(applyUpdate(os.Args[2:])))
+	case "patch-inventory":
+		os.Exit(run(patchInventory()))
 	case "authorize-stop", "uninstall":
 		os.Exit(run(authorizeStop(os.Args[2:])))
 	default:
@@ -66,6 +70,13 @@ func main() {
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "Usage: usbcontrol-agent enroll|run|service|status|request|unlock|confirm-keyboard|sync|import-signatures|apply-update|authorize-stop|uninstall|version\n")
+}
+
+func patchInventory() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	defer cancel()
+	inventory := patch.Collect(ctx)
+	return json.NewEncoder(os.Stdout).Encode(inventory)
 }
 
 func applyUpdate(args []string) error {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -63,10 +64,23 @@ var (
 	iconSmall        uintptr
 	nid              notifyIconData
 	wndProcRef       = syscall.NewCallback(wndproc)
+	latestMu         sync.Mutex
 	latest           tray.View
 	lastBlockKey     string
 	encryptionPrompt bool
 )
+
+func latestView() tray.View {
+	latestMu.Lock()
+	defer latestMu.Unlock()
+	return latest
+}
+
+func storeLatest(view tray.View) {
+	latestMu.Lock()
+	latest = view
+	latestMu.Unlock()
+}
 
 type point struct{ x, y int32 }
 type message struct {
@@ -234,7 +248,7 @@ func currentView() tray.View {
 	if console == "" {
 		console = readConsoleURL()
 	}
-	view := tray.ResolvePoll(latest, resp, err, console)
+	view := tray.ResolvePoll(latestView(), resp, err, console)
 	if err != nil {
 		logTray("local pipe status failed: %s", err.Error())
 	}
@@ -263,7 +277,7 @@ func poll() {
 		if console == "" {
 			console = readConsoleURL()
 		}
-		view := tray.ResolvePoll(latest, resp, err, console)
+		view := tray.ResolvePoll(latestView(), resp, err, console)
 		ok := err == nil && resp.OK
 		showBanner := reconnect.Observe(ok)
 		if ok {
@@ -291,7 +305,7 @@ func poll() {
 			wait = tray.NextBackoff(wait)
 			wasConnected = false
 		}
-		latest = view
+		storeLatest(view)
 		copyTip(view.Tooltip)
 		nid.flags = nifMessage | nifIcon | nifTip
 		nid.icon = iconSmall
@@ -367,7 +381,7 @@ func showMenu() {
 	appendMenu(menu, mfString, idRequest, "Request USB access")
 	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
 	appendMenu(menu, mfString, idSync, "Sync policy now")
-	if latest.RebootRequired {
+	if latestView().RebootRequired {
 		appendMenu(menu, mfSeparator, 0, "")
 		appendMenu(menu, mfString, idRebootNow, "Restart now")
 		appendMenu(menu, mfString, idSnooze1h, "Snooze restart 1 hour")
@@ -395,7 +409,7 @@ func hideTrayToBackground() {
 }
 
 func openConsole() {
-	view := latest
+	view := latestView()
 	if view.Console == "" {
 		view = currentView()
 	}

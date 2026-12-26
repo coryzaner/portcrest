@@ -23,6 +23,16 @@ func RecoverPanic(log func(string, ...any), where string) {
 	if recovered == nil {
 		return
 	}
+	LogPanic(log, where, recovered)
+}
+
+// LogPanic writes a recovered panic and stack trace. Call this after the
+// deferred function has already consumed recover(), because recover() only
+// works when invoked directly by that deferred function.
+func LogPanic(log func(string, ...any), where string, recovered any) {
+	if recovered == nil {
+		return
+	}
 	stack := debug.Stack()
 	if log != nil {
 		log("panic in %s: %s\n%s", where, fmt.Sprint(recovered), stack)

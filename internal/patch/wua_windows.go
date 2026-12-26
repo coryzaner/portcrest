@@ -149,10 +149,10 @@ func searchUpdatesLocked() ([]OSUpdate, bool, error) {
 			continue
 		}
 		title := getString(item, "Title")
-		severity := mapSeverity(getInt(item, "MsrcSeverity"), title)
+		severity := getSeverity(item, title)
 		kb := kbFromTitle(title)
 		needReboot := getBool(item, "RebootRequired")
-		published := getString(item, "LastDeploymentChangeTime")
+		published := getDate(item, "LastDeploymentChangeTime")
 		out = append(out, OSUpdate{KB: kb, Title: title, Severity: severity, RebootRequired: needReboot, PublishedAt: published})
 		if needReboot {
 			reboot = true
@@ -310,27 +310,6 @@ func createUpdateSession() (*iDispatch, error) {
 	return disp, nil
 }
 
-func mapSeverity(code int, title string) string {
-	switch code {
-	case 4:
-		return "Critical"
-	case 3:
-		return "Important"
-	case 2:
-		return "Moderate"
-	case 1:
-		return "Low"
-	}
-	lower := strings.ToLower(title)
-	if strings.Contains(lower, "critical") {
-		return "Critical"
-	}
-	if strings.Contains(lower, "important") || strings.Contains(lower, "security") {
-		return "Important"
-	}
-	return "Unknown"
-}
-
 func kbFromTitle(title string) string {
 	upper := strings.ToUpper(title)
 	idx := strings.Index(upper, "KB")
@@ -418,32 +397,55 @@ func getObject(disp *iDispatch, name string) (*iDispatch, error) {
 	return obj, nil
 }
 
-func getString(disp *iDispatch, name string) string {
+func getProperty(disp *iDispatch, name string) (variant, bool) {
 	id, err := dispid(disp, name)
 	if err != nil {
-		return ""
+		return variant{}, false
 	}
 	var result variant
 	if invoke(disp, id, dispatchPropertyGet, nil, &result) != 0 {
+		return variant{}, false
+	}
+	return result, true
+}
+
+func getString(disp *iDispatch, name string) string {
+	result, ok := getProperty(disp, name)
+	if !ok {
 		return ""
 	}
 	return result.string()
 }
 
+func getDate(disp *iDispatch, name string) string {
+	result, ok := getProperty(disp, name)
+	if !ok {
+		return ""
+	}
+	return result.date()
+}
+
 func getInt(disp *iDispatch, name string) int {
-	id, err := dispid(disp, name)
-	if err != nil {
+	result, ok := getProperty(disp, name)
+	if !ok {
 		return 0
 	}
-	var result variant
-	if invoke(disp, id, dispatchPropertyGet, nil, &result) != 0 {
-		return 0
-	}
-	return int(*(*int32)(unsafe.Pointer(&result.data[0])))
+	return result.int()
 }
 
 func getBool(disp *iDispatch, name string) bool {
-	return getInt(disp, name) != 0
+	result, ok := getProperty(disp, name)
+	if !ok {
+		return false
+	}
+	return result.bool()
+}
+
+func getSeverity(disp *iDispatch, title string) string {
+	if name := getString(disp, "MsrcSeverity"); name != "" {
+		return mapSeverityName(name, title)
+	}
+	return mapSeverity(getInt(disp, "MsrcSeverity"), title)
 }
 
 func callIndex(disp *iDispatch, index int) (*iDispatch, error) {
@@ -460,37 +462,16 @@ func callIndex(disp *iDispatch, index int) (*iDispatch, error) {
 	return result.dispatch(), nil
 }
 
-type variant struct {
-	vt        uint16
-	reserved1 uint16
-	reserved2 uint16
-	reserved3 uint16
-	data      [2]uintptr
-}
-
-func (v variant) ptr() uintptr { return v.data[0] }
-
 func (v variant) dispatch() *iDispatch {
-	if v.ptr() == 0 {
+	ptr := v.dispatchPtr()
+	if ptr == 0 {
 		return nil
 	}
-	disp := (*iDispatch)(unsafe.Pointer(v.ptr()))
+	disp := (*iDispatch)(unsafe.Pointer(ptr))
 	if disp == nil || disp.vtbl == nil {
 		return nil
 	}
 	return disp
-}
-
-func (v variant) string() string {
-	if v.ptr() == 0 {
-		return ""
-	}
-	n, _, _ := procSysLen.Call(v.ptr())
-	if n == 0 {
-		return ""
-	}
-	buf := unsafe.Slice((*uint16)(unsafe.Pointer(v.ptr())), n)
-	return windows.UTF16ToString(buf)
 }
 
 func variantBSTR(value string) variant {

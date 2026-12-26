@@ -27,6 +27,33 @@ func TestRecoverPanicLogsStackAndKeepsGoing(t *testing.T) {
 	}
 }
 
+func TestLogPanicWritesStackAfterCallerAlreadyRecovered(t *testing.T) {
+	var buf bytes.Buffer
+	func() {
+		defer func() {
+			recovered := recover()
+			if recovered == nil {
+				t.Fatal("expected panic")
+			}
+			LogPanic(func(format string, args ...any) {
+				buf.WriteString(format)
+				for _, arg := range args {
+					buf.WriteByte(' ')
+					buf.WriteString(stringify(arg))
+				}
+			}, "windows service", recovered)
+		}()
+		panic("service exploded")
+	}()
+	got := buf.String()
+	if !strings.Contains(got, "service exploded") {
+		t.Fatalf("panic was not logged: %q", got)
+	}
+	if !strings.Contains(got, "goroutine") && !strings.Contains(strings.ToLower(got), "stack") {
+		t.Fatalf("stack trace missing: %q", got)
+	}
+}
+
 func stringify(value any) string {
 	switch typed := value.(type) {
 	case string:
