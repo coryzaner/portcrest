@@ -91,12 +91,13 @@ func currentTraySnapshot() trayRPCResponse {
 	if console == "" {
 		console = readConsoleURLSafe()
 	}
-	view := tray.ResolvePoll(latest, resp, err, console)
-	view.Reconnecting = latest.Reconnecting
+	prev := latestView()
+	view := tray.ResolvePoll(prev, resp, err, console)
+	view.Reconnecting = prev.Reconnecting
 	if err == nil && resp.OK {
 		view.Reconnecting = false
 	}
-	latest = view
+	storeLatest(view)
 	out := trayRPCResponse{Response: resp, Reconnecting: view.Reconnecting}
 	if err != nil && view.Connected {
 		out.OK = true

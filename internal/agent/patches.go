@@ -31,7 +31,7 @@ func syncPatches(dir string, remote *client.Client, jobs []client.PatchJob) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	inventory := patch.Collect(ctx)
+	inventory := collectPatchInventory(ctx)
 	_ = remote.ReportPatchInventory(inventory)
 	platform.PatchPostureFlags = patchFlags(inventory)
 	if len(jobs) == 0 {

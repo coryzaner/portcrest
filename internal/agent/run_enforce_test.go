@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,9 @@ func TestRunOnceDoesNotFailWhenStorageStaysAuthorized(t *testing.T) {
 	}}}
 	if err := RunOnce(dir, enforcer); err != nil {
 		t.Fatalf("enforcement verification must not fail the agent cycle: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seen-devices.json")); err != nil {
+		t.Fatalf("seen-devices.json must be persisted during the cycle: %v", err)
 	}
 }
 

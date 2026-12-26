@@ -15,7 +15,7 @@ import (
 func runServiceAgent(ctx context.Context, args []string) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			agent.RecoverPanic(logAgent, "windows service")
+			agent.LogPanic(logAgent, "windows service", recovered)
 			err = fmt.Errorf("panic in windows service: %v", recovered)
 		}
 	}()
@@ -30,6 +30,7 @@ func runService(args []string) error {
 	if interactive {
 		return runAgent(args)
 	}
+	redirectServiceStderr(dataDirFromArgs(args))
 	return svc.Run("usbcontrol-agent", &agentService{args: args})
 }
 

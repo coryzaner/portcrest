@@ -129,6 +129,51 @@ func (l *Logger) rotateLocked() error {
 	return l.openLocked()
 }
 
+func AgentStderrPath(dataDir string) string {
+	if override := strings.TrimSpace(os.Getenv("PORTCREST_AGENT_STDERR")); override != "" {
+		return override
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, "logs", "agent-stderr.log")
+	}
+	if programData := strings.TrimSpace(os.Getenv("ProgramData")); programData != "" {
+		return filepath.Join(programData, "USB Control", "logs", "agent-stderr.log")
+	}
+	return filepath.Join("data", "agent", "logs", "agent-stderr.log")
+}
+
+func RotateIfLarger(path string, maxBytes int64, keep int) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("log path is required")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	if keep <= 0 {
+		keep = DefaultKeep
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Size() <= maxBytes {
+		return nil
+	}
+	for i := keep; i >= 1; i-- {
+		src := path
+		if i > 1 {
+			src = fmt.Sprintf("%s.%d", path, i-1)
+		}
+		dst := fmt.Sprintf("%s.%d", path, i)
+		_ = os.Remove(dst)
+		_ = os.Rename(src, dst)
+	}
+	return nil
+}
+
 func AgentLogPath() string {
 	if override := strings.TrimSpace(os.Getenv("PORTCREST_AGENT_LOG")); override != "" {
 		return override

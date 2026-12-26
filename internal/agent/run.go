@@ -123,6 +123,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	spool := OpenSpool(dir)
 	var events []client.Event
 	combined := append(platform.EventsOnChange(platform.EventsFrom(doc, grants, devices, now, subjects, computer)), extra...)
+	_ = platform.SaveSeenDevices(seenDevicesPath(dir))
 	policyName := state.AppliedPolicyName
 	if policyName == "" {
 		policyName = state.AppliedPolicyID
