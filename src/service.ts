@@ -44,6 +44,7 @@ import { loadProduct } from "./product.js";
 import { publicKeyRaw, signCanonical } from "./signing.js";
 import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
 import { coverageCsv, coverageReport } from "./coverage.js";
+import { archivePolicyOf, canonicalMachineEndpoint, duplicateMachineEndpoints, fleetMetrics, heartbeatAge, liveEndpoints, shouldAutoArchive, versionDrift } from "./fleet.js";
 import { deviceTypeCsv, deviceTypeReportFromStats } from "./device-types.js";
 import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, safeGatewayUrl, winrmPushScript } from "./agent-push.js";
 import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas, scimList, serviceProviderConfig, userFromBody, type ScimGroup, type ScimUser } from "./scim.js";
@@ -170,13 +171,14 @@ export class Service {
 
   home(tenantId: string, stage: "preview" | "production" = process.env.USBC_STAGE === "production" ? "production" : "preview") {
     const tenant = this.requireTenant(tenantId);
-    const endpoints = this.store.listEndpoints(tenantId);
+    this.maintainFleet(tenantId);
+    const endpoints = liveEndpoints(this.store.listEndpoints(tenantId));
     const devices = this.store.listDevices(tenantId);
-    const grants = this.store.listGrants(tenantId);
     const chain = this.chainStatus(tenantId);
     const onlineCutoff = Date.now() - 15 * 60_000;
     const tokens = this.store.listTokens(tenantId);
     const realComputer = endpoints.some((row) => !row.sample);
+    const fleet = this.fleetView(tenantId);
     const directory = this.directoryStatus(tenantId, stage);
     const stateCounts = this.endpointStateCounts(tenantId);
     return {
@@ -194,7 +196,10 @@ export class Service {
         online: endpoints.filter((row) => Date.parse(row.lastSeenAt) >= onlineCutoff).length,
         devices: devices.length,
         blocked: this.store.countEvents(tenantId, { blocked: true }),
-        waiting: grants.filter((row) => row.status === "pending").length,
+        waiting: fleet.pendingJit,
+        activeJit: fleet.activeJit,
+        agentsBehind: fleet.agentsBehind,
+        activeEndpoints: fleet.activeEndpoints,
       },
       chain,
       recent: this.store.recentEvents(tenantId, 24).map(publicEvent),
@@ -204,18 +209,20 @@ export class Service {
 
   operationsDashboard(tenantId: string) {
     this.requireTenant(tenantId);
-    const endpoints = this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt);
+    this.maintainFleet(tenantId);
+    const endpoints = liveEndpoints(this.store.listEndpoints(tenantId));
     const snapshot = this.store.getDirectory(tenantId);
     const coverage = coverageReport(endpoints, snapshot);
     const now = Date.now();
     const latest = loadProduct().version;
+    const fleet = this.fleetView(tenantId);
     const day = 24 * 3600_000;
     const health = {
       online: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) < 15 * 60_000).length,
       stale: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) >= day).length,
       offline: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) >= 7 * day).length,
     };
-    const drift = endpoints.filter((row) => row.agentVersion && row.agentVersion !== latest).length;
+    const drift = fleet.agentsBehind;
     const detectionsSince = (days: number) => this.store.countEvents(tenantId, { typePrefixes: ["scan.", "dlp."], fromMs: now - days * day });
     return {
       coverage,
@@ -225,11 +232,13 @@ export class Service {
       blocksByClass: this.store.blocksByClass(tenantId),
       detections7d: detectionsSince(7),
       detections30d: detectionsSince(30),
+      fleet,
     };
   }
 
   coverageView(tenantId: string) {
-    return coverageReport(this.store.listEndpoints(tenantId), this.store.getDirectory(tenantId));
+    this.maintainFleet(tenantId);
+    return coverageReport(liveEndpoints(this.store.listEndpoints(tenantId)), this.store.getDirectory(tenantId));
   }
 
   coverageCsv(tenantId: string) {
@@ -262,9 +271,13 @@ export class Service {
 
   endpoints(tenantId: string) {
     this.requireTenant(tenantId);
+    this.maintainFleet(tenantId);
     const onlineCutoff = Date.now() - 15 * 60_000;
     const latestAgentVersion = loadProduct().version;
+    const now = Date.now();
     return this.store.listEndpoints(tenantId).map((row) => {
+      const age = heartbeatAge(row.lastSeenAt, now);
+      const drift = versionDrift(row.agentVersion, latestAgentVersion);
       const expected = this.expectedPolicy(row);
       return {
         id: row.id,
@@ -289,6 +302,13 @@ export class Service {
         consoleUser: row.consoleUser || "",
         scanner: row.scanner || "",
         revoked: Boolean(row.revokedAt),
+        archived: Boolean(row.archivedAt),
+        archivedAt: row.archivedAt || "",
+        machineId: row.machineId || "",
+        heartbeatAge: age.label,
+        heartbeatStale: age.stale,
+        versionBehind: drift.behind,
+        versionLabel: drift.label,
         appliedPolicyVersion: row.appliedPolicyVersion || 0,
         appliedPolicyHash: row.appliedPolicyHash || "",
         expectedPolicyVersion: expected.version,
@@ -569,10 +589,93 @@ export class Service {
   endpointStateCounts(tenantId: string) {
     const counts = emptyStateCounts();
     for (const row of this.endpoints(tenantId)) {
-      if (row.revoked) continue;
+      if (row.revoked || row.archived) continue;
       counts[row.state] += 1;
     }
     return counts;
+  }
+
+  fleetView(tenantId: string) {
+    this.requireTenant(tenantId);
+    this.maintainFleet(tenantId);
+    return fleetMetrics({
+      endpoints: this.store.listEndpoints(tenantId),
+      grants: this.store.listGrants(tenantId),
+      latestVersion: loadProduct().version,
+    });
+  }
+
+  archiveSettings(tenantId: string) {
+    return archivePolicyOf(this.requireTenant(tenantId));
+  }
+
+  setArchiveSettings(tenantId: string, input: { autoArchiveRevoked?: boolean; autoArchiveStaleDays?: number }, actor: Actor) {
+    this.assertFleetAdmin(actor);
+    const tenant = this.requireTenant(tenantId);
+    if (typeof input.autoArchiveRevoked === "boolean") tenant.autoArchiveRevoked = input.autoArchiveRevoked;
+    if (input.autoArchiveStaleDays !== undefined) {
+      const days = Number(input.autoArchiveStaleDays);
+      if (!Number.isFinite(days) || days < 0 || days > 3650) throw new ServiceError(400, "Stale archive days must be between 0 and 3650.");
+      tenant.autoArchiveStaleDays = Math.round(days);
+    }
+    this.store.updateTenant(tenant);
+    this.maintainFleet(tenantId);
+    const policy = archivePolicyOf(tenant);
+    this.audit(tenantId, "", "endpoint.archive.policy", "audit", actor.label, `Archive rules revoked=${policy.autoArchiveRevoked} staleDays=${policy.autoArchiveStaleDays}`, {}, deviceBlank());
+    return policy;
+  }
+
+  archiveEndpoint(tenantId: string, endpointId: string, actor: Actor) {
+    this.assertFleetAdmin(actor);
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    endpoint.archivedAt = nowIso();
+    endpoint.restoredAt = "";
+    this.store.updateEndpoint(endpoint);
+    this.audit(tenantId, endpointId, "endpoint.archived", "audit", actor.label, `${endpoint.hostname} was archived`, {}, deviceBlank());
+    return { id: endpoint.id, archivedAt: endpoint.archivedAt };
+  }
+
+  restoreEndpoint(tenantId: string, endpointId: string, actor: Actor) {
+    this.assertFleetAdmin(actor);
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    endpoint.archivedAt = "";
+    endpoint.restoredAt = nowIso();
+    this.store.updateEndpoint(endpoint);
+    this.audit(tenantId, endpointId, "endpoint.restored", "allow", actor.label, `${endpoint.hostname} was restored from archive`, {}, deviceBlank());
+    return { id: endpoint.id, archivedAt: "", restoredAt: endpoint.restoredAt };
+  }
+
+  private maintainFleet(tenantId: string) {
+    const tenant = this.store.getTenant(tenantId);
+    if (!tenant) return;
+    const policy = archivePolicyOf(tenant);
+    const now = Date.now();
+    const rows = this.store.listEndpoints(tenantId);
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const machineId = (row.machineId || "").trim();
+      if (!machineId || row.sample || seen.has(machineId)) continue;
+      seen.add(machineId);
+      const keeper = canonicalMachineEndpoint(rows, machineId);
+      if (!keeper) continue;
+      for (const extra of duplicateMachineEndpoints(rows, machineId, keeper.id)) {
+        if (extra.archivedAt) continue;
+        extra.archivedAt = nowIso();
+        this.store.updateEndpoint(extra);
+        this.audit(tenantId, extra.id, "endpoint.deduped", "audit", "system", `${extra.hostname} was archived as a duplicate of ${keeper.hostname} (${machineId})`, {}, deviceBlank());
+      }
+    }
+    for (const row of this.store.listEndpoints(tenantId)) {
+      if (!shouldAutoArchive(row, policy, now)) continue;
+      row.archivedAt = nowIso();
+      this.store.updateEndpoint(row);
+      this.audit(tenantId, row.id, "endpoint.archived", "audit", "system", `${row.hostname} was auto-archived`, {}, deviceBlank());
+    }
+  }
+
+  private assertFleetAdmin(actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can archive or restore endpoints.");
   }
 
   noteUnconfiguredSyncCorrection(tenantId: string) {
@@ -692,7 +795,7 @@ export class Service {
         ],
       },
       purview: {
-        badge: purviewBadge({ source: purview.source, warning: purview.warning, syncedAt: purview.syncedAt, microsoft }),
+        badge: purviewBadge({ source: purview.source, warning: purview.warning, syncedAt: purview.syncedAt, microsoft, labelCount: purview.labels.length }),
         source: purview.source,
         syncedAt: purview.syncedAt,
         warning: purview.warning,
@@ -731,8 +834,8 @@ export class Service {
       },
       defender: {
         badge: defenderBadge(endpoints),
-        reporting: endpoints.filter((row) => !row.sample && !row.revokedAt && /defender/i.test(row.scanner || "")).length,
-        windows: endpoints.filter((row) => !row.sample && !row.revokedAt && row.os.toLowerCase().includes("windows")).length,
+        reporting: endpoints.filter((row) => !row.sample && !row.revokedAt && !row.archivedAt && /defender/i.test(row.scanner || "")).length,
+        windows: endpoints.filter((row) => !row.sample && !row.revokedAt && !row.archivedAt && row.os.toLowerCase().includes("windows")).length,
       },
       approvalWebhook: {
         badge: (process.env.USBC_APPROVAL_WEBHOOK_URL || "").trim() ? "Ready" as const : "Not configured" as const,
@@ -853,7 +956,8 @@ export class Service {
     const existing = this.store.tokenByHash(hash);
     if (!existing || existing.usedAt || existing.revokedAt || Date.parse(existing.expiresAt) < Date.now()) throw new ServiceError(401, "That enrollment token is not valid.");
     const machineId = clip(meta.machineId || "", 120);
-    const rebound = machineId ? this.store.listEndpoints(existing.tenantId).find((row) => row.machineId === machineId && !row.sample) : undefined;
+    this.maintainFleet(existing.tenantId);
+    const rebound = machineId ? canonicalMachineEndpoint(this.store.listEndpoints(existing.tenantId), machineId) : undefined;
     if (rebound?.revokedAt) {
       this.audit(existing.tenantId, rebound.id, "endpoint.enroll.revoked_rejected", "block", rebound.hostname, `${rebound.hostname} enrollment was refused because the endpoint is revoked (${machineId})`, {}, deviceBlank());
       throw new ServiceError(409, "This computer is revoked. An administrator must un-revoke or delete the stale endpoint before it can enroll again.");
@@ -874,6 +978,8 @@ export class Service {
       rebound.tokenExpiresAt = new Date(Date.now() + AGENT_TOKEN_MS).toISOString();
       rebound.lastSeenAt = nowIso();
       rebound.machineId = machineId;
+      rebound.archivedAt = "";
+      rebound.restoredAt = "";
       this.store.updateEndpoint(rebound);
       this.audit(token.tenantId, rebound.id, "endpoint.reenrolled", "allow", rebound.hostname, `${rebound.hostname} re-enrolled after proving its agent credential`, {}, deviceBlank());
       return { endpoint: rebound, plainToken, csrPem: meta.csrPem };
@@ -911,7 +1017,7 @@ export class Service {
     if (endpoint.machineId && endpoint.machineId !== machineId) {
       throw new ServiceError(409, "This computer's hardware identity does not match the enrolled record.");
     }
-    const owner = this.store.listEndpoints(endpoint.tenantId).find((row) => row.machineId === machineId && row.id !== endpoint.id && !row.sample);
+    const owner = this.store.listEndpoints(endpoint.tenantId).find((row) => row.machineId === machineId && row.id !== endpoint.id && !row.sample && !row.archivedAt);
     if (owner) throw new ServiceError(409, "That hardware identity already belongs to another enrolled computer.");
     if (!endpoint.machineId) endpoint.machineId = machineId;
   }
@@ -942,7 +1048,7 @@ export class Service {
     this.requireTenant(tenantId);
     const targets = endpointId
       ? [this.ownedEndpoint(tenantId, endpointId)]
-      : this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt);
+      : liveEndpoints(this.store.listEndpoints(tenantId));
     if (endpointId && targets[0]?.revokedAt) throw new ServiceError(409, "That computer was revoked.");
     const now = nowIso();
     for (const endpoint of targets) {
@@ -1061,6 +1167,7 @@ export class Service {
     if (info.userUpn) endpoint.consoleUserUpn = clip(info.userUpn, 180);
     if (Array.isArray(info.groupIds)) endpoint.consoleGroups = info.groupIds.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
     endpoint.lastSeenAt = nowIso();
+    if (endpoint.restoredAt) endpoint.restoredAt = "";
     if (info.machineId) this.bindMachineId(endpoint, info.machineId);
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
     if (info.trayVersion) endpoint.trayVersion = clip(info.trayVersion, 40);
@@ -1150,7 +1257,7 @@ export class Service {
     const policy = this.updatePolicy(tenantId);
     const targets = endpointId
       ? [this.ownedEndpoint(tenantId, endpointId)]
-      : this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt && (row.agentVersion !== policy.targetVersion || (row.trayVersion && row.trayVersion !== policy.targetVersion)));
+      : liveEndpoints(this.store.listEndpoints(tenantId)).filter((row) => row.agentVersion !== policy.targetVersion || (row.trayVersion && row.trayVersion !== policy.targetVersion));
     if (endpointId && targets[0]?.revokedAt) throw new ServiceError(409, "That computer was revoked.");
     const now = nowIso();
     for (const endpoint of targets) {
@@ -1439,7 +1546,8 @@ export class Service {
         throw error;
       }
     }
-    const endpoints = this.store.listEndpoints(tenantId);
+    this.maintainFleet(tenantId);
+    const endpoints = liveEndpoints(this.store.listEndpoints(tenantId));
     const names = new Map(endpoints.map((row) => [row.id, row.hostname]));
     const summary = summarize(this.reportEvents(tenantId, range), endpoints, names);
     return { summary, csv: reportCsv(summary) };
@@ -1861,10 +1969,15 @@ export class Service {
     });
   }
 
-  investigations(tenantId: string, query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number }) {
+  investigations(tenantId: string, query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number; includeHidden?: boolean }) {
     this.requireTenant(tenantId);
+    this.maintainFleet(tenantId);
     try {
-      const page = this.store.investigateEvents(tenantId, query);
+      const hideFleet = query.includeHidden === false && !query.endpoint;
+      const excludeEndpointIds = hideFleet
+        ? this.store.listEndpoints(tenantId).filter((row) => row.revokedAt || row.archivedAt).map((row) => row.id)
+        : undefined;
+      const page = this.store.investigateEvents(tenantId, { ...query, excludeEndpointIds });
       return { ...page, events: page.events.map(publicEvent), csv: investigationCsv(page.events) };
     } catch (error) {
       if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
@@ -1874,17 +1987,21 @@ export class Service {
 
   executive(tenantId: string, range = "30d", now = Date.now()) {
     this.requireTenant(tenantId);
-    const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
+    this.maintainFleet(tenantId);
+    const live = liveEndpoints(this.store.listEndpoints(tenantId));
+    const names = new Map(live.map((row) => [row.id, row.hostname]));
     const policies = this.store.listPolicies(tenantId);
-    return executiveSummary({
+    const fleet = this.fleetView(tenantId);
+    const liveIds = new Set(live.map((row) => row.id));
+    return { ...executiveSummary({
       now,
       range,
       exceptions: policies.flatMap((policy) => policy.document.exceptions || []),
-      grants: this.store.listGrants(tenantId),
-      events: this.executiveEvents(tenantId, range, now),
+      grants: this.store.listGrants(tenantId).filter((grant) => !grant.endpointId || liveIds.has(grant.endpointId)),
+      events: this.executiveEvents(tenantId, range, now).filter((event) => !event.endpointId || liveIds.has(event.endpointId)),
       reviews: this.campaigns(tenantId),
       endpointNames: names,
-    });
+    }), fleet };
   }
 
   siemStatus(tenantId: string) {
@@ -3071,10 +3188,12 @@ export class Service {
     return this.store.listRecords(tenantId, PATCH_INVENTORY_KIND).map((row) => row.json as PatchInventory);
   }
 
-  patchOverview(tenantId: string, query = "") {
+  patchOverview(tenantId: string, query = "", includeHidden = false) {
+    this.maintainFleet(tenantId);
     const needle = query.trim().toLowerCase();
-    const inventories = this.patchInventories(tenantId).filter((row) => !needle || row.hostname.toLowerCase().includes(needle) || row.apps.some((app) => app.name.toLowerCase().includes(needle)));
-    const endpoints = this.store.listEndpoints(tenantId);
+    const liveIds = new Set((includeHidden ? this.store.listEndpoints(tenantId) : liveEndpoints(this.store.listEndpoints(tenantId))).map((row) => row.id));
+    const inventories = this.patchInventories(tenantId).filter((row) => liveIds.has(row.endpointId) && (!needle || row.hostname.toLowerCase().includes(needle) || row.apps.some((app) => app.name.toLowerCase().includes(needle))));
+    const endpoints = includeHidden ? this.store.listEndpoints(tenantId) : liveEndpoints(this.store.listEndpoints(tenantId));
     const rows = endpoints.map((endpoint) => ({
       hostname: endpoint.hostname,
       endpointId: endpoint.id,
@@ -3083,9 +3202,11 @@ export class Service {
     return { ...fleetPatchOverview(rows), inventories, endpointRows: rows };
   }
 
-  softwareInventory(tenantId: string, query = "") {
+  softwareInventory(tenantId: string, query = "", includeHidden = false) {
+    this.maintainFleet(tenantId);
+    const liveIds = new Set((includeHidden ? this.store.listEndpoints(tenantId) : liveEndpoints(this.store.listEndpoints(tenantId))).map((row) => row.id));
     const needle = query.trim().toLowerCase();
-    return softwareInventoryRows(this.patchInventories(tenantId)).filter((row) => !needle || `${row.hostname} ${row.name} ${row.publisher} ${row.version}`.toLowerCase().includes(needle));
+    return softwareInventoryRows(this.patchInventories(tenantId).filter((row) => liveIds.has(row.endpointId))).filter((row) => !needle || `${row.hostname} ${row.name} ${row.publisher} ${row.version}`.toLowerCase().includes(needle));
   }
 
   softwareInventoryCsv(tenantId: string, query = "") {

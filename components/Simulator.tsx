@@ -14,7 +14,7 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
   policyId: string;
 }) {
   const [policy, setPolicy] = useState(policyId);
-  const [upn, setUpn] = useState(users[0]?.upn || "");
+  const [upn, setUpn] = useState("");
   const [endpointId, setEndpointId] = useState(endpoints[0]?.id || "");
   const [deviceIndex, setDeviceIndex] = useState("0");
   const [vendorId, setVendorId] = useState("");
@@ -50,7 +50,7 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
         </label>
         <label className="field">Seen device
           <select value={deviceIndex} onChange={(event) => setDeviceIndex(event.target.value)}>
-            {devices.map((item, index) => <option key={`${item.serial}-${index}`} value={String(index)}>{item.name || "USB"} · {item.vendorId}:{item.productId}</option>)}
+            {devices.map((item, index) => <option key={`${item.serial}-${index}`} value={String(index)}>{item.name || "USB"} · {item.vendorId && item.productId ? `${item.vendorId}:${item.productId}` : (item.vendorId || item.productId || item.className || "USB device")}</option>)}
             <option value="custom">Type a device</option>
           </select>
         </label>

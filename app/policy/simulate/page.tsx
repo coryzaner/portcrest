@@ -20,7 +20,7 @@ export default async function SimulatePage({ searchParams }: { searchParams: Pro
         tenantId={ctx.tenant.id}
         policies={policies.map((policy) => ({ id: policy.id, name: policy.name }))}
         users={(directory?.users || []).map((user) => ({ upn: user.upn, name: user.name, riskLevel: user.riskLevel || "" }))}
-        endpoints={ctx.service.endpoints(ctx.tenant.id).map((row) => ({ id: row.id, hostname: row.hostname }))}
+        endpoints={ctx.service.endpoints(ctx.tenant.id).filter((row) => !row.revoked && !row.archived).map((row) => ({ id: row.id, hostname: row.hostname }))}
         devices={ctx.service.devices(ctx.tenant.id).map((row) => ({ vendorId: row.vendorId, productId: row.productId, serial: row.serial, className: row.className, name: row.name, encrypted: row.encrypted }))}
         policyId={selected}
       />

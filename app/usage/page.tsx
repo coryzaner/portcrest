@@ -1,6 +1,7 @@
 import { InsightsBoard } from "../../components/ops/insights-board";
 import { consoleLock, loadConsole, ready } from "../lib/context";
 import { windowDays } from "../../src/wave2";
+import { usbChartLabel, usbIdPair } from "../../src/usb-ids";
 
 export default async function UsagePage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; user?: string; view?: string; window?: string }> }) {
   const ctx = await loadConsole();
@@ -53,7 +54,7 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
                   <td>{row.at.replace("T", " ").slice(0, 16)}</td>
                   <td>{row.user}</td>
                   <td>{row.computer}</td>
-                  <td className="mono">{row.vendorId}:{row.productId}<div className="note">{row.serial} · drive capacity {row.bytes} bytes</div></td>
+                  <td>{usbChartLabel({ vendorId: row.vendorId, productId: row.productId })}<div className="note mono">{usbIdPair(row.vendorId, row.productId)} · {row.serial || "No serial"} · drive capacity {row.bytes} bytes</div></td>
                   <td>{row.access === "write" ? "Read and write" : "Read"}</td>
                 </tr>
               ))}

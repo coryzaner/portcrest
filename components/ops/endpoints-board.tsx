@@ -30,6 +30,12 @@ export type EndpointRecord = {
   consoleUser: string;
   scanner: string;
   revoked: boolean;
+  archived?: boolean;
+  archivedAt?: string;
+  heartbeatAge?: string;
+  heartbeatStale?: boolean;
+  versionBehind?: boolean;
+  versionLabel?: string;
   appliedPolicyVersion: number;
   appliedPolicyHash: string;
   expectedPolicyVersion: number;
@@ -68,7 +74,7 @@ function short(value: string) {
   return value ? value.slice(0, 12) : "—";
 }
 
-export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy }: {
+export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy, showHidden = false, archivePolicy, fleet, listPath = "/endpoints" }: {
   rows: EndpointRecord[];
   tenantId: string;
   readOnly: boolean;
@@ -78,18 +84,25 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
   heading: string;
   lede: string;
   updatePolicy?: { autoUpdateEnabled: boolean; paused: boolean; targetVersion: string; serverVersion: string };
+  showHidden?: boolean;
+  archivePolicy?: { autoArchiveRevoked: boolean; autoArchiveStaleDays: number };
+  fleet?: { activeEndpoints: number; agentsBehind: number; pendingJit: number; activeJit: number; latestVersion: string };
+  listPath?: string;
 }) {
   const [openId, setOpenId] = useState(initialOpen || "");
   useEffect(() => { if (initialOpen) setOpenId(initialOpen); }, [initialOpen]);
+  const visible = showHidden ? rows : rows.filter((row) => !row.revoked && !row.archived);
   const open = rows.find((row) => row.id === openId) || null;
-  const current = rows.filter((row) => row.updateStatus === "Up to date").length;
+  const current = visible.filter((row) => row.updateStatus === "Up to date").length;
+  const metrics = fleet || { activeEndpoints: visible.length, agentsBehind: visible.filter((row) => row.versionBehind).length, pendingJit: 0, activeJit: 0, latestVersion: visible[0]?.latestAgentVersion || "" };
   const policy = updatePolicy || { autoUpdateEnabled: true, paused: false, targetVersion: rows[0]?.latestAgentVersion || "", serverVersion: rows[0]?.latestAgentVersion || "" };
   const columns = useMemo<ColumnDef<EndpointRecord, unknown>[]>(() => [
     { accessorKey: "hostname", header: "Endpoint", cell: ({ row }) => <span>{row.original.hostname}{row.original.sample ? <span className="note block">Sample</span> : null}</span> },
-    { accessorKey: "agentVersion", header: "Agent", cell: ({ row }) => <span>{row.original.agentVersion}{row.original.trayVersion ? <span className="note block">Tray {row.original.trayVersion}</span> : null}<span className="note block">{row.original.updateStatus}</span></span> },
+    { accessorKey: "agentVersion", header: "Agent", cell: ({ row }) => <span>{row.original.versionLabel || row.original.agentVersion}{row.original.trayVersion ? <span className="note block">Tray {row.original.trayVersion}</span> : null}<span className="note block">{row.original.updateStatus}{row.original.versionBehind ? " · behind target" : ""}</span></span> },
     { id: "policy", header: "Assigned / applied", accessorFn: (row) => row.appliedPolicyVersion, cell: ({ row }) => <span className="mono">assigned v{row.original.assignedPolicyVersion || row.original.expectedPolicyVersion} · applied v{row.original.appliedPolicyVersion || "—"} · {short(row.original.appliedPolicyHash)}</span> },
     { accessorKey: "lastSyncAt", header: "Last sync", cell: ({ row }) => stamp(row.original.lastSyncAt) },
     { accessorKey: "syncStatus", header: "Sync", cell: ({ row }) => <Badge variant={TONE[row.original.syncStatus] || "secondary"}>{row.original.syncStatus}</Badge> },
+    { id: "heartbeat", header: "Heartbeat", accessorFn: (row) => row.heartbeatAge || row.lastSeenAt, cell: ({ row }) => <span>{row.original.heartbeatAge || stamp(row.original.lastSeenAt)}{row.original.heartbeatStale ? <span className="note block">Stale</span> : null}{row.original.revoked ? <span className="note block">Revoked</span> : null}{row.original.archived ? <span className="note block">Archived</span> : null}</span> },
     { id: "presence", header: "Presence", accessorFn: (row) => row.online ? "Online" : "Offline", cell: ({ row }) => row.original.online ? <Badge>Online</Badge> : <Badge variant="secondary">Offline</Badge> },
   ], []);
   return (
@@ -104,19 +117,39 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
           <Button variant="outline" asChild><Link href="/setup">Add an endpoint</Link></Button>
         </div>
       </div>
+      <section className="grid stats">
+        <article className="card stat"><strong>{metrics.activeEndpoints}</strong><span>Active endpoints</span></article>
+        <article className="card stat"><strong>{metrics.agentsBehind}</strong><span>Agents behind {metrics.latestVersion}</span></article>
+        <article className="card stat"><strong>{metrics.pendingJit}</strong><span>Pending JIT grants</span></article>
+        <article className="card stat"><strong>{metrics.activeJit}</strong><span>Active JIT grants</span></article>
+      </section>
       <section id="policy-sync" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <article className="card stat"><strong>{rows.filter((row) => row.state === "synced" || row.syncStatus === "Synced").length}</strong><span>Synced</span></article>
-        <article className="card stat"><strong>{rows.filter((row) => row.state === "sync_pending" || row.syncStatus === "Sync Pending").length}</strong><span>Sync pending</span></article>
-        <article className="card stat"><strong>{rows.filter((row) => row.state === "stale" || row.syncStatus === "Stale").length}</strong><span>Stale</span></article>
-        <article className="card stat"><strong>{rows.filter((row) => row.state === "never_synced" || row.state === "offline" || row.state === "error").length}</strong><span>Not confirmed / offline / error</span></article>
-        <article className="card stat"><strong>{current} / {rows.length}</strong><span>Agents on {rows[0]?.latestAgentVersion || "current"}</span></article>
+        <article className="card stat"><strong>{visible.filter((row) => row.state === "synced" || row.syncStatus === "Synced").length}</strong><span>Synced</span></article>
+        <article className="card stat"><strong>{visible.filter((row) => row.state === "sync_pending" || row.syncStatus === "Sync Pending").length}</strong><span>Sync pending</span></article>
+        <article className="card stat"><strong>{visible.filter((row) => row.state === "stale" || row.syncStatus === "Stale").length}</strong><span>Stale</span></article>
+        <article className="card stat"><strong>{visible.filter((row) => row.state === "never_synced" || row.state === "offline" || row.state === "error").length}</strong><span>Not confirmed / offline / error</span></article>
+        <article className="card stat"><strong>{current} / {visible.length}</strong><span>Agents on {visible[0]?.latestAgentVersion || "current"}</span></article>
+      </section>
+      <section className="card stack">
+        <div className="spread">
+          <p className="note">{showHidden ? "Showing archived and revoked computers." : "Archived and revoked computers are hidden from live fleet views."}</p>
+          <a className="button ghost small" href={showHidden ? listPath : `${listPath}?archived=1`}>{showHidden ? "Hide archived / revoked" : "Show archived / revoked"}</a>
+        </div>
+        {canAdmin ? (
+          <form className="fields" method="post" action="/api/v1/endpoints/archive-policy">
+            <input type="hidden" name="tenantId" value={tenantId} />
+            <label className="check"><input type="checkbox" name="autoArchiveRevoked" value="1" defaultChecked={archivePolicy?.autoArchiveRevoked !== false} disabled={readOnly} /> Auto-archive revoked endpoints</label>
+            <label className="field">Auto-archive stale after days<input type="number" name="autoArchiveStaleDays" min={0} max={3650} defaultValue={archivePolicy?.autoArchiveStaleDays ?? 90} disabled={readOnly} /></label>
+            <div className="field"><span>Archive rules</span><Button type="submit" variant="outline" disabled={readOnly}>Save archive rules</Button></div>
+          </form>
+        ) : null}
       </section>
       <section className="card">
         <h2 className="mb-2 text-base font-semibold">Client updates</h2>
         <p className="note mb-3">Server release {policy.serverVersion}. Target {policy.targetVersion}. Enrolled computers download usbcontrol-agent.exe and PortCrest-Tray.exe from the mTLS gateway on their next sync. Administrators do not need to re-run PortCrest Setup.</p>
         <div className="mb-3 flex flex-wrap gap-2">
-          {versionCounts(rows).map((item) => <Badge key={item.version} variant={item.version === policy.targetVersion ? "default" : "warning"}>{item.version} · {item.count}</Badge>)}
-          <Badge variant="secondary">{rows.length - current} behind</Badge>
+          {versionCounts(visible).map((item) => <Badge key={item.version} variant={item.version === policy.targetVersion ? "default" : "warning"}>{item.version} · {item.count}</Badge>)}
+          <Badge variant="secondary">{metrics.agentsBehind} behind</Badge>
           <Badge variant={policy.paused ? "warning" : "default"}>{policy.paused ? "Rollout paused" : policy.autoUpdateEnabled ? "Automatic updates on" : "Manual updates"}</Badge>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -144,7 +177,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
       </section>
       <section className="card">
         <OpsTable
-          data={rows}
+          data={visible}
           columns={columns}
           getRowId={(row) => row.id}
           search={(row) => `${row.hostname} ${row.agentVersion} ${row.syncStatus} ${row.consoleUser} ${row.appliedPolicyHash} ${row.groups}`}
@@ -184,7 +217,8 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
               </SheetHeader>
               <div className="space-y-3 text-sm">
                 <p><Badge variant={TONE[open.syncStatus] || "secondary"}>{open.syncStatus}</Badge></p>
-                <p>Agent {open.agentVersion} · tray {open.trayVersion || "—"} · server {open.latestAgentVersion} · {open.updateStatus}{open.updateError ? ` · ${open.updateError}` : ""}</p>
+                <p>Agent {open.versionLabel || open.agentVersion} · tray {open.trayVersion || "—"} · server {open.latestAgentVersion} · {open.updateStatus}{open.updateError ? ` · ${open.updateError}` : ""}</p>
+                <p>Heartbeat {open.heartbeatAge || stamp(open.lastSeenAt)}{open.heartbeatStale ? " · stale" : ""}.</p>
                 <p>Applied policy v{open.appliedPolicyVersion || "—"} <span className="mono">{open.appliedPolicyHash || "no hash reported"}</span></p>
                 <p>Expected v{open.expectedPolicyVersion} <span className="mono">{open.expectedPolicyHash}</span></p>
                 <p>Last sync {stamp(open.lastSyncAt)}. Requested {stamp(open.syncRequestedAt)}. Generation {open.syncGeneration}.</p>
@@ -217,6 +251,20 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
                     <Button variant="destructive" type="submit" disabled={readOnly}>Revoke endpoint</Button>
                   </form>
                 ) : <p className="note">{open.revoked ? "This endpoint is revoked." : "Revoking an endpoint is limited to administrators."}</p>}
+                {canAdmin && !open.archived ? (
+                  <form method="post" action="/api/v1/endpoints/archive">
+                    <input type="hidden" name="tenantId" value={tenantId} />
+                    <input type="hidden" name="endpointId" value={open.id} />
+                    <Button variant="outline" type="submit" disabled={readOnly}>Archive endpoint</Button>
+                  </form>
+                ) : null}
+                {canAdmin && open.archived ? (
+                  <form method="post" action="/api/v1/endpoints/restore">
+                    <input type="hidden" name="tenantId" value={tenantId} />
+                    <input type="hidden" name="endpointId" value={open.id} />
+                    <Button variant="outline" type="submit" disabled={readOnly}>Restore endpoint</Button>
+                  </form>
+                ) : null}
                 {readOnly ? <p className="note">Read only. Auditor sessions cannot push policy or revoke endpoints.</p> : null}
               </div>
             </>
@@ -239,6 +287,6 @@ function SyncForm({ tenantId, endpointId, readOnly, label }: { tenantId: string;
 
 function versionCounts(rows: EndpointRecord[]) {
   const map = new Map<string, number>();
-  for (const row of rows) map.set(row.agentVersion || "unknown", (map.get(row.agentVersion || "unknown") || 0) + 1);
+  for (const row of rows.filter((item) => !item.revoked && !item.archived)) map.set(row.agentVersion || "unknown", (map.get(row.agentVersion || "unknown") || 0) + 1);
   return [...map.entries()].map(([version, count]) => ({ version, count })).sort((a, b) => b.count - a.count);
 }

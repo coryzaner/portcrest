@@ -13,7 +13,7 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   const row = ctx.service.endpoints(ctx.tenant.id).find((item) => item.id === id);
   if (!row) notFound();
-  const events = ctx.service.investigations(ctx.tenant.id, { endpoint: id, limit: 25 }).events;
+  const events = ctx.service.investigations(ctx.tenant.id, { endpoint: id, limit: 25, includeHidden: true }).events;
   const directory = ctx.store.getDirectory(ctx.tenant.id);
   const user = (directory?.users || []).find((item) => item.upn && row.consoleUser.includes(item.upn));
   const canAdmin = ctx.viewer.role === "admin" || ctx.viewer.mode !== "entra";

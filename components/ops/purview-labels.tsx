@@ -56,7 +56,7 @@ export function PurviewLabelsPanel({ tenantId, readOnly, entraConfigured, state 
           <h2>Microsoft Purview Sensitivity Labels</h2>
           <p className="lede">Sync tenant labels from Microsoft Graph, then pick them on DLP rules. Matching uses the label GUID first and the label name if the GUID is missing.</p>
         </div>
-        <Badge variant={state.warning ? "warning" : "secondary"}>{state.source === "live" ? "Live Graph" : state.source === "sample" ? "Sample labels" : "Entra not configured"}</Badge>
+        <Badge variant={state.labels.length === 0 || state.warning ? "warning" : "secondary"}>{state.labels.length === 0 ? (state.syncedAt ? "No labels synced" : "Needs sync") : state.source === "live" ? "Live Graph" : state.source === "sample" ? "Sample labels" : "Entra not configured"}</Badge>
       </div>
       <p>{status}. {state.labels.length} label{state.labels.length === 1 ? "" : "s"} available.</p>
       {state.warning ? <p className="error">{state.warning}</p> : null}

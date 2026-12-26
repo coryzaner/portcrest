@@ -29,6 +29,8 @@ export type Tenant = {
   targetVersion?: string;
   minVersion?: string;
   uninstallPinHash?: string;
+  autoArchiveRevoked?: boolean;
+  autoArchiveStaleDays?: number;
 };
 
 export type Endpoint = {
@@ -81,6 +83,9 @@ export type Endpoint = {
   trayVersion?: string;
   desiredVersion?: string;
   machineId?: string;
+  archivedAt?: string;
+  /** Set when an administrator restores a host so auto-archive does not immediately hide it again. */
+  restoredAt?: string;
   updateStatus?: string;
   updateError?: string;
   updateRequestedAt?: string;

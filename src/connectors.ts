@@ -6,7 +6,7 @@ import type { DirectorySnapshot, Endpoint, Tenant } from "./store.js";
 import type { DirectoryStatus } from "./directory-status.js";
 import type { PublicSiemDestination } from "./siem.js";
 
-export type ConnectorBadge = "Connected" | "Ready" | "Not configured";
+export type ConnectorBadge = "Connected" | "Ready" | "Not configured" | "Needs sync" | "No labels synced";
 export type ConnectorCategory = "identity" | "protection" | "siem" | "endpoint";
 
 export type ConnectorCardStatus = {
@@ -55,8 +55,10 @@ export function microsoftBadge(input: { tenant: Tenant; directory: DirectoryStat
   return "Not configured";
 }
 
-export function purviewBadge(input: { source: string; warning: string; syncedAt: string; microsoft: ConnectorBadge }): ConnectorBadge {
+export function purviewBadge(input: { source: string; warning: string; syncedAt: string; microsoft: ConnectorBadge; labelCount?: number }): ConnectorBadge {
   if (input.microsoft === "Not configured") return "Not configured";
+  const labels = input.labelCount ?? 0;
+  if (labels <= 0) return input.syncedAt ? "No labels synced" : "Needs sync";
   if (input.source === "live" && input.syncedAt && !input.warning) return "Connected";
   return "Ready";
 }
@@ -89,14 +91,14 @@ export function intuneBadge(input: { microsoft: ConnectorBadge; devices: number;
 }
 
 export function defenderBadge(endpoints: Endpoint[]): ConnectorBadge {
-  const live = endpoints.filter((row) => !row.sample && !row.revokedAt);
+  const live = endpoints.filter((row) => !row.sample && !row.revokedAt && !row.archivedAt);
   if (live.some((row) => /defender/i.test(row.scanner || ""))) return "Connected";
   if (live.some((row) => row.os.toLowerCase().includes("windows"))) return "Ready";
   return "Not configured";
 }
 
 export function windowsIdentitySummary(endpoints: Endpoint[]): { reporting: number; enrolled: number } {
-  const live = endpoints.filter((row) => !row.sample && !row.revokedAt);
+  const live = endpoints.filter((row) => !row.sample && !row.revokedAt && !row.archivedAt);
   return {
     enrolled: live.length,
     reporting: live.filter((row) => (row.reportedAdGroups || []).length > 0).length,

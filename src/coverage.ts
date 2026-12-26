@@ -20,7 +20,7 @@ export type CoverageReport = {
 };
 
 export function coverageReport(endpoints: Endpoint[], snapshot: DirectorySnapshot | null | undefined): CoverageReport {
-  const live = endpoints.filter((row) => !row.sample && !row.revokedAt);
+  const live = endpoints.filter((row) => !row.sample && !row.revokedAt && !row.archivedAt);
   const byHost = new Map(live.map((row) => [row.hostname.trim().toLowerCase(), row]));
   const seen = new Map<string, CoverageRow>();
   for (const device of snapshot?.intuneDevices || []) {
