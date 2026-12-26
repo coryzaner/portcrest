@@ -1104,11 +1104,12 @@ export class Service {
       subjectUpn: grant.subjectUpn || "", subjectSid: grant.subjectSid || "", access: grant.access || "write",
       breakGlass: false,
     }));
+    const accessRequests = this.endpointAccessRequests(endpoint);
     const expected = this.expectedPolicy(endpoint);
     const notice = agentNotices(listSignatureRecords(this.store, endpoint.tenantId));
     const snapshot = {
       version: expected.version, policyId: expected.policyId, policyName: expected.policyName, policyHash: expected.hash, syncGeneration: endpoint.syncGeneration || 0,
-      policy: expected.document, grants, subjects, compliance: endpoint.intune || "",
+      policy: expected.document, grants, accessRequests, subjects, compliance: endpoint.intune || "",
       signatures: notice.signatures, yaraSignatures: notice.yaraSignatures,
       update: this.agentUpdateManifest(endpoint),
       uninstallPinHash: endpoint.uninstallPinHash || this.store.getTenant(endpoint.tenantId)?.uninstallPinHash || "",
@@ -1326,6 +1327,51 @@ export class Service {
     this.audit(endpoint.tenantId, endpoint.id, "jit.requested", "pending", subjectUpn || endpoint.hostname, reason, { grantId: grant.id }, grantDevice(grant));
     this.audit(endpoint.tenantId, endpoint.id, "jit.routed", "pending", grant.managerUpn || "security", grant.routeNote || grant.approvalRoute || "security", { grantId: grant.id }, grantDevice(grant));
     return publicGrant(grant);
+  }
+
+  endOwnGrant(endpoint: Endpoint, grantId: string) {
+    this.expireGrants(endpoint.tenantId);
+    const id = clip(grantId || "", 80);
+    const grant = id ? this.store.getGrant(id) : undefined;
+    if (!grant || grant.tenantId !== endpoint.tenantId || grant.endpointId !== endpoint.id) {
+      throw new ServiceError(404, "That request was not found.");
+    }
+    if (grant.status !== "approved" || !grant.expiresAt || Date.parse(grant.expiresAt) <= Date.now()) {
+      throw new ServiceError(400, "That temporary access is not active.");
+    }
+    grant.status = "expired";
+    grant.expiryAudited = true;
+    grant.code = "";
+    grant.expiresAt = nowIso();
+    this.store.updateGrant(grant);
+    endpoint.syncGeneration = (endpoint.syncGeneration || 0) + 1;
+    endpoint.syncRequestedAt = nowIso();
+    this.store.updateEndpoint(endpoint);
+    this.audit(endpoint.tenantId, endpoint.id, "jit.ended", "block", endpoint.hostname, "Temporary access ended early", { grantId: grant.id }, grantDevice(grant));
+    return publicGrant(grant);
+  }
+
+  private endpointAccessRequests(endpoint: Endpoint) {
+    return this.store.listGrants(endpoint.tenantId)
+      .filter((grant) => grant.endpointId === endpoint.id)
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))
+      .slice(0, 20)
+      .map((grant) => ({
+        id: grant.id,
+        status: grant.status,
+        vendorId: grant.vendorId,
+        productId: grant.productId,
+        serial: grant.serial,
+        className: grant.className,
+        name: grant.deviceName,
+        reason: grant.reason,
+        minutes: grant.minutes,
+        access: grant.access || "write",
+        requestedAt: grant.requestedAt,
+        decidedAt: grant.decidedAt,
+        expiresAt: grant.expiresAt,
+        decisionComment: grant.decisionComment || "",
+      }));
   }
 
   reportUnlock(endpoint: Endpoint, input: { code?: string; vendorId?: string; productId?: string; serial?: string; className?: string }) {

@@ -94,6 +94,7 @@
         <button data-page="requests">Access Requests</button>
         <button data-page="unlock">Offline Unlock</button>
         <button data-page="policy">Policy Details</button>
+        <button data-page="diagnostics">Diagnostics</button>
       </nav>
       <div class="endpoint">
         <div class="host" id="hostName">this computer</div>
@@ -117,6 +118,7 @@
         </div>
       </header>
       <div class="banner" id="reconnectBanner">Reconnecting… showing last USB snapshot.</div>
+      <div class="banner" id="offlineBanner">Offline · queued items will flush when the console is reachable.</div>
 
       <section class="page active" id="page-overview">
         <div class="cards">
@@ -167,7 +169,7 @@
       <section class="page" id="page-requests">
         <div class="card">
           <table>
-            <thead><tr><th>Status</th><th>Device</th><th>Reason</th><th>Admin comment</th><th>Expires</th></tr></thead>
+            <thead><tr><th>Status</th><th>Request</th><th>Device</th><th>Reason</th><th>Admin comment</th><th>Expires</th><th></th></tr></thead>
             <tbody id="requestRows"></tbody>
           </table>
           <div class="empty" id="requestEmpty">No access requests have been submitted from this computer yet.</div>
@@ -184,6 +186,28 @@
           <input id="unlockCode" placeholder="Paste the unlock code">
           <div style="margin-top:12px"><button class="btn gold" id="applyUnlock">Apply unlock</button></div>
           <div class="feedback" id="unlockFeedback"></div>
+        </div>
+      </section>
+
+      <section class="page" id="page-diagnostics">
+        <div class="cards">
+          <div class="card"><div class="k">Agent / IPC</div><div class="v" id="diagIPC">—</div></div>
+          <div class="card"><div class="k">Agent version</div><div class="v" id="diagAgent">—</div></div>
+          <div class="card"><div class="k">Tray version</div><div class="v" id="diagTray">—</div></div>
+          <div class="card"><div class="k">Endpoint ID</div><div class="v" id="diagEndpoint">—</div></div>
+        </div>
+        <div class="split">
+          <div class="card">
+            <div class="k">Sync</div>
+            <p id="diagSync">Last successful sync will appear after the first policy pull.</p>
+            <p class="muted" id="diagSyncError"></p>
+          </div>
+          <div class="card">
+            <div class="k">Offline queue</div>
+            <p id="diagQueue">0 events · 0 requests pending</p>
+            <div style="margin-top:12px"><button class="btn gold" id="exportBundle">Export support bundle</button></div>
+            <div class="feedback" id="bundleFeedback"></div>
+          </div>
         </div>
       </section>
 
@@ -210,8 +234,10 @@
       activity: ["Activity Log", "Recent USB decisions in local time"],
       requests: ["Access Requests", "Live request status and grant expiration"],
       unlock: ["Offline Unlock", "Apply a one-time administrator unlock code"],
-      policy: ["Policy Details", "Signed policy currently applied on this endpoint"]
+      policy: ["Policy Details", "Signed policy currently applied on this endpoint"],
+      diagnostics: ["Diagnostics", "Agent health, sync status, and support bundle"]
     };
+    let pendingPrefill = null;
     let snapshot = { events: [], requests: [], grants: [], devices: [] };
     let page = "overview";
 
@@ -228,12 +254,24 @@
       const ms = new Date(value).getTime() - Date.now();
       if (Number.isNaN(ms)) return value;
       if (ms <= 0) return "Expired";
-      const mins = Math.floor(ms / 60000);
-      const hours = Math.floor(mins / 60);
-      return hours > 0 ? hours + "h " + (mins % 60) + "m left" : mins + "m left";
+      const total = Math.floor(ms / 1000);
+      const hours = Math.floor(total / 3600);
+      const mins = Math.floor((total % 3600) / 60);
+      const secs = total % 60;
+      if (hours > 0) return hours + "h " + mins + "m " + secs + "s left";
+      return mins + "m " + secs + "s left";
     }
     function deviceLabel(device) {
       return (device.name || "USB device") + (device.serial ? " · " + device.serial : "");
+    }
+    function applyPrefill() {
+      if (!pendingPrefill) return;
+      const devices = snapshot.devices || [];
+      const index = devices.findIndex(device =>
+        (pendingPrefill.serial && device.serial === pendingPrefill.serial) ||
+        (device.vendorId === pendingPrefill.vendorId && device.productId === pendingPrefill.productId)
+      );
+      if (index >= 0) $("requestDevice").value = String(index);
     }
     function ids(device) {
       return [device.vendorId, device.productId].filter(Boolean).join(":") || "unknown";
@@ -277,6 +315,10 @@
       $("enrollBadge").className = "enroll " + (data.endpointId ? "ok" : "bad");
       $("modePill").textContent = data.dryRun ? "Dry-Run" : (data.ok ? "Enforcing" : "Connecting…");
       $("reconnectBanner").classList.toggle("show", !!data.reconnecting);
+      const queued = (data.queueEvents || 0) + (data.queueRequests || 0);
+      const offline = !!(data.syncStatus && String(data.syncStatus).toLowerCase().includes("offline")) || queued > 0;
+      $("offlineBanner").classList.toggle("show", offline);
+      $("offlineBanner").textContent = queued > 0 ? ("Offline · " + queued + " queued") : "Offline · showing last known USB snapshot";
       text("kpiPolicy", data.policyVersion ? String(data.policyVersion) : "—");
       text("kpiMode", data.dryRun ? "Dry-Run" : (data.ok ? "Enforcing" : "—"));
       const devices = data.devices || [];
@@ -298,6 +340,7 @@
       $("deviceEmpty").style.display = devices.length ? "none" : "block";
       fillSelect($("requestDevice"), devices);
       fillSelect($("unlockDevice"), devices);
+      applyPrefill();
 
       const query = ($("activitySearch").value || "").toLowerCase();
       const filter = $("activityFilter").value;
@@ -329,13 +372,34 @@
       requestRows.replaceChildren();
       const requests = data.requests || [];
       requests.forEach(req => {
-        const grant = (data.grants || []).find(g => g.serial && g.serial === req.serial);
+        const grant = (data.grants || []).find(g => (req.id && g.id === req.id) || (g.serial && g.serial === req.serial));
         const status = (req.status || "pending").toLowerCase();
         const tr = document.createElement("tr");
         const badge = document.createElement("span");
         badge.className = "status " + status;
         badge.textContent = status.charAt(0).toUpperCase() + status.slice(1);
-        const cells = [badge, req.name || "USB device", req.reason || "—", req.comment || "—", grant ? countdown(grant.expiresAt) : "—"];
+        const expires = document.createElement("span");
+        if (grant && grant.expiresAt) {
+          expires.dataset.expires = grant.expiresAt;
+          expires.className = "countdown";
+          expires.textContent = countdown(grant.expiresAt);
+        } else {
+          expires.textContent = "—";
+        }
+        const action = document.createElement("span");
+        if (grant && grant.id && status === "approved") {
+          const btn = document.createElement("button");
+          btn.className = "btn";
+          btn.textContent = "End early";
+          btn.addEventListener("click", async () => {
+            const result = await rpc({ op: "end-grant", grantId: grant.id });
+            $("pageSubtitle").textContent = result.detail || result.error || "Temporary access ended.";
+            const next = await rpc({ op: "status" });
+            window.portcrestUpdate(next);
+          });
+          action.appendChild(btn);
+        }
+        const cells = [badge, req.id || "—", req.name || "USB device", req.reason || "—", req.comment || "—", expires, action];
         cells.forEach(value => {
           const td = document.createElement("td");
           if (value instanceof Node) td.appendChild(value); else td.textContent = value;
@@ -351,6 +415,18 @@
       text("polPosture", data.defaultPosture || "Not reported");
       $("polRules").textContent = data.ruleSummary || "No rule summary yet.";
       $("polClasses").textContent = "USB default: " + (data.usbDefault || data.defaultPosture || "not reported") + ". Storage default: " + (data.storageDefault || "not reported") + ".";
+      text("diagIPC", data.ipcStatus || (data.ok ? "Agent service reachable" : "Agent service unavailable"));
+      text("diagAgent", data.agentVersion || "—");
+      text("diagTray", data.trayVersion || data.agentVersion || "—");
+      text("diagEndpoint", data.endpointId || "not enrolled");
+      $("diagSync").textContent = (data.syncStatus || "Never synced") + (data.lastSyncAt ? " · " + localTime(data.lastSyncAt) : "");
+      $("diagSyncError").textContent = data.lastSyncError || "";
+      $("diagQueue").textContent = String(data.queueEvents || 0) + " events · " + String(data.queueRequests || 0) + " requests pending";
+    }
+    function tickCountdowns() {
+      document.querySelectorAll("[data-expires]").forEach(node => {
+        node.textContent = countdown(node.dataset.expires);
+      });
     }
     async function rpc(payload) {
       if (!window.chrome || !window.chrome.webview) return { ok: false, error: "The PortCrest window bridge is unavailable." };
@@ -370,6 +446,12 @@
       render();
     };
     window.portcrestShow = setPage;
+    window.portcrestPrefillRequest = function(device) {
+      pendingPrefill = device || null;
+      setPage("overview");
+      applyPrefill();
+    };
+    setInterval(tickCountdowns, 1000);
     document.querySelectorAll("nav button").forEach(btn => btn.addEventListener("click", () => setPage(btn.dataset.page)));
     $("activitySearch").addEventListener("input", render);
     $("activityFilter").addEventListener("change", render);
@@ -388,6 +470,11 @@
       const result = await rpc({ op: "export" });
       $("pageSubtitle").textContent = result.detail || result.error || "Export finished.";
     });
+    $("exportBundle").addEventListener("click", async () => {
+      const result = await rpc({ op: "bundle" });
+      $("bundleFeedback").textContent = result.detail || result.error || "Support bundle export finished.";
+    });
+    $("requestDevice").addEventListener("change", () => { pendingPrefill = null; });
     $("submitRequest").addEventListener("click", async () => {
       const device = selectedDevice($("requestDevice"));
       const result = await rpc({

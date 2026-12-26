@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"usbcontrol.dev/agent/internal/ipc"
+	"usbcontrol.dev/agent/internal/logfile"
+	"usbcontrol.dev/agent/internal/support"
 	"usbcontrol.dev/agent/internal/tray"
 )
 
@@ -26,6 +28,7 @@ type trayRPCRequest struct {
 	ClassName string `json:"className"`
 	Name      string `json:"name"`
 	Code      string `json:"code"`
+	GrantID   string `json:"grantId"`
 }
 
 type trayRPCResponse struct {
@@ -74,12 +77,30 @@ func handleTrayRPC(raw string) trayRPCResponse {
 			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
 		}
 		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: "Copied"}, Copied: true}
+	case "end-grant":
+		resp, err := ipc.Call("", ipc.Request{Op: "end-grant", GrantID: req.GrantID})
+		if err != nil {
+			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
+		}
+		return trayRPCResponse{Response: resp}
+	case "diagnostics":
+		resp, err := ipc.Call("", ipc.Request{Op: "diagnostics"})
+		if err != nil {
+			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
+		}
+		return trayRPCResponse{Response: resp}
 	case "export":
 		path, err := exportSnapshot()
 		if err != nil {
 			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
 		}
 		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: "Exported to " + path}, ExportPath: path}
+	case "bundle":
+		path, err := exportSupportBundle()
+		if err != nil {
+			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
+		}
+		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: "Support bundle saved to " + path, ExportPath: path}, ExportPath: path}
 	default:
 		return trayRPCResponse{Response: ipc.Response{OK: false, Error: "That window request was not recognized."}}
 	}
@@ -117,6 +138,36 @@ func currentTraySnapshot() trayRPCResponse {
 		out.Error = err.Error()
 	}
 	return out
+}
+
+func exportSupportBundle() (string, error) {
+	snap := currentTraySnapshot()
+	raw, err := json.Marshal(snap.Response)
+	if err != nil {
+		return "", err
+	}
+	trayLogText := ""
+	if body, readErr := os.ReadFile(trayLogPath()); readErr == nil {
+		trayLogText = string(body)
+	}
+	dataDir := agentDataDir()
+	return support.WriteBundle(support.BundleInput{
+		DataDir:     dataDir,
+		Destination: support.UserBundleDir(),
+		TrayLog:     trayLogText,
+		Snapshot:    raw,
+	})
+}
+
+func trayLogPath() string {
+	return logfile.TrayLogPath()
+}
+
+func agentDataDir() string {
+	if programData := os.Getenv("ProgramData"); programData != "" {
+		return filepath.Join(programData, "USB Control")
+	}
+	return ""
 }
 
 func exportSnapshot() (string, error) {

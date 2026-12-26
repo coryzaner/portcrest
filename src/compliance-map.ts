@@ -7,7 +7,7 @@ export type ControlMap = {
 };
 
 export const COMPLIANCE_MAP: ControlMap[] = [
-  { framework: "NIST CSF 2.0", id: "PR.AA-05", title: "Access permissions are managed", eventTypes: ["jit.requested", "jit.approved", "jit.denied", "jit.expired", "jit.revoked.risk", "exception.created", "exception.removed"] },
+  { framework: "NIST CSF 2.0", id: "PR.AA-05", title: "Access permissions are managed", eventTypes: ["jit.requested", "jit.approved", "jit.denied", "jit.expired", "jit.ended", "jit.revoked.risk", "exception.created", "exception.removed"] },
   { framework: "NIST CSF 2.0", id: "PR.DS-01", title: "Data at rest is protected", eventTypes: ["device.blocked", "device.allowed"] },
   { framework: "NIST CSF 2.0", id: "DE.CM-09", title: "Computing hardware is monitored", eventTypes: ["device.blocked", "device.allowed", "device.connected", "device.disconnected", "scan.clean", "scan.infected"] },
   { framework: "NIST SP 800-53 Rev 5", id: "MP-2", title: "Media access", eventTypes: ["device.blocked", "device.allowed", "jit.approved", "exception.created"] },

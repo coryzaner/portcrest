@@ -75,6 +75,10 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		return err
 	}
 	bundle, err := remote.PolicyFor(consoleSessions(local), pinned)
+	if err != nil {
+		state.LastSyncError = err.Error()
+		_ = Save(dir, state)
+	}
 	if err == nil {
 		doc = bundle.Policy
 		grants = append([]policy.Grant{}, bundle.Grants...)
@@ -99,6 +103,9 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		state.AppliedPolicyID = bundle.PolicyID
 		state.AppliedPolicyName = bundle.PolicyName
 		state.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+		state.LastSyncError = ""
+		ApplyAccessRequests(dir, bundle.AccessRequests)
+		flushQueuedRequests(dir, remote)
 		if err := reportSignatureSync(syncBundleSignatures(dir, bundle, remote, &state)); err != nil {
 			_ = Save(dir, state)
 			return err

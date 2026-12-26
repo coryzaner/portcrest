@@ -15,7 +15,11 @@ const (
 	DefaultKeep     = 3
 )
 
-var secretPattern = regexp.MustCompile(`(?i)(token|secret|password|passwd|pin|unlock[_-]?key|signing[_-]?key|private[_-]?key|authorization)\s*[:=]\s*\S+`)
+var (
+	secretPattern     = regexp.MustCompile(`(?i)(token|secret|password|passwd|pin|unlock[_-]?key|signing[_-]?key|private[_-]?key|authorization)\s*[:=]\s*\S+`)
+	jsonSecretPattern = regexp.MustCompile(`(?i)"(token|secret|password|passwd|pin|unlock[_-]?key|unlockKey|signing[_-]?key|private[_-]?key|authorization|keyPem|certPem)"\s*:\s*"[^"]*"`)
+	pemBlockPattern   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+)
 
 // Logger writes timestamped lines to a size-rotated file. Secrets are redacted.
 type Logger struct {
@@ -94,6 +98,8 @@ func (l *Logger) Write(message string) {
 }
 
 func Redact(message string) string {
+	message = pemBlockPattern.ReplaceAllString(message, "[redacted-pem]")
+	message = jsonSecretPattern.ReplaceAllString(message, `"${1}":"[redacted]"`)
 	return secretPattern.ReplaceAllString(message, "${1}=[redacted]")
 }
 
