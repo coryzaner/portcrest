@@ -21,7 +21,7 @@ USB control fails in two common ways: a blanket block that stops real work, or a
 - **Six-state endpoint health**: `never_synced`, `offline`, `error`, `stale`, `sync_pending`, `synced`
 - **Audit hash chain** with CSV/PDF evidence packs and SIEM export
 - **Non-enforcing pilot default** so a first install reports decisions without changing devices
-- **Patch management** with software inventory, Windows Update and winget jobs, MSI/EXE/MSIX packages, and optional Cloudflare R2/CDN hosting
+- **Patch management** with software inventory, Windows Update and winget jobs, a curated Package Library of official Windows installers, MSI/EXE/MSIX packages, and optional Cloudflare R2/CDN hosting
 
 ## Architecture
 
@@ -154,7 +154,7 @@ Copy `.env.example` for local overrides. Do not commit secrets.
 | `USBC_SIEM_SYSLOG_HOST` / `USBC_SIEM_SYSLOG_PORT` | Optional syslog over TLS. |
 | `PATCH_STORAGE_BACKEND` | `local` (default) or `r2` for optional Cloudflare R2 package hosting. |
 | `PATCH_STORAGE_DIR` | Local or NFS/SAN directory for cached installers. Default `/var/lib/usb-control/patches`. Bind-mount `/var/lib/usb-control/patches:/var/lib/usb-control/patches` in Compose. |
-| `PATCH_UPSTREAM_PROXY_URL` / `PATCH_UPSTREAM_PROXY_TOKEN` | Optional single-URL OT egress proxy. Vendor fetches go to `${PATCH_UPSTREAM_PROXY_URL}/fetch?url=...` with a bearer token. |
+| `PATCH_UPSTREAM_PROXY_URL` / `PATCH_UPSTREAM_PROXY_TOKEN` | Optional single-URL OT egress proxy. Vendor fetches go to `${PATCH_UPSTREAM_PROXY_URL}/fetch?url=...` with a bearer token. Package Library hosts are listed in [docs/PATCH-CATALOG.md](docs/PATCH-CATALOG.md). |
 | `PATCH_MAX_PACKAGE_MB` | Maximum installer upload size. Default 512. |
 | `R2_ACCOUNT_ID` / `R2_ENDPOINT` / `R2_BUCKET` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Cloudflare R2 credentials when the backend is `r2`. |
 | `PATCH_CDN_BASE_URL` / `PATCH_CDN_HMAC_KEY` | Optional CDN origin and HMAC key for short-lived package download URLs. |

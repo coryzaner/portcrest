@@ -57,7 +57,11 @@ import {
   type MaintenanceWindow, type PatchInventory, type PatchInventoryInput, type PatchJob, type PatchJobTarget, type PatchPackage, type PatchSettings,
 } from "./patches.js";
 import { deletePackageBytes, getPackageBytes, hmacSecret, openPackageFile, packageDownloadUrl, patchBackend, patchMaxBytes, patchPackageDir, patchStorageStatus, putPackageBytes, sha256Buffer as sha256Package, streamPackageResponse } from "./patch-storage.js";
-import { decryptSecret, encryptSecret, fetchVendorInstaller, publicProxySettings, secretKey, testUpstreamProxy, validateProxyBase, type PatchProxySettings } from "./patch-proxy.js";
+import { decryptSecret, encryptSecret, fetchVendorInstaller, fetchVendorPage, looksLikeInstaller, publicProxySettings, secretKey, testUpstreamProxy, validateProxyBase, type PatchProxySettings } from "./patch-proxy.js";
+import {
+  PACKAGE_LIBRARY, assertCatalogId, catalogEntry, catalogHostnames, catalogInstallCounts, extractOfficialInstallerUrl,
+  type PackageLibraryEntry,
+} from "./patch-catalog.js";
 import { policyFingerprint, syncStatus } from "./sync.js";
 import { buildUpdateManifest, normalizeUpdateStatus, publicUpdateLabel, readUpdateBinary, signUpdateManifest, type SignedUpdateManifest } from "./updates.js";
 import { filterUsage, topUsers, usageCsv, type UsageRow } from "./usage.js";
@@ -1276,6 +1280,13 @@ export class Service {
   private assertAdmin(actor: Actor) {
     this.assertNotAuditor(actor);
     if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change Purview labels.");
+  }
+
+  private assertPatchOperator(actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin" && actor.role !== "approver") {
+      throw new ServiceError(403, "Only an administrator or operator can import or deploy catalog packages.");
+    }
   }
 
   private assertSyncRole(actor: Actor) {
@@ -3115,8 +3126,9 @@ export class Service {
     return { ok: true };
   }
 
-  createPatchJob(tenantId: string, input: { kind?: string; mode?: string; packageIds?: string[]; kbs?: string[]; packageId?: string; target?: { kind?: string; endpointId?: string; groupId?: string; ring?: string }; maintenance?: MaintenanceWindow | null }, actor: Actor) {
-    this.assertAdmin(actor);
+  createPatchJob(tenantId: string, input: { kind?: string; mode?: string; packageIds?: string[]; kbs?: string[]; packageId?: string; target?: { kind?: string; endpointId?: string; groupId?: string; ring?: string }; maintenance?: MaintenanceWindow | null }, actor: Actor, catalogDeploy = false) {
+    if (catalogDeploy) this.assertPatchOperator(actor);
+    else this.assertAdmin(actor);
     this.requireTenant(tenantId);
     const kind = input.kind === "scan" || input.kind === "package" ? input.kind : "patch";
     const mode = kind === "scan" ? "scan" : kind === "package" ? "package" : input.mode === "wua" ? "wua" : "winget";
@@ -3308,6 +3320,113 @@ export class Service {
     if (input.sha256 && input.sha256.toLowerCase() !== digest) throw new ServiceError(409, "The downloaded package hash does not match the expected SHA-256.");
     const filename = input.filename || input.url.split("/").pop() || "package.msi";
     return this.uploadPatchPackage(tenantId, { filename, bytes, silentArgs: input.silentArgs, successExitCodes: input.successExitCodes }, actor);
+  }
+
+  packageLibrary(tenantId: string) {
+    this.requireTenant(tenantId);
+    const inventories = this.patchInventories(tenantId);
+    const packages = this.patchPackages(tenantId);
+    return {
+      categories: ["All", "Browsers", "PDF & Docs", "Admin & Transfer", "Utilities", "Dev & Comms"],
+      hosts: catalogHostnames(),
+      packages: PACKAGE_LIBRARY.map((entry) => this.publicCatalogRow(entry, packages, inventories)),
+    };
+  }
+
+  private publicCatalogRow(entry: PackageLibraryEntry, packages: PatchPackage[], inventories: PatchInventory[]) {
+    const cached = packages.find((item) => item.catalogId === entry.id);
+    const counts = catalogInstallCounts(inventories, entry.detectName);
+    return {
+      ...entry,
+      cacheStatus: cached ? "cached" as const : "missing" as const,
+      cachedPackageId: cached?.id || "",
+      cachedSize: cached?.size || 0,
+      cachedSha256: cached?.sha256 || "",
+      cachedAt: cached?.createdAt || "",
+      installedCount: counts.installed,
+      missingCount: counts.missing,
+    };
+  }
+
+  async importCatalogPackage(tenantId: string, input: { catalogId?: string; url?: string; refresh?: boolean }, actor: Actor) {
+    this.assertPatchOperator(actor);
+    this.requireTenant(tenantId);
+    if (input.url) throw new ServiceError(400, "Catalog import accepts a catalog id, not a download URL.");
+    let catalogId: string;
+    try {
+      catalogId = assertCatalogId(String(input.catalogId || ""));
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "That catalog package was not found.");
+    }
+    const entry = catalogEntry(catalogId)!;
+    const existing = this.patchPackages(tenantId).find((item) => item.catalogId === entry.id);
+    if (existing && !input.refresh) return existing;
+    const bytes = await this.downloadCatalogInstaller(tenantId, entry);
+    if (existing && input.refresh) {
+      return this.replaceCatalogPackage(tenantId, existing, entry, bytes, actor);
+    }
+    const saved = await this.storeCatalogPackage(tenantId, entry, bytes, actor);
+    return saved;
+  }
+
+  async deployCatalogPackage(tenantId: string, input: { catalogId?: string; target?: { kind?: string; endpointId?: string; groupId?: string; ring?: string } }, actor: Actor) {
+    this.assertPatchOperator(actor);
+    let catalogId: string;
+    try {
+      catalogId = assertCatalogId(String(input.catalogId || ""));
+    } catch (error) {
+      throw new ServiceError(400, error instanceof Error ? error.message : "That catalog package was not found.");
+    }
+    const pack = this.patchPackages(tenantId).find((item) => item.catalogId === catalogId);
+    if (!pack) throw new ServiceError(409, "Download this catalog package to the server before deploying it.");
+    return this.createPatchJob(tenantId, { kind: "package", packageId: pack.id, target: input.target || { kind: "all" } }, actor, true);
+  }
+
+  private async downloadCatalogInstaller(tenantId: string, entry: PackageLibraryEntry): Promise<Buffer> {
+    const settings = this.patchProxySettings(tenantId);
+    const token = settings.tokenSealed ? decryptSecret(settings.tokenSealed, secretKey() || "portcrest-patch-proxy") : (process.env.PATCH_UPSTREAM_PROXY_TOKEN || "");
+    const proxyUrl = settings.url || process.env.PATCH_UPSTREAM_PROXY_URL;
+    const maxBytes = patchMaxBytes();
+    let vendorUrl = entry.downloadUrl;
+    try {
+      if (entry.htmlInterstitial) {
+        const page = await fetchVendorPage({ vendorUrl, proxyUrl, proxyToken: token, maxBytes: Math.min(maxBytes, 2 * 1024 * 1024) });
+        if (looksLikeInstaller(page.bytes)) return page.bytes;
+        vendorUrl = extractOfficialInstallerUrl(page.bytes.toString("utf8"), ["cdn.winscp.net", "winscp.net"]);
+      }
+      return await fetchVendorInstaller({ vendorUrl, proxyUrl, proxyToken: token, maxBytes });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The installer could not be downloaded.";
+      throw new ServiceError(message.includes("HTTPS") || message.includes("not allowed") || message.includes("blocked") || message.includes("catalog") ? 400 : 502, message);
+    }
+  }
+
+  private async storeCatalogPackage(tenantId: string, entry: PackageLibraryEntry, bytes: Buffer, actor: Actor) {
+    if (!bytes?.length) throw new ServiceError(400, "The catalog installer download was empty.");
+    if (bytes.length > patchMaxBytes()) throw new ServiceError(413, "That package is larger than the configured upload limit.");
+    const extension = packageExtension(entry.filename);
+    const storedName = packageFileName(newId("pkg"), extension);
+    const stored = await putPackageBytes({ backend: patchBackend(), dir: patchPackageDir(), storedName, bytes });
+    const record: PatchPackage = {
+      id: newId("pkg"), tenantId, name: entry.name, originalName: entry.filename, storedName: stored.storedName, extension,
+      sha256: stored.sha256, size: stored.size, silentArgs: parseInstallArgv(entry.silentInstallArgs),
+      successExitCodes: successExitCodes(entry.rebootBehavior === "if-required" ? [0, 3010] : [0]),
+      createdAt: nowIso(), createdBy: actor.label, catalogId: entry.id, sourceUrl: entry.downloadUrl,
+    };
+    this.store.putRecord({ id: record.id, tenantId, kind: PATCH_PACKAGE_KIND, json: record });
+    this.audit(tenantId, "", "patch.catalog.cached", "allow", actor.label, `Cached ${entry.name} sha256 ${record.sha256}`, {}, deviceBlank());
+    return record;
+  }
+
+  private async replaceCatalogPackage(tenantId: string, existing: PatchPackage, entry: PackageLibraryEntry, bytes: Buffer, actor: Actor) {
+    const previous = existing.storedName;
+    const saved = await this.storeCatalogPackage(tenantId, entry, bytes, actor);
+    this.store.deleteRecord(existing.id);
+    if (previous !== saved.storedName) {
+      await deletePackageBytes({ backend: patchBackend(), dir: patchPackageDir(), storedName: previous });
+    }
+    this.audit(tenantId, "", "patch.catalog.refreshed", "allow", actor.label, `Refreshed ${entry.name} sha256 ${saved.sha256}`, {}, deviceBlank());
+    return saved;
   }
 
   streamPatchDownload(storedName: string, sha256: string, rangeHeader: string | null) {

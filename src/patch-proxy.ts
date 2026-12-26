@@ -171,27 +171,87 @@ export function hostOf(raw: string): string {
   }
 }
 
+export type PatchDownloadHooks = {
+  fetch?: typeof fetch;
+  lookup?: (hostname: string) => Promise<Array<{ address: string }>>;
+};
+
+let downloadHooks: PatchDownloadHooks = {};
+
+export function setPatchDownloadHooks(hooks: PatchDownloadHooks | null) {
+  downloadHooks = hooks || {};
+}
+
+function downloadFetch(): typeof fetch {
+  return downloadHooks.fetch || fetch;
+}
+
+function downloadLookup(): ((hostname: string) => Promise<Array<{ address: string }>>) | undefined {
+  return downloadHooks.lookup;
+}
+
+async function assertDownloadUrl(raw: string): Promise<URL> {
+  const lookupImpl = downloadLookup();
+  return lookupImpl ? assertPublicPatchUrl(raw, lookupImpl) : assertPublicPatchUrl(raw);
+}
+
+export function looksLikeInstaller(bytes: Buffer): boolean {
+  if (bytes.length < 2) return false;
+  if (bytes[0] === 0x4d && bytes[1] === 0x5a) return true;
+  return bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+}
+
+export async function fetchVendorPage(input: {
+  vendorUrl: string;
+  proxyUrl?: string;
+  proxyToken?: string;
+  maxBytes: number;
+}): Promise<{ bytes: Buffer; contentType: string; finalUrl: string }> {
+  const vendor = await assertDownloadUrl(input.vendorUrl);
+  const headers: Record<string, string> = {
+    accept: "application/octet-stream,text/html,*/*",
+    "user-agent": "PortCrest-Package-Library/1.0",
+  };
+  if (input.proxyUrl) {
+    await assertDownloadUrl(validateProxyBase(input.proxyUrl));
+    const target = upstreamFetchUrl(input.proxyUrl, vendor.href);
+    if (input.proxyToken) headers.authorization = `Bearer ${input.proxyToken}`;
+    const response = await downloadFetch()(target, { headers, redirect: "error" });
+    return readDownloadResponse(response, input.maxBytes, vendor.href);
+  }
+  let current = vendor.href;
+  for (let hop = 0; hop < 6; hop += 1) {
+    await assertDownloadUrl(current);
+    const response = await downloadFetch()(current, { headers, redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) throw new Error("The installer download redirected without a Location header.");
+      current = new URL(location, current).href;
+      continue;
+    }
+    return readDownloadResponse(response, input.maxBytes, current);
+  }
+  throw new Error("The installer download redirected too many times.");
+}
+
+async function readDownloadResponse(response: Response, maxBytes: number, finalUrl: string): Promise<{ bytes: Buffer; contentType: string; finalUrl: string }> {
+  if (!response.ok) throw new Error("The installer could not be downloaded.");
+  const length = Number(response.headers.get("content-length") || 0);
+  if (length > maxBytes) throw new Error("That package is larger than the configured upload limit.");
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > maxBytes) throw new Error("That package is larger than the configured upload limit.");
+  return { bytes, contentType: String(response.headers.get("content-type") || ""), finalUrl };
+}
+
 export async function fetchVendorInstaller(input: {
   vendorUrl: string;
   proxyUrl?: string;
   proxyToken?: string;
   maxBytes: number;
 }): Promise<Buffer> {
-  const vendor = await assertPublicPatchUrl(input.vendorUrl);
-  const headers: Record<string, string> = { accept: "application/octet-stream,*/*" };
-  let target = vendor.href;
-  if (input.proxyUrl) {
-    await assertPublicPatchUrl(validateProxyBase(input.proxyUrl));
-    target = upstreamFetchUrl(input.proxyUrl, vendor.href);
-    if (input.proxyToken) headers.authorization = `Bearer ${input.proxyToken}`;
-  }
-  const response = await fetch(target, { headers, redirect: "error" });
-  if (!response.ok) throw new Error("The installer could not be downloaded.");
-  const length = Number(response.headers.get("content-length") || 0);
-  if (length > input.maxBytes) throw new Error("That package is larger than the configured upload limit.");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > input.maxBytes) throw new Error("That package is larger than the configured upload limit.");
-  return bytes;
+  const page = await fetchVendorPage(input);
+  if (!looksLikeInstaller(page.bytes)) throw new Error("The vendor download was not a Windows installer.");
+  return page.bytes;
 }
 
 export async function testUpstreamProxy(proxyUrl: string, token = ""): Promise<{ ok: boolean; status: number; detail: string }> {
