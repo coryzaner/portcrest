@@ -45,20 +45,15 @@ func syncPatches(dir string, remote *client.Client, jobs []client.PatchJob) {
 }
 
 func runPatchJob(dir string, remote *client.Client, item client.PatchJob) {
-	var job patch.Job
-	if item.Signed != "" {
-		_ = json.Unmarshal([]byte(item.Signed), &job)
+	state, err := Load(dir)
+	if err != nil {
+		return
 	}
-	if job.JobID == "" {
-		job.JobID = item.JobID
-		job.Kind = item.Kind
-		job.Mode = item.Mode
-		job.PackageIDs = item.PackageIDs
-		job.KBs = item.KBs
-		if len(item.Package) > 0 && string(item.Package) != "null" {
-			_ = json.Unmarshal(item.Package, &job.Package)
-		}
+	job, err := VerifySignedPatchJob(item, decodeKey(state.SigningKey), state.EndpointID, time.Now().UTC())
+	if err != nil {
+		return
 	}
+	staging := filepath.Join(dir, "staging")
 	result := patch.RunJob(context.Background(), job, func(job patch.Job) ([]byte, error) {
 		if job.Package != nil && job.Package.DownloadURL != "" && job.Package.DownloadVia != "local" {
 			return patchDownload(remote, job.Package.DownloadURL)
@@ -67,13 +62,17 @@ func runPatchJob(dir string, remote *client.Client, item client.PatchJob) {
 			return remote.DownloadPatchPackage(job.Package.ID)
 		}
 		return nil, errString("missing package")
-	})
+	}, staging)
 	_ = remote.ReportPatchResult(map[string]any{
 		"jobId": job.JobID, "status": result.Status, "exitCode": result.ExitCode,
 		"detail": result.Detail, "rebootRequired": result.RebootRequired, "results": result.Results,
 	})
 	if result.RebootRequired {
-		_ = saveRebootState(dir, rebootState{Required: true, Detail: "A patch finished and this computer needs a restart.", MaxDeferrals: 3})
+		max := 3
+		if job.Reboot != nil && job.Reboot.MaxDeferrals >= 0 {
+			max = job.Reboot.MaxDeferrals
+		}
+		_ = saveRebootState(dir, rebootState{Required: true, Detail: "A patch finished and this computer needs a restart.", MaxDeferrals: max})
 	}
 }
 
@@ -140,13 +139,18 @@ func saveRebootState(dir string, state rebootState) error {
 	return os.WriteFile(rebootPath(dir), raw, 0o600)
 }
 
-func loadRebootState(dir string) rebootState {
+func loadRebootStateRaw(dir string) rebootState {
 	raw, err := os.ReadFile(rebootPath(dir))
 	if err != nil {
 		return rebootState{}
 	}
 	var state rebootState
 	_ = json.Unmarshal(raw, &state)
+	return state
+}
+
+func loadRebootState(dir string) rebootState {
+	state := loadRebootStateRaw(dir)
 	if state.Required && !state.DeferUntil.IsZero() && time.Now().Before(state.DeferUntil) {
 		state.Required = false
 	}
@@ -154,9 +158,9 @@ func loadRebootState(dir string) rebootState {
 }
 
 func snoozeReboot(dir string, hours int) error {
-	state := loadRebootState(dir)
-	if state.MaxDeferrals == 0 {
-		state.MaxDeferrals = 3
+	state := loadRebootStateRaw(dir)
+	if !state.Required {
+		return errString("no patch reboot is pending")
 	}
 	if state.DeferralCount >= state.MaxDeferrals {
 		return errString("the administrator reboot deferral limit has been reached")

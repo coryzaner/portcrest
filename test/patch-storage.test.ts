@@ -18,6 +18,8 @@ import {
   encryptSecret,
   publicProxySettings,
   upstreamFetchUrl,
+  assertPublicPatchUrl,
+  isPrivatePatchAddress,
   validateUpstreamUrl,
 } from "../src/patch-proxy.js";
 import { memoryDemo, storeFor } from "../src/store.js";
@@ -56,9 +58,18 @@ test("local storage status reports the NFS directory", () => {
   assert.equal(status.directory, "/var/lib/usb-control/patches");
 });
 
-test("upstream proxy fetch URLs stay HTTPS and encode the vendor URL", () => {
+test("upstream proxy fetch URLs stay HTTPS and encode the vendor URL", async () => {
   assert.equal(validateUpstreamUrl("https://vendor.example/setup.msi").href, "https://vendor.example/setup.msi");
   assert.throws(() => validateUpstreamUrl("http://vendor.example/setup.msi"), /HTTPS/i);
+  assert.throws(() => validateUpstreamUrl("https://127.0.0.1/setup.msi"), /not allowed/i);
+  assert.throws(() => validateUpstreamUrl("https://10.0.0.8/setup.msi"), /not allowed/i);
+  assert.throws(() => validateUpstreamUrl("https://192.168.1.20/setup.msi"), /not allowed/i);
+  assert.throws(() => validateUpstreamUrl("https://169.254.169.254/setup.msi"), /not allowed/i);
+  assert.equal(isPrivatePatchAddress("172.16.4.4"), true);
+  assert.equal(isPrivatePatchAddress("8.8.8.8"), false);
+  await assert.rejects(() => assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "10.1.2.3" }]), /blocked address/i);
+  await assert.rejects(() => assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "169.254.169.254" }]), /blocked address/i);
+  assert.equal((await assertPublicPatchUrl("https://vendor.example/setup.msi", async () => [{ address: "8.8.8.8" }])).hostname, "vendor.example");
   const fetchUrl = upstreamFetchUrl("https://patches.example.com", "https://vendor.example/setup.msi");
   assert.equal(fetchUrl, "https://patches.example.com/fetch?url=" + encodeURIComponent("https://vendor.example/setup.msi"));
 });

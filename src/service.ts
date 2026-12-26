@@ -49,7 +49,7 @@ import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, norma
 import { DateRangeError } from "./date-range.js";
 import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
 import {
-  PATCH_INVENTORY_KIND, PATCH_JOB_KIND, PATCH_PACKAGE_KIND, PATCH_RESULT_KIND, PATCH_SETTINGS_KIND,
+  PATCH_EXEC_KIND, PATCH_INVENTORY_KIND, PATCH_JOB_KIND, PATCH_PACKAGE_KIND, PATCH_RESULT_KIND, PATCH_SETTINGS_KIND,
   assertWingetId, defaultPatchSettings, fleetPatchOverview, inMaintenanceWindow, inventoryCsv, normalizeInventory,
   packageExtension, packageFileName, parseInstallArgv, patchPostureFlags, softwareInventoryRows, successExitCodes,
   type MaintenanceWindow, type PatchInventory, type PatchInventoryInput, type PatchJob, type PatchJobTarget, type PatchPackage, type PatchSettings,
@@ -3105,8 +3105,54 @@ export class Service {
       ring: target.kind === "ring" ? target.ring : "",
     };
     this.store.putRecord({ id: job.id, tenantId, kind: PATCH_JOB_KIND, json: job });
+    const settings = this.patchSettings(tenantId);
+    for (const endpoint of this.store.listEndpoints(tenantId).filter((row) => !row.revokedAt && this.jobTargets(job, row, settings))) {
+      this.putPatchExec(job, endpoint, { status: "queued", exitCode: 0, detail: "", rebootRequired: false, output: "" });
+    }
     this.audit(tenantId, target.kind === "endpoint" ? target.endpointId : "", "patch.job.created", "allow", actor.label, `${kind} job ${job.id} for ${target.kind}`, {}, deviceBlank());
     return job;
+  }
+
+  private patchExecId(jobId: string, endpointId: string) {
+    return `pjx_${jobId}_${endpointId}`;
+  }
+
+  private putPatchExec(job: PatchJob, endpoint: Endpoint, input: { status: string; exitCode: number; detail: string; rebootRequired: boolean; output: string; startedAt?: string; finishedAt?: string }) {
+    const id = this.patchExecId(job.id, endpoint.id);
+    const existing = this.store.listRecords(job.tenantId, PATCH_EXEC_KIND).find((row) => row.id === id)?.json as { queuedAt?: string } | undefined;
+    this.store.putRecord({
+      id, tenantId: job.tenantId, kind: PATCH_EXEC_KIND,
+      json: {
+        jobId: job.id, endpointId: endpoint.id, hostname: endpoint.hostname, status: input.status,
+        exitCode: input.exitCode, detail: input.detail, rebootRequired: input.rebootRequired, output: input.output,
+        queuedAt: existing?.queuedAt || nowIso(), startedAt: input.startedAt || "", finishedAt: input.finishedAt || "",
+      },
+    });
+  }
+
+  private patchExec(job: PatchJob, endpointId: string) {
+    return this.store.listRecords(job.tenantId, PATCH_EXEC_KIND).find((row) => row.id === this.patchExecId(job.id, endpointId))?.json as {
+      jobId: string; endpointId: string; status: string; exitCode: number; detail: string; rebootRequired: boolean; output: string;
+    } | undefined;
+  }
+
+  private targetedPatchEndpoints(job: PatchJob) {
+    const settings = this.patchSettings(job.tenantId);
+    return this.store.listEndpoints(job.tenantId).filter((row) => !row.revokedAt && this.jobTargets(job, row, settings));
+  }
+
+  private refreshPatchJobStatus(job: PatchJob) {
+    const targets = this.targetedPatchEndpoints(job);
+    const rows = targets.map((endpoint) => this.patchExec(job, endpoint.id));
+    const pending = rows.filter((row) => !row || row.status === "queued" || row.status === "pending" || row.status === "running").length;
+    const failed = rows.filter((row) => row && (row.status === "failed")).length;
+    const completed = rows.filter((row) => row && (row.status === "completed" || row.status === "succeeded")).length;
+    if (pending > 0) job.status = completed + failed > 0 ? "running" : "queued";
+    else if (failed > 0 && completed > 0) job.status = "partial_failure";
+    else if (failed > 0) job.status = "failed";
+    else job.status = "completed";
+    this.store.putRecord({ id: job.id, tenantId: job.tenantId, kind: PATCH_JOB_KIND, json: job });
+    return job.status;
   }
 
   patchJobs(tenantId: string): PatchJob[] {
@@ -3115,7 +3161,10 @@ export class Service {
 
   pendingPatchJobs(endpoint: Endpoint) {
     const settings = this.patchSettings(endpoint.tenantId);
-    return this.patchJobs(endpoint.tenantId).filter((job) => job.status === "queued" || job.status === "running").filter((job) => this.jobTargets(job, endpoint, settings)).filter((job) => inMaintenanceWindow(job.maintenance)).map((job) => this.signedPatchJob(endpoint, job));
+    return this.patchJobs(endpoint.tenantId).filter((job) => job.status === "queued" || job.status === "running").filter((job) => this.jobTargets(job, endpoint, settings)).filter((job) => {
+      const exec = this.patchExec(job, endpoint.id);
+      return !exec || exec.status === "queued" || exec.status === "pending" || exec.status === "running";
+    }).filter((job) => inMaintenanceWindow(job.maintenance)).map((job) => this.signedPatchJob(endpoint, job));
   }
 
   signedPatchJob(endpoint: Endpoint, job: PatchJob) {
@@ -3124,7 +3173,7 @@ export class Service {
     const payload = {
       jobId: job.id, kind: job.kind, mode: job.mode, packageIds: job.packageIds, kbs: job.kbs,
       package: pack ? { id: pack.id, storedName: pack.storedName, sha256: pack.sha256, size: pack.size, silentArgs: pack.silentArgs, successExitCodes: pack.successExitCodes, extension: pack.extension, downloadUrl: download.url, downloadVia: download.via } : null,
-      endpointId: endpoint.id, reboot: this.patchSettings(endpoint.tenantId),
+      endpointId: endpoint.id, tenantId: endpoint.tenantId, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), reboot: this.patchSettings(endpoint.tenantId),
     };
     return { ...payload, ...signCanonical(payload) };
   }
@@ -3140,15 +3189,23 @@ export class Service {
   reportPatchJob(endpoint: Endpoint, input: { jobId?: string; status?: string; exitCode?: number; detail?: string; rebootRequired?: boolean; results?: unknown }) {
     const job = this.patchJobs(endpoint.tenantId).find((item) => item.id === input.jobId);
     if (!job) throw new ServiceError(404, "That patch job was not found.");
+    if (!this.jobTargets(job, endpoint, this.patchSettings(endpoint.tenantId))) throw new ServiceError(403, "That endpoint is not targeted by this patch job.");
     const ok = input.status === "completed" || input.status === "succeeded";
-    job.status = ok ? "completed" : "failed";
-    this.store.putRecord({ id: job.id, tenantId: job.tenantId, kind: PATCH_JOB_KIND, json: job });
+    const status = ok ? "completed" : "failed";
+    this.putPatchExec(job, endpoint, {
+      status, exitCode: Number(input.exitCode) || 0, detail: clip(String(input.detail || ""), 500),
+      rebootRequired: Boolean(input.rebootRequired), output: clip(JSON.stringify(input.results || []), 2000),
+      startedAt: nowIso(), finishedAt: nowIso(),
+    });
+    const fleet = this.refreshPatchJobStatus(job);
     this.store.putRecord({
       id: newId("pjr"), tenantId: endpoint.tenantId, kind: PATCH_RESULT_KIND,
-      json: { jobId: job.id, endpointId: endpoint.id, hostname: endpoint.hostname, status: job.status, exitCode: Number(input.exitCode) || 0, detail: clip(String(input.detail || ""), 500), rebootRequired: Boolean(input.rebootRequired), at: nowIso(), results: input.results || [] },
+      json: { jobId: job.id, endpointId: endpoint.id, hostname: endpoint.hostname, status, exitCode: Number(input.exitCode) || 0, detail: clip(String(input.detail || ""), 500), rebootRequired: Boolean(input.rebootRequired), at: nowIso(), results: input.results || [] },
     });
-    this.audit(endpoint.tenantId, endpoint.id, ok ? "patch.job.completed" : "patch.job.failed", ok ? "allow" : "block", endpoint.hostname, clip(String(input.detail || job.id), 300), {}, deviceBlank());
-    return { ok: true, status: job.status };
+    if (fleet === "completed" || fleet === "failed" || fleet === "partial_failure") {
+      this.audit(endpoint.tenantId, endpoint.id, fleet === "completed" ? "patch.job.completed" : "patch.job.failed", fleet === "completed" ? "allow" : "block", endpoint.hostname, clip(String(input.detail || job.id), 300), {}, deviceBlank());
+    }
+    return { ok: true, status: fleet };
   }
 
   patchJobHistory(tenantId: string, endpointId = "") {

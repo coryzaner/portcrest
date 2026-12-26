@@ -10,7 +10,7 @@ import (
 
 var wingetID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
 var installArg = regexp.MustCompile(`^[A-Za-z0-9_./:=+@%-]{1,128}$`)
-var storedName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(msi|exe|msix)$`)
+var storedName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(msi|exe|msix|msixbundle)$`)
 
 var shellNames = map[string]bool{
 	"cmd": true, "cmd.exe": true, "powershell": true, "powershell.exe": true,
@@ -96,5 +96,5 @@ func PackageCommand(path, ext string, args []string) (string, []string, error) {
 }
 
 func MsixArgs(path string) []string {
-	return []string{"-NoProfile", "-NonInteractive", "-Command", "Add-AppxPackage", "-Path", path}
+	return []string{"-NoProfile", "-NonInteractive", "-Command", "Add-AppxPackage", "-LiteralPath", path}
 }

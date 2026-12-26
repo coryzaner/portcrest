@@ -8,6 +8,10 @@ import (
 )
 
 func localRebootNow(dir string) ipc.Response {
+	state := loadRebootStateRaw(dir)
+	if !state.Required {
+		return ipc.Response{OK: false, Error: "no patch reboot is pending"}
+	}
 	if runtime.GOOS == "windows" {
 		_ = exec.Command("shutdown", "/r", "/t", "30", "/c", "PortCrest patch reboot").Start()
 	}

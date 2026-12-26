@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -18,6 +17,12 @@ type Job struct {
 	Mode       string   `json:"mode"`
 	PackageIDs []string `json:"packageIds"`
 	KBs        []string `json:"kbs"`
+	EndpointID string   `json:"endpointId"`
+	TenantID   string   `json:"tenantId"`
+	ExpiresAt  string   `json:"expiresAt"`
+	Reboot     *struct {
+		MaxDeferrals int `json:"maxDeferrals"`
+	} `json:"reboot"`
 	Package    *struct {
 		ID               string   `json:"id"`
 		StoredName       string   `json:"storedName"`
@@ -39,7 +44,7 @@ type Result struct {
 	Results        []map[string]any `json:"results"`
 }
 
-func RunJob(ctx context.Context, job Job, download func(Job) ([]byte, error)) Result {
+func RunJob(ctx context.Context, job Job, download func(Job) ([]byte, error), stagingDir string) Result {
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Minute)
@@ -50,7 +55,7 @@ func RunJob(ctx context.Context, job Job, download func(Job) ([]byte, error)) Re
 		inv := Collect(ctx)
 		return Result{Status: "completed", Detail: fmt.Sprintf("inventory apps=%d updates=%d winget=%d", len(inv.Apps), len(inv.OSUpdates), len(inv.Winget)), RebootRequired: inv.RebootPending}
 	case "package":
-		return runPackage(ctx, job, download)
+		return runPackage(ctx, job, download, stagingDir)
 	default:
 		if job.Mode == "wua" {
 			rows, reboot, err := InstallOSUpdates(job.KBs)
@@ -97,7 +102,7 @@ func runWinget(ctx context.Context, job Job) Result {
 	return Result{Status: status, Detail: "winget upgrade finished", Results: results, RebootRequired: rebootNeeded()}
 }
 
-func runPackage(ctx context.Context, job Job, download func(Job) ([]byte, error)) Result {
+func runPackage(ctx context.Context, job Job, download func(Job) ([]byte, error), stagingDir string) Result {
 	if job.Package == nil {
 		return Result{Status: "failed", Detail: "the job did not include a package"}
 	}
@@ -119,13 +124,19 @@ func runPackage(ctx context.Context, job Job, download func(Job) ([]byte, error)
 	if err := VerifySHA256(data, job.Package.SHA256); err != nil {
 		return Result{Status: "failed", Detail: err.Error()}
 	}
-	dir, err := os.MkdirTemp("", "portcrest-pkg-")
+	path, err := StageInstaller(stagingDir, job.Package.StoredName, data, job.Package.SHA256)
 	if err != nil {
 		return Result{Status: "failed", Detail: err.Error()}
 	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, job.Package.StoredName)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	defer os.Remove(path)
+	if err := ValidateInstallerPath(path, stagingDir, job.Package.StoredName); err != nil {
+		return Result{Status: "failed", Detail: err.Error()}
+	}
+	staged, err := os.ReadFile(path)
+	if err != nil {
+		return Result{Status: "failed", Detail: err.Error()}
+	}
+	if err := VerifySHA256(staged, job.Package.SHA256); err != nil {
 		return Result{Status: "failed", Detail: err.Error()}
 	}
 	name, args, err := packageExec(path, job.Package.Extension, job.Package.SilentArgs)
@@ -168,8 +179,8 @@ func packageExec(path, ext string, args []string) (string, []string, error) {
 	switch strings.ToLower(ext) {
 	case ".msi", "msi":
 		return "msiexec.exe", append([]string{"/i", path, "/qn"}, clean...), nil
-	case ".msix", "msix":
-		return path, clean, nil
+	case ".msix", "msix", ".msixbundle", "msixbundle":
+		return "powershell.exe", MsixArgs(path), nil
 	default:
 		return path, clean, nil
 	}

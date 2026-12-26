@@ -5,11 +5,12 @@ export const PATCH_INVENTORY_KIND = "patch-inventory";
 export const PATCH_PACKAGE_KIND = "patch-package";
 export const PATCH_JOB_KIND = "patch-job";
 export const PATCH_RESULT_KIND = "patch-job-result";
+export const PATCH_EXEC_KIND = "patch-job-exec";
 export const PATCH_SETTINGS_KIND = "patch-settings";
 
 export const WINGET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/;
-export const PACKAGE_EXT = new Set([".msi", ".exe", ".msix"]);
-export const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(msi|exe|msix)$/;
+export const PACKAGE_EXT = new Set([".msi", ".exe", ".msix", ".msixbundle"]);
+export const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(msi|exe|msix|msixbundle)$/;
 export const INSTALL_ARG = /^[A-Za-z0-9_./:=+@%-]{1,128}$/;
 const SHELL_NAMES = new Set(["cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh", "wscript", "cscript", "msiexec", "msiexec.exe"]);
 
@@ -74,7 +75,7 @@ export type PatchPackage = {
   name: string;
   originalName: string;
   storedName: string;
-  extension: ".msi" | ".exe" | ".msix";
+  extension: ".msi" | ".exe" | ".msix" | ".msixbundle";
   sha256: string;
   size: number;
   silentArgs: string[];
@@ -101,7 +102,7 @@ export type PatchJob = {
   packageId: string;
   target: PatchJobTarget;
   maintenance: MaintenanceWindow | null;
-  status: "queued" | "running" | "completed" | "failed";
+  status: "queued" | "running" | "completed" | "partial_failure" | "failed";
   createdAt: string;
   createdBy: string;
   ring: "Pilot" | "Broad" | "All" | "";
@@ -147,12 +148,13 @@ export function assertSafeInstallArgv(args: string[]): string[] {
   return out;
 }
 
-export function packageExtension(filename: string): ".msi" | ".exe" | ".msix" {
+export function packageExtension(filename: string): ".msi" | ".exe" | ".msix" | ".msixbundle" {
   const lower = String(filename || "").trim().toLowerCase();
   if (lower.endsWith(".msi")) return ".msi";
+  if (lower.endsWith(".msixbundle")) return ".msixbundle";
   if (lower.endsWith(".msix")) return ".msix";
   if (lower.endsWith(".exe")) return ".exe";
-  throw new Error("Upload an .msi, .exe, or .msix installer.");
+  throw new Error("Upload an .msi, .exe, .msix, or .msixbundle installer.");
 }
 
 export function packageFileName(id: string, extension: string): string {

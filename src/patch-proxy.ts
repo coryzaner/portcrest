@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { isBlockedAddress } from "./signatures.js";
 import { isIP } from "node:net";
 
@@ -54,8 +55,47 @@ export function validateUpstreamUrl(raw: string): URL {
   if (url.username || url.password) throw new Error("Installer URLs cannot include a username or password.");
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (!host || host === "localhost" || host.endsWith(".localhost")) throw new Error("That installer host is not allowed.");
-  if (isIP(host) && isBlockedAddress(host)) throw new Error("That installer address is not allowed.");
+  if (host === "metadata.google.internal" || host === "metadata.internal" || host.endsWith(".metadata.google.internal")) {
+    throw new Error("That installer host is not allowed.");
+  }
+  if (isIP(host) && isPrivatePatchAddress(host)) throw new Error("That installer address is not allowed.");
   url.hash = "";
+  return url;
+}
+
+export function isPrivatePatchAddress(raw: string): boolean {
+  const ip = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (isBlockedAddress(ip)) return true;
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split(".").map((part) => Number(part));
+    if (a === 10 || a === 127) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (isIP(ip) === 6 || ip.includes(":")) {
+    const compact = ip.replace(/^0+/, "");
+    if (ip === "::1" || ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:")) return true;
+    if (compact.startsWith("fc") || compact.startsWith("fd")) return true;
+  }
+  return false;
+}
+
+export async function assertPublicPatchUrl(
+  raw: string,
+  lookupImpl: (hostname: string) => Promise<Array<{ address: string }>> = async (hostname) => lookup(hostname, { all: true, verbatim: true }),
+): Promise<URL> {
+  const url = validateUpstreamUrl(raw);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) {
+    if (isPrivatePatchAddress(host)) throw new Error("That installer address is not allowed.");
+    return url;
+  }
+  const records = await lookupImpl(host);
+  if (!records.length || records.some((record) => isPrivatePatchAddress(record.address))) {
+    throw new Error("That installer host resolved to a blocked address.");
+  }
   return url;
 }
 
@@ -88,10 +128,11 @@ export async function fetchVendorInstaller(input: {
   proxyToken?: string;
   maxBytes: number;
 }): Promise<Buffer> {
-  const vendor = validateUpstreamUrl(input.vendorUrl);
+  const vendor = await assertPublicPatchUrl(input.vendorUrl);
   const headers: Record<string, string> = { accept: "application/octet-stream,*/*" };
   let target = vendor.href;
   if (input.proxyUrl) {
+    await assertPublicPatchUrl(validateProxyBase(input.proxyUrl));
     target = upstreamFetchUrl(input.proxyUrl, vendor.href);
     if (input.proxyToken) headers.authorization = `Bearer ${input.proxyToken}`;
   }
@@ -105,6 +146,7 @@ export async function fetchVendorInstaller(input: {
 }
 
 export async function testUpstreamProxy(proxyUrl: string, token = ""): Promise<{ ok: boolean; status: number; detail: string }> {
+  await assertPublicPatchUrl(validateProxyBase(proxyUrl));
   const health = upstreamHealthUrl(proxyUrl);
   const headers: Record<string, string> = {};
   if (token) headers.authorization = `Bearer ${token}`;

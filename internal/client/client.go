@@ -141,6 +141,7 @@ type PatchJob struct {
 	Package    json.RawMessage `json:"package"`
 	Signed     string          `json:"signed"`
 	Signature  string          `json:"signature"`
+	SigningKey string          `json:"signingKey"`
 }
 
 type Event struct {

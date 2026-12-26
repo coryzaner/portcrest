@@ -25,7 +25,7 @@ import {
 } from "../src/patches.js";
 import { cdnDownloadUrl, localPackagePath, patchMaxBytes, patchStorageStatus, putPackageBytes, signedR2Url } from "../src/patch-storage.js";
 import { memoryDemo } from "../src/store.js";
-import { Service } from "../src/service.js";
+import { Service, ServiceError } from "../src/service.js";
 import { completePolicy } from "../src/policy.js";
 
 const admin = { label: "Admin", kind: "person" as const, memberId: "admin", stage: "preview" as const, role: "admin" as const };
@@ -284,6 +284,56 @@ test("scan and patch jobs target rings and honor maintenance windows", () => {
   const events = store.listEvents("ten_lab").map((row) => row.type);
   assert.equal(events.includes("patch.job.created"), true);
   assert.throws(() => service.createPatchJob("ten_lab", { kind: "patch", mode: "winget", packageIds: ["bad id"], target: { kind: "endpoint", endpointId: "ep_lab_win" } }, admin), /package id/i);
+});
+
+test("fleet patch jobs stay open until every targeted endpoint reports", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const win = store.getEndpoint("ep_lab_win");
+  const jump = store.getEndpoint("ep_lab_jump");
+  const linux = store.getEndpoint("ep_lab_linux");
+  assert.ok(win && jump && linux);
+  const job = service.createPatchJob("ten_lab", {
+    kind: "scan",
+    target: { kind: "all" },
+  }, admin);
+  const first = service.pendingPatchJobs(win).find((item) => item.jobId === job.id);
+  const second = service.pendingPatchJobs(jump).find((item) => item.jobId === job.id);
+  assert.ok(first && second);
+  assert.equal(first.endpointId, win.id);
+  assert.equal(typeof first.signed, "string");
+  assert.equal(typeof first.signature, "string");
+  service.reportPatchJob(win, { jobId: job.id, status: "completed", detail: "scan a" });
+  assert.equal(service.patchJobs("ten_lab").find((item) => item.id === job.id)?.status, "running");
+  assert.equal(service.pendingPatchJobs(win).some((item) => item.jobId === job.id), false);
+  assert.equal(service.pendingPatchJobs(jump).some((item) => item.jobId === job.id), true);
+  assert.throws(() => service.reportPatchJob({ ...linux, id: "ep_not_targeted", tenantId: "ten_other" } as typeof linux, { jobId: job.id, status: "completed" }), (error: unknown) => error instanceof ServiceError && (error.status === 403 || error.status === 404));
+  const outsider = store.listEndpoints("ten_lab").find((row) => row.id !== win.id && row.id !== jump.id && row.id !== linux.id);
+  if (outsider) {
+    // keep going; all lab endpoints are targeted by kind=all
+  }
+  const otherTenant = store.listEndpoints(store.listTenants().find((row) => row.id !== "ten_lab")?.id || "").find(Boolean);
+  if (otherTenant) {
+    assert.throws(() => service.reportPatchJob(otherTenant, { jobId: job.id, status: "completed" }), (error: unknown) => error instanceof ServiceError && (error.status === 403 || error.status === 404));
+  }
+  service.reportPatchJob(jump, { jobId: job.id, status: "failed", detail: "scan b" });
+  service.reportPatchJob(linux, { jobId: job.id, status: "completed", detail: "scan c" });
+  const remaining = store.listEndpoints("ten_lab").filter((row) => !row.revokedAt && row.id !== win.id && row.id !== jump.id && row.id !== linux.id);
+  for (const endpoint of remaining) service.reportPatchJob(endpoint, { jobId: job.id, status: "completed", detail: "scan rest" });
+  assert.equal(service.patchJobs("ten_lab").find((item) => item.id === job.id)?.status, "partial_failure");
+});
+
+test("an untargeted endpoint cannot post patch job results", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const win = store.getEndpoint("ep_lab_win");
+  const linux = store.getEndpoint("ep_lab_linux");
+  assert.ok(win && linux);
+  const job = service.createPatchJob("ten_lab", { kind: "scan", target: { kind: "endpoint", endpointId: win.id } }, admin);
+  assert.equal(service.pendingPatchJobs(linux).some((item) => item.jobId === job.id), false);
+  assert.throws(() => service.reportPatchJob(linux, { jobId: job.id, status: "completed" }), (error: unknown) => error instanceof ServiceError && error.status === 403);
+  service.reportPatchJob(win, { jobId: job.id, status: "completed" });
+  assert.equal(service.patchJobs("ten_lab").find((item) => item.id === job.id)?.status, "completed");
 });
 
 test("package max upload size defaults to 512 MB", () => {

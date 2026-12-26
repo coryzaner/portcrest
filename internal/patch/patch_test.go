@@ -55,7 +55,7 @@ func TestVerifySHA256RejectsMismatchBeforeExecute(t *testing.T) {
 		DownloadURL      string   `json:"downloadUrl"`
 		DownloadVia      string   `json:"downloadVia"`
 	}{StoredName: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msi", SHA256: "0000000000000000000000000000000000000000000000000000000000000000", Extension: ".msi"}}
-	result := RunJob(nil, job, func(Job) ([]byte, error) { return data, nil })
+	result := RunJob(nil, job, func(Job) ([]byte, error) { return data, nil }, t.TempDir())
 	if result.Status != "failed" || result.Detail == "" {
 		t.Fatalf("result = %#v", result)
 	}
@@ -66,6 +66,57 @@ func TestParseWingetUpgrade(t *testing.T) {
 	rows := ParseWingetUpgrade(out)
 	if len(rows) != 1 || rows[0].ID != "Mozilla.Firefox" || rows[0].Available != "134.0" {
 		t.Fatalf("rows = %#v", rows)
+	}
+}
+
+func TestFilterOSUpdatesHonorsKBSelection(t *testing.T) {
+	updates := []OSUpdate{
+		{KB: "KB5000001", Title: "Critical Update KB5000001"},
+		{KB: "KB5000002", Title: "Important Update KB5000002"},
+		{KB: "", Title: "Preview KB5000003"},
+	}
+	all := FilterOSUpdates(updates, nil)
+	if len(all) != 3 {
+		t.Fatalf("empty filter should keep all updates, got %#v", all)
+	}
+	selected := FilterOSUpdates(updates, []string{"kb5000002", "KB5000003"})
+	if len(selected) != 2 || selected[0].KB != "KB5000002" || selected[1].Title != "Preview KB5000003" {
+		t.Fatalf("selected = %#v", selected)
+	}
+	if len(FilterOSUpdates(updates, []string{"KB5999999"})) != 0 {
+		t.Fatal("unmatched KBs must be excluded")
+	}
+}
+
+func TestMsixInstallUsesAddAppxPackage(t *testing.T) {
+	name, args, err := packageExec(`C:\ProgramData\PortCrest\staging\aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msix`, ".msix", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "powershell.exe" {
+		t.Fatalf("name = %s", name)
+	}
+	if len(args) < 6 || args[0] != "-NoProfile" || args[3] != "Add-AppxPackage" || args[4] != "-LiteralPath" {
+		t.Fatalf("args = %#v", args)
+	}
+	bundle, bundleArgs, err := packageExec(`C:\ProgramData\PortCrest\staging\aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msixbundle`, ".msixbundle", nil)
+	if err != nil || bundle != "powershell.exe" || bundleArgs[3] != "Add-AppxPackage" {
+		t.Fatalf("bundle exec = %s %#v %v", bundle, bundleArgs, err)
+	}
+}
+
+func TestStageInstallerVerifiesHashInPrivateDir(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("installer-bytes")
+	path, err := StageInstaller(dir, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msi", data, SHA256Hex(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateInstallerPath(path, dir, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msi"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageInstaller(dir, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.msi", data, "0000000000000000000000000000000000000000000000000000000000000000"); err == nil {
+		t.Fatal("hash mismatch must be rejected")
 	}
 }
 

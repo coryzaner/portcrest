@@ -25,8 +25,14 @@ var (
 const (
 	clsctxAll           = 0x17
 	coinitApartment     = 0x2
-	dispatchMethod      = 1
-	dispatchPropertyGet = 2
+	dispatchMethod       = 1
+	dispatchPropertyGet  = 2
+	dispatchPropertyPut  = 4
+	dispatchPropertyPutRef = 8
+)
+
+var (
+	clsidUpdateColl = windows.GUID{Data1: 0x13639463, Data2: 0x00DB, Data3: 0x4646, Data4: [8]byte{0x80, 0x3D, 0x52, 0x80, 0x26, 0x14, 0x0D, 0x88}}
 )
 
 var (
@@ -57,26 +63,23 @@ func collectOSUpdates() ([]OSUpdate, bool) {
 }
 
 func InstallOSUpdates(kbs []string) ([]map[string]any, bool, error) {
-	wanted := map[string]bool{}
-	for _, kb := range kbs {
-		wanted[strings.ToUpper(strings.TrimSpace(kb))] = true
-	}
 	updates, _, err := searchUpdates()
 	if err != nil {
 		return nil, false, err
 	}
+	selected := FilterOSUpdates(updates, kbs)
 	var results []map[string]any
 	reboot := false
-	for _, update := range updates {
-		if len(wanted) > 0 && !wanted[strings.ToUpper(update.KB)] {
-			continue
-		}
+	for _, update := range selected {
 		results = append(results, map[string]any{"kb": update.KB, "title": update.Title, "result": "queued"})
 		if update.RebootRequired {
 			reboot = true
 		}
 	}
-	installed, installReboot, installErr := installPending(wanted)
+	if len(selected) == 0 {
+		return results, rebootPending(), nil
+	}
+	installed, installReboot, installErr := installSelected(kbs)
 	if installErr != nil {
 		return results, reboot, installErr
 	}
@@ -135,17 +138,79 @@ func searchUpdates() ([]OSUpdate, bool, error) {
 	return out, reboot, nil
 }
 
-func installPending(wanted map[string]bool) ([]map[string]any, bool, error) {
+func installSelected(kbs []string) ([]map[string]any, bool, error) {
 	session, err := createUpdateSession()
 	if err != nil {
 		return nil, false, err
 	}
 	defer release(session)
+	searcher, err := callObject(session, "CreateUpdateSearcher")
+	if err != nil {
+		return nil, false, err
+	}
+	defer release(searcher)
+	found, err := callObjectArg(searcher, "Search", "IsInstalled=0 and Type='Software'")
+	if err != nil {
+		return nil, false, err
+	}
+	defer release(found)
+	available, err := getObject(found, "Updates")
+	if err != nil {
+		return nil, false, err
+	}
+	defer release(available)
+	coll, err := createUpdateColl()
+	if err != nil {
+		return nil, false, err
+	}
+	defer release(coll)
+	count := getInt(available, "Count")
+	var approved []string
+	for i := 0; i < count && i < 500; i++ {
+		item, err := callIndex(available, i)
+		if err != nil || item == nil {
+			continue
+		}
+		title := getString(item, "Title")
+		kb := kbFromTitle(title)
+		keep := len(kbs) == 0
+		for _, want := range kbs {
+			if NormalizeKB(want) == NormalizeKB(kb) {
+				keep = true
+				break
+			}
+		}
+		if keep {
+			if err := callAdd(coll, item); err != nil {
+				release(item)
+				return nil, false, err
+			}
+			approved = append(approved, kb)
+		}
+		release(item)
+	}
+	if getInt(coll, "Count") == 0 {
+		return []map[string]any{{"result": "none", "approved": approved}}, false, nil
+	}
+	downloader, err := callObject(session, "CreateUpdateDownloader")
+	if err != nil {
+		return nil, false, err
+	}
+	defer release(downloader)
+	if err := putObject(downloader, "Updates", coll); err != nil {
+		return nil, false, err
+	}
+	if _, err := callObject(downloader, "Download"); err != nil {
+		return nil, false, err
+	}
 	installer, err := callObject(session, "CreateUpdateInstaller")
 	if err != nil {
 		return nil, false, err
 	}
 	defer release(installer)
+	if err := putObject(installer, "Updates", coll); err != nil {
+		return nil, false, err
+	}
 	result, err := callObject(installer, "Install")
 	if err != nil {
 		return nil, false, err
@@ -153,7 +218,44 @@ func installPending(wanted map[string]bool) ([]map[string]any, bool, error) {
 	defer release(result)
 	code := getInt(result, "ResultCode")
 	reboot := getBool(result, "RebootRequired")
-	return []map[string]any{{"resultCode": code, "rebootRequired": reboot, "approved": keys(wanted)}}, reboot, nil
+	return []map[string]any{{"resultCode": code, "rebootRequired": reboot, "approved": approved}}, reboot, nil
+}
+
+func createUpdateColl() (*iDispatch, error) {
+	var disp *iDispatch
+	hr, _, _ := procCoCreate.Call(uintptr(unsafe.Pointer(&clsidUpdateColl)), 0, clsctxAll, uintptr(unsafe.Pointer(&iidIDispatch)), uintptr(unsafe.Pointer(&disp)))
+	if hr != 0 || disp == nil {
+		return nil, fmt.Errorf("windows update collection is unavailable")
+	}
+	return disp, nil
+}
+
+func callAdd(coll, item *iDispatch) error {
+	id, err := dispid(coll, "Add")
+	if err != nil {
+		return err
+	}
+	arg := variantDispatch(item)
+	var result variant
+	if invoke(coll, id, dispatchMethod, []variant{arg}, &result) != 0 {
+		return fmt.Errorf("windows update collection add failed")
+	}
+	return nil
+}
+
+func putObject(disp *iDispatch, name string, value *iDispatch) error {
+	id, err := dispid(disp, name)
+	if err != nil {
+		return err
+	}
+	arg := variantDispatch(value)
+	var result variant
+	if invokeNamed(disp, id, dispatchPropertyPut, []variant{arg}, &result, true) != 0 {
+		if invokeNamed(disp, id, dispatchPropertyPutRef, []variant{arg}, &result, true) != 0 {
+			return fmt.Errorf("windows update property %s could not be set", name)
+		}
+	}
+	return nil
 }
 
 func keys(wanted map[string]bool) []string {
@@ -247,7 +349,7 @@ func callObjectArg(disp *iDispatch, name, arg string) (*iDispatch, error) {
 	value := variantBSTR(arg)
 	var result variant
 	hr := invoke(disp, id, dispatchMethod, []variant{value}, &result)
-	sysFree(value.bstrVal)
+	sysFree(value.ptr())
 	if hr != 0 {
 		return nil, fmt.Errorf("windows update call %s failed", name)
 	}
@@ -288,7 +390,7 @@ func getInt(disp *iDispatch, name string) int {
 	if invoke(disp, id, dispatchPropertyGet, nil, &result) != 0 {
 		return 0
 	}
-	return int(result.lVal)
+	return int(*(*int32)(unsafe.Pointer(&result.data[0])))
 }
 
 func getBool(disp *iDispatch, name string) bool {
@@ -300,7 +402,7 @@ func callIndex(disp *iDispatch, index int) (*iDispatch, error) {
 	if err != nil {
 		return nil, err
 	}
-	arg := variant{vt: 3, lVal: int32(index)}
+	arg := variantI4(index)
 	var result variant
 	hr := invoke(disp, id, dispatchPropertyGet, []variant{arg}, &result)
 	if hr != 0 {
@@ -314,35 +416,56 @@ type variant struct {
 	reserved1 uint16
 	reserved2 uint16
 	reserved3 uint16
-	lVal      int32
-	pad       int32
-	bstrVal   uintptr
+	data      [2]uintptr
 }
 
+func (v variant) ptr() uintptr { return v.data[0] }
+
 func (v variant) dispatch() *iDispatch {
-	if v.bstrVal == 0 {
-		return (*iDispatch)(unsafe.Pointer(uintptr(v.lVal)))
+	if v.ptr() == 0 {
+		return nil
 	}
-	return (*iDispatch)(unsafe.Pointer(v.bstrVal))
+	return (*iDispatch)(unsafe.Pointer(v.ptr()))
 }
 
 func (v variant) string() string {
-	if v.bstrVal == 0 {
+	if v.ptr() == 0 {
 		return ""
 	}
-	n, _, _ := procSysLen.Call(v.bstrVal)
+	n, _, _ := procSysLen.Call(v.ptr())
 	if n == 0 {
 		return ""
 	}
-	buf := unsafe.Slice((*uint16)(unsafe.Pointer(v.bstrVal)), n)
+	buf := unsafe.Slice((*uint16)(unsafe.Pointer(v.ptr())), n)
 	return windows.UTF16ToString(buf)
 }
 
 func variantBSTR(value string) variant {
-	return variant{vt: 8, bstrVal: sysAlloc(value)}
+	var out variant
+	out.vt = 8
+	out.data[0] = sysAlloc(value)
+	return out
+}
+
+func variantI4(value int) variant {
+	var out variant
+	out.vt = 3
+	*(*int32)(unsafe.Pointer(&out.data[0])) = int32(value)
+	return out
+}
+
+func variantDispatch(value *iDispatch) variant {
+	var out variant
+	out.vt = 9
+	out.data[0] = uintptr(unsafe.Pointer(value))
+	return out
 }
 
 func invoke(disp *iDispatch, id int32, flags uint16, args []variant, result *variant) uintptr {
+	return invokeNamed(disp, id, flags, args, result, false)
+}
+
+func invokeNamed(disp *iDispatch, id int32, flags uint16, args []variant, result *variant, propertyPut bool) uintptr {
 	params := dispParams{}
 	if len(args) > 0 {
 		// IDispatch expects arguments in reverse order.
@@ -352,6 +475,11 @@ func invoke(disp *iDispatch, id int32, flags uint16, args []variant, result *var
 		}
 		params.rgvarg = uintptr(unsafe.Pointer(&rev[0]))
 		params.cArgs = uint32(len(args))
+	}
+	if propertyPut {
+		named := int32(-3) // DISPID_PROPERTYPUT
+		params.rgdispidNamedArgs = uintptr(unsafe.Pointer(&named))
+		params.cNamedArgs = 1
 	}
 	hr, _, _ := syscall.SyscallN(disp.vtbl.invoke, uintptr(unsafe.Pointer(disp)), uintptr(id), uintptr(unsafe.Pointer(&iidIDispatch)), 0x0400, uintptr(flags), uintptr(unsafe.Pointer(&params)), uintptr(unsafe.Pointer(result)), 0, 0)
 	return hr
