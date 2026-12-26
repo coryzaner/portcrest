@@ -21,6 +21,7 @@ export const PAGE_NAMES: Record<string, string> = {
   "/integrations": "Connectors",
   "/setup": "Enrollment",
   "/settings": "Settings",
+  "/access-control": "Access / Roles",
   "/reports/coverage": "Coverage",
   "/reports/device-types": "Device types",
   "/executive": "Executive Summary",

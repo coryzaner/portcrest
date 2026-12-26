@@ -101,7 +101,7 @@ export type Membership = {
   id: string;
   tenantId: string;
   memberId: string;
-  role: "admin" | "approver" | "auditor" | "manager" | "requester";
+  role: "admin" | "approver" | "auditor" | "manager" | "requester" | "viewer" | "operator";
 };
 
 export type StoredPolicy = {
@@ -479,6 +479,12 @@ export async function openSqlite(dir: string): Promise<Store> {
     CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, tenant_id TEXT, member_id TEXT, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS policy_versions (id TEXT PRIMARY KEY, tenant_id TEXT, policy_id TEXT, version INTEGER, actor TEXT, change_summary TEXT, created_at TEXT, snapshot TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS policy_versions_tenant_policy_version ON policy_versions (tenant_id, policy_id, version);
+    CREATE TABLE IF NOT EXISTS role_assignments (id TEXT PRIMARY KEY, tenant_id TEXT, member_id TEXT, role TEXT, json TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS role_assignments_tenant_member ON role_assignments (tenant_id, member_id);
+    CREATE TABLE IF NOT EXISTS notification_channels (id TEXT PRIMARY KEY, tenant_id TEXT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS notification_deliveries (id TEXT PRIMARY KEY, tenant_id TEXT, json TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS records_tenant_kind ON records (tenant_id, kind);
     CREATE UNIQUE INDEX IF NOT EXISTS events_tenant_seq_uq ON events (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS events_tenant_seq ON events (tenant_id, seq);
@@ -670,8 +676,34 @@ class SqliteStore implements Store {
     const existing = this.db.prepare("SELECT tenant_id FROM records WHERE id = ?").get(row.id) as { tenant_id: string } | undefined;
     if (existing && existing.tenant_id !== row.tenantId) throw new RecordConflict();
     this.db.prepare("INSERT INTO records (id, tenant_id, kind, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, json = excluded.json WHERE records.tenant_id = excluded.tenant_id").run(row.id, row.tenantId, row.kind, JSON.stringify(row.json));
+    this.syncGovernanceTable(row);
   }
-  deleteRecord(id: string) { this.db.prepare("DELETE FROM records WHERE id = ?").run(id); }
+  deleteRecord(id: string) {
+    this.db.prepare("DELETE FROM records WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM policy_versions WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM role_assignments WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM notification_channels WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM notification_deliveries WHERE id = ?").run(id);
+  }
+  private syncGovernanceTable(row: JsonRecord) {
+    const json = row.json as Record<string, unknown>;
+    if (row.kind === "policy-version") {
+      this.db.prepare("INSERT INTO policy_versions (id, tenant_id, policy_id, version, actor, change_summary, created_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").run(
+        row.id, row.tenantId, String(json.policyId || ""), Number(json.version) || 0, String(json.actor || ""), String(json.changeSummary || ""), String(json.createdAt || ""), JSON.stringify(json.snapshot || {}),
+      );
+    }
+    if (row.kind === "role-assignment") {
+      this.db.prepare("INSERT INTO role_assignments (id, tenant_id, member_id, role, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET role = excluded.role, json = excluded.json").run(
+        row.id, row.tenantId, String(json.memberId || ""), String(json.role || ""), JSON.stringify(row.json),
+      );
+    }
+    if (row.kind === "notify-channel") {
+      this.db.prepare("INSERT INTO notification_channels (id, tenant_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(row.id, row.tenantId, JSON.stringify(row.json));
+    }
+    if (row.kind === "notify-delivery") {
+      this.db.prepare("INSERT INTO notification_deliveries (id, tenant_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json").run(row.id, row.tenantId, JSON.stringify(row.json));
+    }
+  }
 }
 
 function readRecord(row: { id: string; tenant_id: string; kind: string; json: string }): JsonRecord {

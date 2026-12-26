@@ -220,12 +220,48 @@ class PostgresStore implements Store {
     if (existing && existing.tenant_id !== row.tenantId) throw new RecordConflict();
     this.db.query("INSERT INTO records (id, tenant_id, kind, json) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, json = excluded.json WHERE records.tenant_id = excluded.tenant_id", [row.id, row.tenantId, row.kind, JSON.stringify(row.json)]);
     this.syncPatchTable(row);
+    this.syncGovernanceTable(row);
   }
   deleteRecord(id: string) {
     this.db.query("DELETE FROM records WHERE id = $1", [id]);
     this.db.query("DELETE FROM patch_inventory WHERE endpoint_id = $1 OR ('patchinv_' || endpoint_id) = $1", [id.replace(/^patchinv_/, "")]);
     this.db.query("DELETE FROM patch_packages WHERE id = $1", [id]);
     this.db.query("DELETE FROM patch_jobs WHERE id = $1", [id]);
+    this.db.query("DELETE FROM policy_versions WHERE id = $1", [id]);
+    this.db.query("DELETE FROM role_assignments WHERE id = $1", [id]);
+    this.db.query("DELETE FROM notification_channels WHERE id = $1", [id]);
+    this.db.query("DELETE FROM notification_deliveries WHERE id = $1", [id]);
+  }
+  private syncGovernanceTable(row: JsonRecord) {
+    const json = row.json as Record<string, unknown>;
+    if (row.kind === "policy-version") {
+      this.db.query(
+        `INSERT INTO policy_versions (id, tenant_id, policy_id, version, actor, change_summary, created_at, snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [row.id, row.tenantId, String(json.policyId || ""), Number(json.version) || 0, String(json.actor || ""), String(json.changeSummary || ""), String(json.createdAt || ""), JSON.stringify(json.snapshot || {})],
+      );
+    }
+    if (row.kind === "role-assignment") {
+      this.db.query(
+        `INSERT INTO role_assignments (id, tenant_id, member_id, role, json)
+         VALUES ($1, $2, $3, $4, $5::jsonb)
+         ON CONFLICT (id) DO UPDATE SET role = excluded.role, json = excluded.json`,
+        [row.id, row.tenantId, String(json.memberId || ""), String(json.role || ""), JSON.stringify(row.json)],
+      );
+    }
+    if (row.kind === "notify-channel") {
+      this.db.query(
+        "INSERT INTO notification_channels (id, tenant_id, json) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO UPDATE SET json = excluded.json",
+        [row.id, row.tenantId, JSON.stringify(row.json)],
+      );
+    }
+    if (row.kind === "notify-delivery") {
+      this.db.query(
+        "INSERT INTO notification_deliveries (id, tenant_id, json) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO UPDATE SET json = excluded.json",
+        [row.id, row.tenantId, JSON.stringify(row.json)],
+      );
+    }
   }
   private syncPatchTable(row: JsonRecord) {
     const json = row.json as Record<string, unknown>;

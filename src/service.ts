@@ -4,6 +4,17 @@ import { buildEvidencePack } from "./evidence.js";
 import { executiveSummary } from "./executive.js";
 import { investigationCsv } from "./investigations.js";
 import { slackBlocks, teamsCard } from "./notify.js";
+import { diffPolicies, POLICY_VERSION_KIND, publicVersion, versionRecordId, type PolicyVersionRecord } from "./policy-history.js";
+import {
+  assignmentId, getAssignment, hasPermission, isBuiltinRole, listAssignments, membershipRoleFor, missingPermissionMessage,
+  normalizeScope, publicAssignment, resolveAccess, ROLE_ASSIGNMENT_KIND, type BuiltinRole, type Permission, type RoleAssignment,
+} from "./rbac.js";
+import {
+  channelKind, deliverChannel, isNotifyEvent, keepSecret, NOTIFY_CHANNEL_KIND, NOTIFY_DELIVERY_KIND, NOTIFY_EVENTS,
+  publicChannel, type NotifyChannel, type NotifyEvent, type NotifyPayload, type NotifyTransport,
+} from "./notifications.js";
+import { validateWebhookUrl } from "./webhook-guard.js";
+import { createLimiter } from "./limit.js";
 import { effectiveAccess } from "./posture.js";
 import { allowedTenants, type ConsoleRole } from "./auth.js";
 import { GENESIS, seal, type ChainBody, type VerifyResult } from "./chain.js";
@@ -101,6 +112,12 @@ type ExceptionInput = {
 };
 
 const AGENT_TOKEN_MS = 12 * 3600 * 1000;
+const notifyTestLimiter = createLimiter(5, 60_000);
+let notifyTransport: NotifyTransport | null = null;
+
+export function setNotifyTransport(transport: NotifyTransport | null) {
+  notifyTransport = transport;
+}
 
 const clip = (value: string, max: number) => (value || "").trim().slice(0, max);
 
@@ -120,9 +137,10 @@ export class Service {
     const tenant: Tenant = { id: newId("ten"), name: clean, createdAt: nowIso(), entraTenantId: "", adBaseDn: "", setupDismissed: false };
     this.store.insertTenant(tenant);
     const document = emptyPolicy();
-    this.store.insertPolicy({
+    const baseline = {
       id: newId("pol"), tenantId: tenant.id, name: "Office baseline", priority: 100, version: 1, updatedAt: nowIso(), document,
-    });
+    };
+    this.writePolicy(baseline, actor.label, "Created the office baseline", true);
     if (actor.memberId) this.store.insertMembership({ id: newId("mem"), tenantId: tenant.id, memberId: actor.memberId, role: "admin" });
     this.audit(tenant.id, "", "policy.updated", "allow", actor.label, "Created the office baseline", {}, deviceBlank());
     return tenant;
@@ -365,8 +383,9 @@ export class Service {
     }
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Updated ${policy.name}`);
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Updated ${policy.name}`, {}, deviceBlank());
+    this.emitNotify(tenantId, "policy.updated", `Updated ${policy.name}`, { policyId: policy.id, version: policy.version });
     if (input.document) this.noteExceptionChanges(tenantId, beforeExceptions, policy.document.exceptions, actor.label);
     return policy;
   }
@@ -390,8 +409,9 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Applied the template “${template.name}” to ${policy.name}`);
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Applied the template “${template.name}” to ${policy.name}`, {}, deviceBlank());
+    this.emitNotify(tenantId, "policy.updated", `Applied a template to ${policy.name}`, { policyId: policy.id, version: policy.version });
     return policy;
   }
 
@@ -418,7 +438,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Added ${rule.comment || "a device"} to ${policy.name}`);
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Added ${rule.comment || "a device"} to ${policy.name}`, { ruleId: rule.id }, {
       vendorId: rule.vendorId, productId: rule.productId, serial: rule.serial, class: rule.class, name: rule.comment,
     });
@@ -431,7 +451,7 @@ export class Service {
     policy.document = { ...policy.document, usb: { ...policy.document.usb, rules: policy.document.usb.rules.filter((rule) => rule.id !== ruleId) } };
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, "Removed a device from the policy");
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, "Removed a device from the policy", { ruleId }, deviceBlank());
     return policy;
   }
@@ -528,8 +548,9 @@ export class Service {
     const row: StoredPolicy = {
       id: newId("pol"), tenantId, name: clip(name, 80) || "Group policy", priority, version: 1, updatedAt: nowIso(), document,
     };
-    this.store.insertPolicy(row);
+    this.writePolicy(row, actor.label, `Created ${row.name}`, true);
     this.audit(tenantId, "", "policy.updated", "allow", actor.label, `Created ${row.name}`, {}, deviceBlank());
+    this.emitNotify(tenantId, "policy.updated", `Created ${row.name}`, { policyId: row.id, version: row.version });
     return row;
   }
 
@@ -890,6 +911,7 @@ export class Service {
     grant.approver = actor.label;
     this.store.updateGrant(grant);
     this.audit(tenantId, grant.endpointId, "jit.denied", "block", actor.label, grant.reason, { grantId: grant.id }, grantDevice(grant));
+    this.emitNotify(tenantId, "exception.denied", "USB access request denied", { grantId: grant.id });
     return publicGrant(grant);
   }
 
@@ -1326,6 +1348,7 @@ export class Service {
     this.store.insertGrant(grant);
     this.audit(endpoint.tenantId, endpoint.id, "jit.requested", "pending", subjectUpn || endpoint.hostname, reason, { grantId: grant.id }, grantDevice(grant));
     this.audit(endpoint.tenantId, endpoint.id, "jit.routed", "pending", grant.managerUpn || "security", grant.routeNote || grant.approvalRoute || "security", { grantId: grant.id }, grantDevice(grant));
+    this.emitNotify(endpoint.tenantId, "exception.requested", `USB access requested on ${endpoint.hostname}`, { grantId: grant.id, requester: grant.subjectUpn || grant.requestedBy || "" });
     return publicGrant(grant);
   }
 
@@ -1348,6 +1371,7 @@ export class Service {
     endpoint.syncRequestedAt = nowIso();
     this.store.updateEndpoint(endpoint);
     this.audit(endpoint.tenantId, endpoint.id, "jit.ended", "block", endpoint.hostname, "Temporary access ended early", { grantId: grant.id }, grantDevice(grant));
+    this.emitNotify(endpoint.tenantId, "exception.ended", "Temporary access ended early", { grantId: grant.id });
     return publicGrant(grant);
   }
 
@@ -1419,6 +1443,7 @@ export class Service {
     });
     this.store.updateGrant(grant);
     this.audit(grant.tenantId, grant.endpointId, "jit.approved", "allow", actor, `Approved for ${minutes} minutes`, { grantId: grant.id }, grantDevice(grant));
+    this.emitNotify(grant.tenantId, "exception.approved", `Approved USB access for ${minutes} minutes`, { grantId: grant.id });
     return { ...publicGrant(grant), code: grant.code };
   }
 
@@ -1427,7 +1452,7 @@ export class Service {
   }
 
   private assertNotAuditor(actor: Actor) {
-    if (actor.role === "auditor" || actor.role === "requester") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+    if (actor.role === "auditor" || actor.role === "requester" || actor.role === "viewer") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
   }
 
   private assertAdmin(actor: Actor) {
@@ -1437,7 +1462,7 @@ export class Service {
 
   private assertPatchOperator(actor: Actor) {
     this.assertNotAuditor(actor);
-    if (actor.role && actor.role !== "admin" && actor.role !== "approver") {
+    if (actor.role && actor.role !== "admin" && actor.role !== "approver" && actor.role !== "operator") {
       throw new ServiceError(403, "Only an administrator or operator can import or deploy catalog packages.");
     }
   }
@@ -1524,8 +1549,9 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `${row.kind} exception: ${row.reason}`);
     this.audit(tenantId, row.endpointId, "exception.created", row.access === "deny" ? "block" : "allow", actor.label, `${row.kind} exception: ${row.reason}`, { ruleId: row.id }, exceptionDevice(row));
+    this.emitNotify(tenantId, "exception.requested", `${row.kind} exception requested`, { exceptionId: row.id, policyId });
     if (row.scanExempt) this.audit(tenantId, row.endpointId, "exception.scan_exempt", "allow", actor.label, `Scan exempt: ${row.reason}`, { ruleId: row.id }, exceptionDevice(row));
     return { policy, already: false };
   }
@@ -1538,7 +1564,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, removed ? `Removed ${removed.kind} exception` : "Removed an exception");
     if (removed) this.audit(tenantId, removed.endpointId, "exception.removed", "block", actor.label, `Removed ${removed.kind} exception: ${removed.reason}`, { ruleId: removed.id }, exceptionDevice(removed));
     return policy;
   }
@@ -1655,6 +1681,7 @@ export class Service {
     this.requireTenant(tenantId);
     const policy = this.store.getPolicy(policyId);
     if (!policy || policy.tenantId !== tenantId) throw new ServiceError(404, "That policy was not found.");
+    this.ensurePolicyVersion(policy);
     return policy;
   }
 
@@ -1705,6 +1732,7 @@ export class Service {
         grant.code = "";
         this.store.updateGrant(grant);
         this.audit(tenantId, grant.endpointId, "jit.expired", "block", "system", "Temporary access ended", { grantId: grant.id }, grantDevice(grant));
+        this.emitNotify(tenantId, "exception.ended", "Temporary access expired", { grantId: grant.id });
       }
     }
   }
@@ -1721,7 +1749,9 @@ export class Service {
       }
       if (changed) {
         policy.document = document;
-        this.store.updatePolicy(policy);
+        policy.version += 1;
+        policy.updatedAt = nowIso();
+        this.writePolicy(policy, "system", "Noted expired exceptions");
       }
     }
   }
@@ -1862,7 +1892,7 @@ export class Service {
         policy.document = document;
         policy.version += 1;
         policy.updatedAt = nowIso();
-        this.store.updatePolicy(policy);
+        this.writePolicy(policy, "system", "Applied an access review change");
       }
     }
     for (const grantId of plan.expireGrantIds) {
@@ -1964,8 +1994,9 @@ export class Service {
     policy.archived = true;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Archived ${policy.name}`);
     this.audit(tenantId, "", "policy.archived", "allow", actor.label, `Archived ${policy.name}`, {}, deviceBlank());
+    this.emitNotify(tenantId, "policy.updated", `Archived ${policy.name}`, { policyId: policy.id, version: policy.version });
     return policy;
   }
 
@@ -2352,13 +2383,19 @@ export class Service {
   private async flushNotifications(tenantId: string) {
     const url = process.env.USBC_APPROVAL_WEBHOOK_URL || "";
     if (!url) return;
+    try {
+      const { assertPublicWebhookUrl } = await import("./webhook-guard.js");
+      await assertPublicWebhookUrl(url);
+    } catch {
+      return;
+    }
     for (const row of this.store.listRecords(tenantId, "approval-notify")) {
       const job = row.json as { state?: string; attempt?: number; nextAt?: string; teams?: unknown; slack?: unknown };
       if (!job || job.state === "sent" || job.state === "dead") continue;
       if (Date.parse(job.nextAt || "") > Date.now()) continue;
       let ok = false;
       try {
-        const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ teams: job.teams, slack: job.slack }), signal: AbortSignal.timeout(5000) });
+        const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ teams: job.teams, slack: job.slack }), redirect: "error", signal: AbortSignal.timeout(5000) });
         ok = response.ok;
       } catch {
         ok = false;
@@ -2537,7 +2574,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Scan exception ${row.kind}`);
     this.audit(tenantId, "", "scan.exception.created", "allow", actor.label, `Scan exception ${row.kind} for ${row.owner}: ${row.reason}`, { ruleId: row.id }, { vendorId: "", productId: "", serial: row.serial, class: "storage", name: row.kind });
     return row;
   }
@@ -2552,7 +2589,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Removed scan exception ${removed.kind}`);
     this.audit(tenantId, "", "scan.exception.removed", "block", actor.label, `Removed scan exception ${removed.kind}: ${removed.reason}`, { ruleId: removed.id }, { vendorId: "", productId: "", serial: removed.serial, class: "storage", name: removed.kind });
     return policy;
   }
@@ -2593,7 +2630,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Revoked unused USB permission for ${input.name}`);
     this.audit(tenantId, "", "policy.updated", "block", actor.label, `Revoked unused USB permission for ${input.name}`, {}, deviceBlank());
     return policy;
   }
@@ -2753,7 +2790,7 @@ export class Service {
     policy.document = document;
     policy.version += 1;
     policy.updatedAt = nowIso();
-    this.store.updatePolicy(policy);
+    this.writePolicy(policy, actor.label, `Updated DLP on ${policy.name}`);
     this.audit(tenantId, "", "dlp.policy.updated", document.dlp.enabled ? "block" : "audit", actor.label, `DLP ${document.dlp.enabled ? "enabled" : "disabled"} on ${policy.name} with ${document.dlp.rules.length} rules`, {}, deviceBlank());
     return policy;
   }
@@ -2798,7 +2835,7 @@ export class Service {
       const document = completePolicy(policy.document);
       document.removable.requireEncryption = true;
       policy.document = document;
-      this.store.updatePolicy(policy);
+      this.writePolicy(policy, actor.label, "Required encryption for removable storage");
     }
     return { preview, policy: added.policy, scanExceptionId };
   }
@@ -3625,6 +3662,263 @@ export class Service {
     const members = settings.rings[ring] || [];
     if (members.length === 0) return ring === "Pilot" ? endpoint.hostname.toLowerCase().includes("pilot") || endpoint.sample : true;
     return members.includes(endpoint.id) || members.includes(endpoint.hostname);
+  }
+
+  accessFor(tenantId: string, actor: { memberId: string; role?: string; email?: string }) {
+    this.requireTenant(tenantId);
+    return resolveAccess(this.store, actor, tenantId);
+  }
+
+  requirePermission(tenantId: string, actor: Actor, permission: Permission) {
+    const access = this.accessFor(tenantId, actor);
+    if (!hasPermission(access, permission)) throw new ServiceError(403, missingPermissionMessage(permission));
+    return access;
+  }
+
+  listPolicyVersions(tenantId: string, policyId: string) {
+    this.requireTenant(tenantId);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    this.ensurePolicyVersion(policy);
+    return this.policyVersions(tenantId, policyId).map(publicVersion);
+  }
+
+  comparePolicyVersions(tenantId: string, policyId: string, fromVersion: number, toVersion: number) {
+    this.requireTenant(tenantId);
+    const policy = this.ownedPolicy(tenantId, policyId);
+    this.ensurePolicyVersion(policy);
+    const from = this.policyVersion(tenantId, policyId, fromVersion);
+    const to = this.policyVersion(tenantId, policyId, toVersion);
+    if (!from || !to) throw new ServiceError(404, "That policy version was not found.");
+    return diffPolicies(from.snapshot, to.snapshot, from.version, to.version);
+  }
+
+  rollbackPolicy(tenantId: string, policyId: string, version: number, actor: Actor, reason = "") {
+    this.assertNotAuditor(actor);
+    this.requirePermission(tenantId, actor, "policy:write");
+    const policy = this.ownedPolicy(tenantId, policyId);
+    this.ensurePolicyVersion(policy);
+    const target = this.policyVersion(tenantId, policyId, version);
+    if (!target) throw new ServiceError(404, "That policy version was not found.");
+    if (target.version === policy.version) throw new ServiceError(400, "That version is already the current policy.");
+    const restored = structuredClone(target.snapshot);
+    policy.name = restored.name;
+    policy.priority = restored.priority;
+    policy.document = completePolicy(restored.document);
+    policy.archived = restored.archived;
+    policy.version += 1;
+    policy.updatedAt = nowIso();
+    const summary = clip(reason, 200) || `Rolled back to version ${target.version}`;
+    this.writePolicy(policy, actor.label, summary);
+    this.audit(tenantId, "", "policy.rolled_back", "allow", actor.label, `${summary} on ${policy.name}`, {}, deviceBlank());
+    this.emitNotify(tenantId, "policy.rolled_back", `${policy.name} rolled back to version ${target.version}`, { policyId: policy.id, fromVersion: target.version, version: policy.version });
+    return policy;
+  }
+
+  importPolicy(tenantId: string, policyId: string, input: { name?: string; document?: PolicyDocument; priority?: number }, actor: Actor) {
+    this.requirePermission(tenantId, actor, "policy:write");
+    const saved = this.savePolicy(tenantId, policyId, input, actor);
+    this.audit(tenantId, "", "policy.imported", "allow", actor.label, `Imported ${saved.name}`, {}, deviceBlank());
+    return saved;
+  }
+
+  listRoleAssignments(tenantId: string) {
+    this.requireTenant(tenantId);
+    const assignments = listAssignments(this.store, tenantId).map(publicAssignment);
+    return {
+      roles: ["viewer", "approver", "operator", "admin"],
+      permissions: ["policy:read", "policy:write", "approvals:decide", "endpoints:manage", "patches:manage", "webhooks:manage", "audit:read", "rbac:manage"],
+      assignments,
+    };
+  }
+
+  saveRoleAssignment(tenantId: string, input: Record<string, unknown>, actor: Actor) {
+    this.requirePermission(tenantId, actor, "rbac:manage");
+    const memberId = clip(String(input.memberId || ""), 120);
+    const email = clip(String(input.email || ""), 180);
+    const role = String(input.role || "");
+    if (!memberId) throw new ServiceError(400, "Choose a person to assign.");
+    if (!isBuiltinRole(role)) throw new ServiceError(400, "Choose viewer, approver, operator, or admin.");
+    const existing = getAssignment(this.store, tenantId, memberId);
+    const now = nowIso();
+    const row: RoleAssignment = {
+      id: existing?.id || assignmentId(tenantId, memberId),
+      tenantId,
+      memberId,
+      email: email || existing?.email || "",
+      role: role as BuiltinRole,
+      scope: normalizeScope(input.scope),
+      assignedBy: actor.label,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    this.store.putRecord({ id: row.id, tenantId, kind: ROLE_ASSIGNMENT_KIND, json: row });
+    const membership = this.store.membership(tenantId, memberId);
+    const mapped = membershipRoleFor(row.role);
+    if (membership) this.store.insertMembership({ ...membership, role: mapped });
+    else this.store.insertMembership({ id: newId("mem"), tenantId, memberId, role: mapped });
+    this.audit(tenantId, "", "rbac.assigned", "allow", actor.label, `Assigned ${row.role} to ${row.email || row.memberId}`, {}, deviceBlank());
+    return publicAssignment(row);
+  }
+
+  deleteRoleAssignment(tenantId: string, memberId: string, actor: Actor) {
+    this.requirePermission(tenantId, actor, "rbac:manage");
+    const existing = getAssignment(this.store, tenantId, memberId);
+    if (!existing) throw new ServiceError(404, "That role assignment was not found.");
+    if (existing.role === "admin") {
+      const admins = listAssignments(this.store, tenantId).filter((row) => row.role === "admin");
+      if (admins.length <= 1 && this.store.membership(tenantId, actor.memberId)?.role === "admin" && actor.memberId === memberId) {
+        throw new ServiceError(400, "Keep at least one administrator assignment.");
+      }
+    }
+    this.store.deleteRecord(existing.id);
+    this.audit(tenantId, "", "rbac.removed", "allow", actor.label, `Removed the ${existing.role} assignment for ${existing.email || existing.memberId}`, {}, deviceBlank());
+    return { ok: true };
+  }
+
+  listNotifyChannels(tenantId: string) {
+    this.requireTenant(tenantId);
+    return this.notifyChannels(tenantId).map(publicChannel);
+  }
+
+  listNotifyDeliveries(tenantId: string) {
+    this.requireTenant(tenantId);
+    return this.store.listRecords(tenantId, NOTIFY_DELIVERY_KIND).map((row) => row.json as { id: string; channelId: string; eventType: string; statusCode: number; latencyMs: number; error: string; createdAt: string })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100);
+  }
+
+  saveNotifyChannel(tenantId: string, input: Record<string, unknown>, actor: Actor) {
+    this.requirePermission(tenantId, actor, "webhooks:manage");
+    const id = String(input.id || "") || newId("nch");
+    const existing = this.notifyChannels(tenantId).find((row) => row.id === id);
+    const kind = channelKind(String(input.kind || existing?.kind || "webhook"));
+    const url = keepSecret(String(input.url || ""), existing?.url || "");
+    const secret = keepSecret(String(input.secret || ""), existing?.secret || "");
+    const smtpPass = keepSecret(String(input.smtpPass || ""), existing?.smtpPass || "");
+    if (kind !== "email" || url) {
+      try {
+        if (url) validateWebhookUrl(url);
+      } catch (error) {
+        throw new ServiceError(400, error instanceof Error ? error.message : "Enter a valid HTTPS webhook URL.");
+      }
+    }
+    if (kind !== "email" && !url) throw new ServiceError(400, "Enter an HTTPS webhook URL.");
+    const events = (Array.isArray(input.events) ? input.events : existing?.events || [...NOTIFY_EVENTS]).map(String).filter(isNotifyEvent);
+    const row: NotifyChannel = {
+      id,
+      tenantId,
+      name: clip(String(input.name || existing?.name || "Notification channel"), 80) || "Notification channel",
+      kind,
+      enabled: input.enabled === true || input.enabled === "true" || input.enabled === "1" || input.enabled === "on",
+      events: events.length ? events : [...NOTIFY_EVENTS],
+      url,
+      secret,
+      emailTo: clip(String(input.emailTo || existing?.emailTo || ""), 180),
+      smtpHost: clip(String(input.smtpHost || existing?.smtpHost || ""), 180),
+      smtpPort: Math.max(1, Math.min(65535, Number(input.smtpPort || existing?.smtpPort || 587) || 587)),
+      smtpUser: clip(String(input.smtpUser || existing?.smtpUser || ""), 180),
+      smtpPass,
+      smtpFrom: clip(String(input.smtpFrom || existing?.smtpFrom || ""), 180),
+      updatedAt: nowIso(),
+    };
+    if (input.enabled === undefined && existing) row.enabled = existing.enabled;
+    if (input.enabled === undefined && !existing) row.enabled = false;
+    this.store.putRecord({ id, tenantId, kind: NOTIFY_CHANNEL_KIND, json: row });
+    this.audit(tenantId, "", "notify.channel_saved", "allow", actor.label, `Saved notification channel ${row.name}`, {}, deviceBlank());
+    return publicChannel(row);
+  }
+
+  deleteNotifyChannel(tenantId: string, id: string, actor: Actor) {
+    this.requirePermission(tenantId, actor, "webhooks:manage");
+    const existing = this.notifyChannels(tenantId).find((row) => row.id === id);
+    if (!existing) throw new ServiceError(404, "That notification channel was not found.");
+    this.store.deleteRecord(id);
+    this.audit(tenantId, "", "notify.channel_deleted", "allow", actor.label, "Deleted a notification channel", {}, deviceBlank());
+    return { ok: true };
+  }
+
+  async testNotifyChannel(tenantId: string, id: string, actor: Actor) {
+    this.requirePermission(tenantId, actor, "webhooks:manage");
+    if (!notifyTestLimiter.allow(`${tenantId}:${actor.memberId}`)) throw new ServiceError(429, "Wait a minute before sending another test notification.");
+    const channel = this.notifyChannels(tenantId).find((row) => row.id === id);
+    if (!channel) throw new ServiceError(404, "That notification channel was not found.");
+    if (!channel.enabled) throw new ServiceError(400, "Enable the channel before sending a test notification.");
+    const payload: NotifyPayload = {
+      event: "notification.test",
+      tenantId,
+      occurredAt: nowIso(),
+      summary: "PortCrest test notification",
+      data: { channelId: channel.id },
+    };
+    const result = await deliverChannel(channel, payload, notifyTransport || { fetch });
+    this.recordDelivery(tenantId, channel.id, "notification.test", result);
+    return { ok: !result.error, statusCode: result.statusCode, latencyMs: result.latencyMs, error: result.error };
+  }
+
+  private writePolicy(policy: StoredPolicy, actor: string, summary: string, insert = false) {
+    if (insert) this.store.insertPolicy(policy);
+    else this.store.updatePolicy(policy);
+    this.snapshotPolicy(policy, actor, summary);
+  }
+
+  private snapshotPolicy(policy: StoredPolicy, actor: string, summary: string) {
+    const id = versionRecordId(policy.tenantId, policy.id, policy.version);
+    if (this.store.listRecords(policy.tenantId, POLICY_VERSION_KIND).some((row) => row.id === id)) return;
+    const row: PolicyVersionRecord = {
+      id,
+      tenantId: policy.tenantId,
+      policyId: policy.id,
+      version: policy.version,
+      actor,
+      changeSummary: summary,
+      createdAt: nowIso(),
+      snapshot: structuredClone(policy),
+    };
+    this.store.putRecord({ id, tenantId: policy.tenantId, kind: POLICY_VERSION_KIND, json: row });
+  }
+
+  private ensurePolicyVersion(policy: StoredPolicy) {
+    if (this.policyVersions(policy.tenantId, policy.id).length) return;
+    this.snapshotPolicy({ ...policy, version: policy.version || 1 }, "system", "Initial policy snapshot");
+  }
+
+  private policyVersions(tenantId: string, policyId: string): PolicyVersionRecord[] {
+    return this.store.listRecords(tenantId, POLICY_VERSION_KIND)
+      .map((row) => row.json as PolicyVersionRecord)
+      .filter((row) => row.policyId === policyId)
+      .sort((a, b) => b.version - a.version);
+  }
+
+  private policyVersion(tenantId: string, policyId: string, version: number): PolicyVersionRecord | undefined {
+    return this.policyVersions(tenantId, policyId).find((row) => row.version === version);
+  }
+
+  private notifyChannels(tenantId: string): NotifyChannel[] {
+    return this.store.listRecords(tenantId, NOTIFY_CHANNEL_KIND).map((row) => row.json as NotifyChannel);
+  }
+
+  private emitNotify(tenantId: string, event: NotifyEvent, summary: string, data: Record<string, unknown>) {
+    const channels = this.notifyChannels(tenantId).filter((channel) => channel.enabled && channel.events.includes(event));
+    if (!channels.length) return;
+    const payload: NotifyPayload = { event, tenantId, occurredAt: nowIso(), summary, data };
+    void Promise.all(channels.map(async (channel) => {
+      const result = await deliverChannel(channel, payload, notifyTransport || { fetch });
+      this.recordDelivery(tenantId, channel.id, event, result);
+    })).catch(() => undefined);
+  }
+
+  private recordDelivery(tenantId: string, channelId: string, eventType: string, result: { statusCode: number; latencyMs: number; error: string }) {
+    const row = {
+      id: newId("ndl"),
+      tenantId,
+      channelId,
+      eventType,
+      statusCode: result.statusCode,
+      latencyMs: result.latencyMs,
+      error: result.error,
+      createdAt: nowIso(),
+    };
+    this.store.putRecord({ id: row.id, tenantId, kind: NOTIFY_DELIVERY_KIND, json: row });
   }
 }
 

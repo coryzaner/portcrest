@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Package, Plug, ScanSearch, Search, Settings, Shield, ShieldAlert, ShieldExclamationPoint, Usb, Users } from "lucide-react";
+import { ChartLine, ClipboardCheck, Compass, FileChartColumn, FlaskConical, HardDrive, Inbox, KeyRound, LayoutDashboard, Monitor, Package, Plug, ScanSearch, Search, Settings, Shield, ShieldAlert, ShieldCheck, ShieldExclamationPoint, Usb, Users } from "lucide-react";
 
 export type NavBadge = "approvals" | "dead";
 export type NavItem = { href: string; label: string; icon: LucideIcon; badge?: NavBadge };
@@ -32,6 +32,7 @@ export const NAV: NavGroup[] = [
   { id: "admin", label: "Admin", items: [
     { href: "/connectors", label: "Connectors", icon: Plug, badge: "dead" },
     { href: "/settings", label: "Settings", icon: Settings },
+    { href: "/access-control", label: "Access / Roles", icon: ShieldCheck },
     { href: "/executive", label: "Executive Summary", icon: ChartLine },
     { href: "/reports", label: "Compliance & Reports", icon: FileChartColumn },
     { href: "/usage", label: "Usage", icon: ChartLine },
@@ -41,6 +42,9 @@ export const NAV: NavGroup[] = [
 export function visibleNav(role: string): NavGroup[] {
   if (role === "manager") return [{ id: "operate", label: "Operate", items: NAV[0].items.filter((item) => item.href === "/approvals" || item.href === "/my-access") }];
   if (role === "requester") return [{ id: "operate", label: "Operate", items: NAV[0].items.filter((item) => item.href === "/my-access") }];
+  if (role !== "admin") {
+    return NAV.map((group) => ({ ...group, items: group.items.filter((item) => item.href !== "/access-control") }));
+  }
   return NAV;
 }
 

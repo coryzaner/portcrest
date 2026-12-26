@@ -17,7 +17,7 @@ export default async function PolicyPage({ searchParams }: { searchParams: Promi
   const appliedName = templates.find((template) => template.id === query.applied)?.name;
   const live = policies.filter((policy) => !policy.archived);
   const baseline = [...live].reverse().find((policy) => policy.document.scope.kind === "all") || live[live.length - 1];
-  const readOnly = ctx.viewer.role === "auditor";
+  const readOnly = !ctx.access.permissions.includes("policy:write");
   return (
     <div className="stack">
       <div className="spread">

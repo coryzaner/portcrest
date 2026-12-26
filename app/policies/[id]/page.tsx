@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PolicyWizard } from "../../../components/PolicyWizard";
+import { PolicyHistory } from "../../../components/ops/policy-history";
 import { consoleLock, loadConsole, ready } from "../../lib/context";
 import { completePolicy } from "../../../src/policy";
 import { policyMode, scopeLabel } from "../../lib/text";
@@ -16,7 +17,8 @@ export default async function PolicyDetailPage({ params, searchParams }: { param
   if (!policy) notFound();
   const directory = ctx.store.getDirectory(ctx.tenant.id);
   const groups = (directory?.groups || []).map((group) => ({ id: group.id, name: group.name, source: group.source }));
-  const readOnly = ctx.viewer.role === "auditor";
+  const readOnly = !ctx.access.permissions.includes("policy:write");
+  const versions = ctx.service.listPolicyVersions(ctx.tenant.id, policy.id);
   const mode = policyMode(policy.document.storage.defaultAccess);
   const endpoints = ctx.service.endpoints(ctx.tenant.id).filter((row) => !row.revoked && row.expectedPolicyId === policy.id);
   const { templates } = ctx.service.policies(ctx.tenant.id);
@@ -38,6 +40,7 @@ export default async function PolicyDetailPage({ params, searchParams }: { param
           </ul>
         )}
       </section>
+      <PolicyHistory tenantId={ctx.tenant.id} policyId={policy.id} currentVersion={policy.version} versions={versions} canRollback={!readOnly} />
       <article className="card stack">
         <div className="spread">
           <h2>Edit this policy</h2>

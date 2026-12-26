@@ -115,3 +115,35 @@ CREATE TABLE IF NOT EXISTS patch_jobs (
   json jsonb NOT NULL
 );
 CREATE INDEX IF NOT EXISTS patch_jobs_tenant ON patch_jobs (tenant_id);
+CREATE TABLE IF NOT EXISTS policy_versions (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  policy_id text NOT NULL,
+  version integer NOT NULL,
+  actor text NOT NULL DEFAULT '',
+  change_summary text NOT NULL DEFAULT '',
+  created_at text NOT NULL,
+  snapshot jsonb NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS policy_versions_tenant_policy_version ON policy_versions (tenant_id, policy_id, version);
+CREATE INDEX IF NOT EXISTS policy_versions_tenant_policy ON policy_versions (tenant_id, policy_id, version DESC);
+CREATE TABLE IF NOT EXISTS role_assignments (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  member_id text NOT NULL,
+  role text NOT NULL,
+  json jsonb NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS role_assignments_tenant_member ON role_assignments (tenant_id, member_id);
+CREATE TABLE IF NOT EXISTS notification_channels (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  json jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notification_channels_tenant ON notification_channels (tenant_id);
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  json jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notification_deliveries_tenant ON notification_deliveries (tenant_id);
