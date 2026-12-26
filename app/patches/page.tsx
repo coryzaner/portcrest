@@ -10,13 +10,14 @@ export default async function PatchesPage() {
   return (
     <PatchesBoard
       tenantId={ctx.tenant.id}
-      readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"}
+      readOnly={ctx.viewer.mode === "entra" && ctx.viewer.role !== "admin" && ctx.viewer.role !== "approver"}
       overview={overview}
       software={ctx.service.softwareInventory(ctx.tenant.id)}
       packages={ctx.service.patchPackages(ctx.tenant.id)}
       jobs={ctx.service.patchJobs(ctx.tenant.id)}
       storage={ctx.service.patchStorageCard()}
       proxy={ctx.service.publicPatchProxy(ctx.tenant.id)}
+      catalog={ctx.service.packageLibrary(ctx.tenant.id).packages}
     />
   );
 }

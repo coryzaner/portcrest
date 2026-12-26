@@ -82,6 +82,8 @@ export type PatchPackage = {
   successExitCodes: number[];
   createdAt: string;
   createdBy: string;
+  catalogId?: string;
+  sourceUrl?: string;
 };
 
 export type PatchJobTarget =

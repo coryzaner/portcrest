@@ -909,6 +909,9 @@ async function patchApi(request: Request, url: URL, viewer: Viewer, service: Ser
   if (request.method === "GET" && url.pathname === "/api/v1/patches/packages") {
     return json({ packages: service.patchPackages(tenantId), storage: service.patchStorageCard() });
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/catalog") {
+    return json(service.packageLibrary(tenantId));
+  }
   if (request.method === "GET" && url.pathname === "/api/v1/patches/jobs") {
     return json({ jobs: service.patchJobs(tenantId), history: service.patchJobHistory(tenantId, url.searchParams.get("endpointId") || "") });
   }
@@ -931,6 +934,25 @@ async function patchApi(request: Request, url: URL, viewer: Viewer, service: Ser
     });
   }
   if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "Not found." }, 404);
+  if (url.pathname === "/api/v1/patches/catalog/import" || url.pathname === "/api/v1/patches/catalog/refresh" || url.pathname === "/api/v1/patches/catalog/deploy") {
+    requireRole(viewer, "approver");
+    requireNotAuditor(viewer);
+    const catalogBody = request.method === "POST" ? await readBody(request) : {};
+    const catalogTenant = tenantIdFor(String(catalogBody.tenantId || tenantId));
+    if (url.pathname === "/api/v1/patches/catalog/deploy") {
+      const job = await service.deployCatalogPackage(catalogTenant, {
+        catalogId: String(catalogBody.catalogId || catalogBody.id || ""),
+        target: (catalogBody.target || { kind: catalogBody.endpointId ? "endpoint" : "all", endpointId: catalogBody.endpointId, groupId: catalogBody.groupId, ring: catalogBody.ring }) as { kind?: string; endpointId?: string; groupId?: string; ring?: string },
+      }, actor);
+      return json({ job });
+    }
+    const saved = await service.importCatalogPackage(catalogTenant, {
+      catalogId: String(catalogBody.catalogId || catalogBody.id || ""),
+      url: catalogBody.url ? String(catalogBody.url) : "",
+      refresh: url.pathname === "/api/v1/patches/catalog/refresh" || Boolean(catalogBody.refresh),
+    }, actor);
+    return json({ package: saved });
+  }
   requireRole(viewer, "admin");
   requireNotAuditor(viewer);
   if (request.method === "POST" && url.pathname === "/api/v1/patches/packages") {

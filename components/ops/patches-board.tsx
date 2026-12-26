@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Button } from "../ui/button";
+import { PackageLibrary, type CatalogRow } from "./package-library";
 
 type Overview = {
   endpoints: number;
@@ -20,7 +21,7 @@ type Pack = { id: string; originalName: string; sha256: string; size: number; si
 type Job = { id: string; kind: string; mode: string; status: string; createdAt: string; ring: string };
 
 export function PatchesBoard({
-  tenantId, readOnly, overview, software, packages, jobs, storage, proxy,
+  tenantId, readOnly, overview, software, packages, jobs, storage, proxy, catalog,
 }: {
   tenantId: string;
   readOnly: boolean;
@@ -30,11 +31,14 @@ export function PatchesBoard({
   jobs: Job[];
   storage: { backend: string; label: string; configured: boolean; cdn: string; health: string; directory?: string };
   proxy?: { url: string; host: string; tokenSet: boolean; tokenMasked: string; active: boolean; badge: string };
+  catalog: CatalogRow[];
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
+  const [busy, setBusy] = useState("");
+  const [libraryTab, setLibraryTab] = useState<"catalog" | "custom">("catalog");
   const filtered = useMemo(() => software.filter((row) => `${row.hostname} ${row.name} ${row.publisher}`.toLowerCase().includes(query.toLowerCase())), [software, query]);
 
   async function post(path: string, body: Record<string, unknown>) {
@@ -104,8 +108,38 @@ export function PatchesBoard({
         </table>
       </section>
 
+      <div className="row" role="tablist" aria-label="Package sources">
+        <button type="button" className={libraryTab === "catalog" ? "button small" : "button ghost small"} aria-pressed={libraryTab === "catalog"} onClick={() => setLibraryTab("catalog")}>Package Library</button>
+        <button type="button" className={libraryTab === "custom" ? "button small" : "button ghost small"} aria-pressed={libraryTab === "custom"} onClick={() => setLibraryTab("custom")}>Custom packages</button>
+      </div>
+
+      {libraryTab === "catalog" ? (
+        <PackageLibrary
+          rows={catalog}
+          readOnly={readOnly}
+          busy={busy}
+          onDownload={async (id) => {
+            setBusy(`download:${id}`);
+            const saved = await post("/api/v1/patches/catalog/import", { catalogId: id });
+            setBusy("");
+            if (saved) { setOk("Catalog installer cached and hash-pinned."); window.scrollTo({ top: 0, behavior: "smooth" }); }
+          }}
+          onRefresh={async (id) => {
+            setBusy(`refresh:${id}`);
+            const saved = await post("/api/v1/patches/catalog/refresh", { catalogId: id });
+            setBusy("");
+            if (saved) { setOk("Catalog installer re-synced and hash-pinned."); window.scrollTo({ top: 0, behavior: "smooth" }); }
+          }}
+          onDeploy={async (id) => {
+            setBusy(`deploy:${id}`);
+            const saved = await post("/api/v1/patches/catalog/deploy", { catalogId: id, target: { kind: "all" } });
+            setBusy("");
+            if (saved) { setOk("Package deployment queued."); window.scrollTo({ top: 0, behavior: "smooth" }); }
+          }}
+        />
+      ) : (
       <section className="card stack">
-        <h2>Package Library</h2>
+        <h2>Custom packages</h2>
         <p className="note">Administrators upload .msi, .exe, or .msix installers. SHA-256 is computed on upload and pinned on every job.</p>
         <form className="fields" onSubmit={async (event) => {
           event.preventDefault();
@@ -152,6 +186,7 @@ export function PatchesBoard({
           </tbody>
         </table>
       </section>
+      )}
 
       <section className="card stack">
         <h2>Jobs and rollout rings</h2>

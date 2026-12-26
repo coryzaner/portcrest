@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { assertStoredName } from "./patches.js";
@@ -50,8 +50,7 @@ export async function putPackageBytes(input: { backend: PatchBackend; dir: strin
       unlinkSync(partial);
       throw new Error("The cached package hash did not match.");
     }
-    writeFileSync(dest, input.bytes, { mode: 0o600 });
-    if (existsSync(partial)) unlinkSync(partial);
+    renameSync(partial, dest);
     return { sha256, size: input.bytes.length, storedName };
   }
   await putR2Object(storedName, input.bytes, input.env || process.env);
