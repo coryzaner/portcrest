@@ -1,5 +1,6 @@
 import { csvCell } from "./csv.js";
 import { classLabel, serialLabel, usbFriendlyName } from "./usb-ids.js";
+import { deviceStatsFromEvents, type DeviceEventStat } from "./event-query.js";
 import type { DeviceRow, StoredEvent } from "./store.js";
 
 export type DeviceTypeRow = {
@@ -17,6 +18,16 @@ export type DeviceTypeRow = {
 };
 
 export function deviceTypeReport(devices: DeviceRow[], events: StoredEvent[], classFilter = ""): DeviceTypeRow[] {
+  return deviceTypeReportFromStats(devices, deviceStatsFromEvents(events), classFilter);
+}
+
+export function deviceTypeReportFromStats(devices: DeviceRow[], stats: DeviceEventStat[], classFilter = ""): DeviceTypeRow[] {
+  const grouped = groupDevices(devices);
+  applyDeviceStats(grouped, stats);
+  return finishDeviceTypeReport(grouped, classFilter);
+}
+
+function groupDevices(devices: DeviceRow[]) {
   const grouped = new Map<string, DeviceTypeRow & { endpoints: Set<string> }>();
   for (const device of devices) {
     const key = `${device.vendorId}:${device.productId}:${device.serial || ""}:${device.className}`;
@@ -38,14 +49,20 @@ export function deviceTypeReport(devices: DeviceRow[], events: StoredEvent[], cl
     if (device.lastSeenAt > current.lastSeen) current.lastSeen = device.lastSeenAt;
     grouped.set(key, current);
   }
-  for (const event of events) {
-    if (!event.vendorId && !event.productId) continue;
-    const key = `${event.vendorId}:${event.productId}:${event.serial || ""}:${event.class}`;
+  return grouped;
+}
+
+function applyDeviceStats(grouped: Map<string, DeviceTypeRow & { endpoints: Set<string> }>, stats: DeviceEventStat[]) {
+  for (const event of stats) {
+    const key = `${event.vendorId}:${event.productId}:${event.serial || ""}:${event.className}`;
     const current = grouped.get(key);
     if (!current) continue;
-    if (event.type === "device.blocked" || event.decision === "block") current.blocks += 1;
-    if (event.type === "device.allowed" || event.type === "storage.used" || event.decision === "allow") current.mounts += 1;
+    current.blocks += event.blocks;
+    current.mounts += event.mounts;
   }
+}
+
+function finishDeviceTypeReport(grouped: Map<string, DeviceTypeRow & { endpoints: Set<string> }>, classFilter: string) {
   const wanted = classFilter.trim();
   return [...grouped.values()]
     .map(({ endpoints, ...row }) => ({ ...row, endpointCount: endpoints.size }))

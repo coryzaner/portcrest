@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { IntuneState, PolicyDocument } from "./types.js";
 import type { ChainedEvent } from "./chain.js";
+import { applyEventQuery, buildEventWhere, deviceStatsFromEvents, eventLimitSql, eventOrderSql, investigateFromQueries, type DeviceEventStat, type EventQuery, type InvestigationPage } from "./event-query.js";
+import { type InvestigationQuery } from "./investigations.js";
 import "pg";
 import { repairSampleLabApprovers, seedDemo } from "./seed.js";
 
@@ -228,6 +230,16 @@ export interface Store {
   lastEvent(tenantId: string): StoredEvent | undefined;
   insertEvent(row: StoredEvent): void;
   eventByClient(endpointId: string, clientEventId: string): StoredEvent | undefined;
+  countEvents(tenantId: string, query?: EventQuery): number;
+  queryEvents(tenantId: string, query?: EventQuery): StoredEvent[];
+  hasEventType(tenantId: string, type: string): boolean;
+  recentEvents(tenantId: string, limit: number): StoredEvent[];
+  eventsAfter(tenantId: string, afterSeq: number, limit?: number): StoredEvent[];
+  blocksByClass(tenantId: string): { key: string; count: number }[];
+  eventTypeCounts(tenantId: string, query?: EventQuery): Record<string, number>;
+  eventDecisionCounts(tenantId: string, query?: EventQuery): Record<string, number>;
+  deviceEventStats(tenantId: string): DeviceEventStat[];
+  investigateEvents(tenantId: string, query: InvestigationQuery): InvestigationPage;
   insertToken(row: EnrollToken): void;
   tokenByHash(hash: string): EnrollToken | undefined;
   listTokens(tenantId: string): EnrollToken[];
@@ -314,6 +326,36 @@ export class MemoryStore implements Store {
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;
     return this.events.find((row) => row.endpointId === endpointId && row.clientEventId === clientEventId);
+  }
+  countEvents(tenantId: string, query: EventQuery = {}) { return applyEventQuery(this.listEvents(tenantId), { ...query, limit: undefined, offset: undefined }).length; }
+  queryEvents(tenantId: string, query: EventQuery = {}) { return applyEventQuery(this.listEvents(tenantId), query); }
+  hasEventType(tenantId: string, type: string) { return this.events.some((row) => row.tenantId === tenantId && row.type === type); }
+  recentEvents(tenantId: string, limit: number) { return this.queryEvents(tenantId, { order: "seqDesc", limit }); }
+  eventsAfter(tenantId: string, afterSeq: number, limit?: number) { return this.queryEvents(tenantId, { afterSeq, order: "seqAsc", limit }); }
+  blocksByClass(tenantId: string) {
+    const classCounts = new Map<string, number>();
+    for (const event of this.queryEvents(tenantId, { blocked: true })) {
+      const key = event.class || "other";
+      classCounts.set(key, (classCounts.get(key) || 0) + 1);
+    }
+    return [...classCounts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count);
+  }
+  eventTypeCounts(tenantId: string, query: EventQuery = {}) {
+    const counts: Record<string, number> = {};
+    for (const event of this.queryEvents(tenantId, query)) counts[event.type] = (counts[event.type] || 0) + 1;
+    return counts;
+  }
+  eventDecisionCounts(tenantId: string, query: EventQuery = {}) {
+    const counts: Record<string, number> = {};
+    for (const event of this.queryEvents(tenantId, query)) {
+      const key = event.decision || "unknown";
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+  }
+  deviceEventStats(tenantId: string) { return deviceStatsFromEvents(this.listEvents(tenantId)); }
+  investigateEvents(tenantId: string, query: InvestigationQuery) {
+    return investigateFromQueries(tenantId, query, this);
   }
   insertToken(row: EnrollToken) { this.tokens.push(row); }
   tokenByHash(hash: string) { return this.tokens.find((row) => row.tokenHash === hash); }
@@ -434,6 +476,12 @@ export async function openSqlite(dir: string): Promise<Store> {
     CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS records_tenant_kind ON records (tenant_id, kind);
     CREATE UNIQUE INDEX IF NOT EXISTS events_tenant_seq_uq ON events (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS events_tenant_seq ON events (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS events_endpoint_client ON events (endpoint_id, client_event_id);
+    CREATE INDEX IF NOT EXISTS events_tenant_type ON events (tenant_id, json_extract(json, '$.type'));
+    CREATE INDEX IF NOT EXISTS events_tenant_recorded ON events (tenant_id, json_extract(json, '$.recordedAt'));
+    CREATE INDEX IF NOT EXISTS events_tenant_decision ON events (tenant_id, json_extract(json, '$.decision'));
+    CREATE INDEX IF NOT EXISTS events_tenant_endpoint ON events (tenant_id, endpoint_id);
   `);
   const store = new SqliteStore(db);
   if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
@@ -503,6 +551,51 @@ class SqliteStore implements Store {
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;
     return this.one<StoredEvent>("SELECT json FROM events WHERE endpoint_id = ? AND client_event_id = ?", endpointId, clientEventId);
+  }
+  countEvents(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("sqlite", tenantId, query);
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${where.sql}`).get(...where.params) as { n: number };
+    return Number(row?.n || 0);
+  }
+  queryEvents(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("sqlite", tenantId, query);
+    const params = [...where.params];
+    const limit = eventLimitSql("sqlite", query, params);
+    return this.rows<StoredEvent>(`SELECT json FROM events WHERE ${where.sql} ORDER BY ${eventOrderSql("sqlite", query.order)} ${limit}`, ...params);
+  }
+  hasEventType(tenantId: string, type: string) {
+    return Boolean(this.db.prepare("SELECT 1 AS n FROM events WHERE tenant_id = ? AND json_extract(json, '$.type') = ? LIMIT 1").get(tenantId, type));
+  }
+  recentEvents(tenantId: string, limit: number) { return this.queryEvents(tenantId, { order: "seqDesc", limit }); }
+  eventsAfter(tenantId: string, afterSeq: number, limit?: number) { return this.queryEvents(tenantId, { afterSeq, order: "seqAsc", limit }); }
+  blocksByClass(tenantId: string) {
+    return (this.db.prepare(`SELECT coalesce(nullif(json_extract(json, '$.class'), ''), 'other') AS key, COUNT(*) AS count FROM events WHERE tenant_id = ? AND (json_extract(json, '$.decision') = 'block' OR json_extract(json, '$.type') = 'device.blocked') GROUP BY 1 ORDER BY count DESC`).all(tenantId) as { key: string; count: number }[]).map((row) => ({ key: row.key, count: Number(row.count) }));
+  }
+  eventTypeCounts(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("sqlite", tenantId, query);
+    const rows = this.db.prepare(`SELECT json_extract(json, '$.type') AS key, COUNT(*) AS count FROM events WHERE ${where.sql} GROUP BY 1`).all(...where.params) as { key: string; count: number }[];
+    return Object.fromEntries(rows.map((row) => [row.key || "unknown", Number(row.count)]));
+  }
+  eventDecisionCounts(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("sqlite", tenantId, query);
+    const rows = this.db.prepare(`SELECT coalesce(nullif(json_extract(json, '$.decision'), ''), 'unknown') AS key, COUNT(*) AS count FROM events WHERE ${where.sql} GROUP BY 1`).all(...where.params) as { key: string; count: number }[];
+    return Object.fromEntries(rows.map((row) => [row.key, Number(row.count)]));
+  }
+  deviceEventStats(tenantId: string) {
+    return this.db.prepare(`
+      SELECT coalesce(json_extract(json, '$.vendorId'), '') AS vendorId,
+             coalesce(json_extract(json, '$.productId'), '') AS productId,
+             coalesce(json_extract(json, '$.serial'), '') AS serial,
+             coalesce(json_extract(json, '$.class'), '') AS className,
+             SUM(CASE WHEN json_extract(json, '$.type') = 'device.blocked' OR json_extract(json, '$.decision') = 'block' THEN 1 ELSE 0 END) AS blocks,
+             SUM(CASE WHEN json_extract(json, '$.type') IN ('device.allowed', 'storage.used') OR json_extract(json, '$.decision') = 'allow' THEN 1 ELSE 0 END) AS mounts
+      FROM events
+      WHERE tenant_id = ? AND (coalesce(json_extract(json, '$.vendorId'), '') <> '' OR coalesce(json_extract(json, '$.productId'), '') <> '')
+      GROUP BY 1, 2, 3, 4
+    `).all(tenantId) as DeviceEventStat[];
+  }
+  investigateEvents(tenantId: string, query: InvestigationQuery) {
+    return investigateFromQueries(tenantId, query, this);
   }
   insertToken(row: EnrollToken) { this.db.prepare("INSERT INTO tokens (id, tenant_id, token_hash, json) VALUES (?, ?, ?, ?)").run(row.id, row.tenantId, row.tokenHash, JSON.stringify(row)); }
   tokenByHash(hash: string) { return this.one<EnrollToken>("SELECT json FROM tokens WHERE token_hash = ?", hash); }
