@@ -67,6 +67,16 @@ type TrayGrant struct {
 	Source    string `json:"source,omitempty"`
 }
 
+// TrayDevice is one USB device currently attached to this computer.
+type TrayDevice struct {
+	Name      string `json:"name,omitempty"`
+	VendorID  string `json:"vendorId,omitempty"`
+	ProductID string `json:"productId,omitempty"`
+	Serial    string `json:"serial,omitempty"`
+	Class     string `json:"class,omitempty"`
+	Instance  string `json:"instance,omitempty"`
+}
+
 // TrayRequest is a local record of a just-in-time access request submitted from this computer.
 type TrayRequest struct {
 	ID          string `json:"id,omitempty"`
@@ -80,6 +90,7 @@ type TrayRequest struct {
 	Minutes     int    `json:"minutes,omitempty"`
 	Access      string `json:"access,omitempty"`
 	Status      string `json:"status,omitempty"`
+	Comment     string `json:"comment,omitempty"`
 }
 
 type Response struct {
@@ -108,6 +119,9 @@ type Response struct {
 	Events         []TrayEvent   `json:"events,omitempty"`
 	Grants         []TrayGrant   `json:"grants,omitempty"`
 	Requests       []TrayRequest `json:"requests,omitempty"`
+	Devices        []TrayDevice  `json:"devices,omitempty"`
+	USBDefault     string        `json:"usbDefault,omitempty"`
+	StorageDefault string        `json:"storageDefault,omitempty"`
 	AgentVersion   string        `json:"agentVersion,omitempty"`
 	TrayVersion    string        `json:"trayVersion,omitempty"`
 	UpdateStatus   string        `json:"updateStatus,omitempty"`

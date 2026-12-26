@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -49,10 +51,16 @@ func Call(path string, req Request) (Response, error) {
 }
 
 func servePipe(ctx context.Context, name string, handler Handler) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Fprintf(os.Stderr, "panic in ipc server: %v\n%s\n", recovered, debug.Stack())
+		}
+	}()
 	for ctx.Err() == nil {
 		handle, err := createPipe(name)
 		if err != nil {
-			return
+			time.Sleep(time.Second)
+			continue
 		}
 		err = windows.ConnectNamedPipe(handle, nil)
 		if err != nil && err != windows.ERROR_PIPE_CONNECTED {
@@ -67,6 +75,11 @@ func servePipe(ctx context.Context, name string, handler Handler) {
 }
 
 func handlePipe(handle windows.Handle, handler Handler) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Fprintf(os.Stderr, "panic in ipc handler: %v\n%s\n", recovered, debug.Stack())
+		}
+	}()
 	file := os.NewFile(uintptr(handle), "usbcontrol-pipe")
 	defer file.Close()
 	var req Request

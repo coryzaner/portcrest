@@ -79,7 +79,7 @@ func ShouldApplyUpdate(agentVersion, trayVersion string, manifest client.UpdateM
 	if target == "" {
 		return false
 	}
-	if agentVersion == target && (trayVersion == "" || trayVersion == target) {
+	if sameProductVersion(agentVersion, target) && (trayVersion == "" || sameProductVersion(trayVersion, target)) {
 		return false
 	}
 	if !manifest.ForceUpdate {
@@ -98,6 +98,14 @@ func ShouldApplyUpdate(agentVersion, trayVersion string, manifest client.UpdateM
 		return false
 	}
 	return AllowUpdateAttempt(dir, target, now)
+}
+
+func sameProductVersion(left, right string) bool {
+	if strings.TrimSpace(left) == strings.TrimSpace(right) {
+		return true
+	}
+	cmp, err := brand.CompareProductVersion(left, right)
+	return err == nil && cmp == 0
 }
 
 func AllowUpdateAttempt(dir, target string, now time.Time) bool {

@@ -4,6 +4,7 @@ package patch
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -13,21 +14,22 @@ import (
 )
 
 var (
-	ole32            = windows.NewLazySystemDLL("ole32.dll")
-	oleaut32         = windows.NewLazySystemDLL("oleaut32.dll")
-	procCoInitialize = ole32.NewProc("CoInitializeEx")
-	procCoCreate     = ole32.NewProc("CoCreateInstance")
-	procSysAlloc     = oleaut32.NewProc("SysAllocString")
-	procSysFree      = oleaut32.NewProc("SysFreeString")
-	procSysLen       = oleaut32.NewProc("SysStringLen")
+	ole32              = windows.NewLazySystemDLL("ole32.dll")
+	oleaut32           = windows.NewLazySystemDLL("oleaut32.dll")
+	procCoInitialize   = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize = ole32.NewProc("CoUninitialize")
+	procCoCreate       = ole32.NewProc("CoCreateInstance")
+	procSysAlloc       = oleaut32.NewProc("SysAllocString")
+	procSysFree        = oleaut32.NewProc("SysFreeString")
+	procSysLen         = oleaut32.NewProc("SysStringLen")
 )
 
 const (
-	clsctxAll           = 0x17
-	coinitApartment     = 0x2
-	dispatchMethod       = 1
-	dispatchPropertyGet  = 2
-	dispatchPropertyPut  = 4
+	clsctxAll              = 0x17
+	coinitApartment        = 0x2
+	dispatchMethod         = 1
+	dispatchPropertyGet    = 2
+	dispatchPropertyPut    = 4
 	dispatchPropertyPutRef = 8
 )
 
@@ -100,7 +102,24 @@ func rebootPending() bool {
 	return false
 }
 
-func searchUpdates() ([]OSUpdate, bool, error) {
+func withCOM(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitialize.Call(0, coinitApartment)
+	if hr == 0 || hr == 1 { // S_OK or S_FALSE
+		defer procCoUninitialize.Call()
+	}
+	fn()
+}
+
+func searchUpdates() (updates []OSUpdate, reboot bool, err error) {
+	withCOM(func() {
+		updates, reboot, err = searchUpdatesLocked()
+	})
+	return updates, reboot, err
+}
+
+func searchUpdatesLocked() ([]OSUpdate, bool, error) {
 	session, err := createUpdateSession()
 	if err != nil {
 		return nil, false, err
@@ -143,7 +162,14 @@ func searchUpdates() ([]OSUpdate, bool, error) {
 	return out, reboot, nil
 }
 
-func installSelected(kbs []string) ([]map[string]any, bool, error) {
+func installSelected(kbs []string) (rows []map[string]any, reboot bool, err error) {
+	withCOM(func() {
+		rows, reboot, err = installSelectedLocked(kbs)
+	})
+	return rows, reboot, err
+}
+
+func installSelectedLocked(kbs []string) ([]map[string]any, bool, error) {
 	session, err := createUpdateSession()
 	if err != nil {
 		return nil, false, err
@@ -276,7 +302,6 @@ func keys(wanted map[string]bool) []string {
 }
 
 func createUpdateSession() (*iDispatch, error) {
-	_, _, _ = procCoInitialize.Call(0, coinitApartment)
 	var disp *iDispatch
 	hr, _, _ := procCoCreate.Call(uintptr(unsafe.Pointer(&clsidUpdateSession)), 0, clsctxAll, uintptr(unsafe.Pointer(&iidIDispatch)), uintptr(unsafe.Pointer(&disp)))
 	if hr != 0 || disp == nil {
@@ -320,13 +345,16 @@ func kbFromTitle(title string) string {
 }
 
 func release(disp *iDispatch) {
-	if disp == nil {
+	if disp == nil || disp.vtbl == nil || disp.vtbl.release == 0 {
 		return
 	}
 	syscall.SyscallN(disp.vtbl.release, uintptr(unsafe.Pointer(disp)))
 }
 
 func dispid(disp *iDispatch, name string) (int32, error) {
+	if disp == nil || disp.vtbl == nil || disp.vtbl.getIDsOfNames == 0 {
+		return 0, fmt.Errorf("windows update member %s is unavailable", name)
+	}
 	bstr := sysAlloc(name)
 	defer sysFree(bstr)
 	var id int32
@@ -347,7 +375,11 @@ func callObject(disp *iDispatch, name string) (*iDispatch, error) {
 	if hr != 0 {
 		return nil, fmt.Errorf("windows update call %s failed", name)
 	}
-	return result.dispatch(), nil
+	obj := result.dispatch()
+	if obj == nil {
+		return nil, fmt.Errorf("windows update call %s returned no object", name)
+	}
+	return obj, nil
 }
 
 func callObjectArg(disp *iDispatch, name, arg string) (*iDispatch, error) {
@@ -362,7 +394,11 @@ func callObjectArg(disp *iDispatch, name, arg string) (*iDispatch, error) {
 	if hr != 0 {
 		return nil, fmt.Errorf("windows update call %s failed", name)
 	}
-	return result.dispatch(), nil
+	obj := result.dispatch()
+	if obj == nil {
+		return nil, fmt.Errorf("windows update call %s returned no object", name)
+	}
+	return obj, nil
 }
 
 func getObject(disp *iDispatch, name string) (*iDispatch, error) {
@@ -375,7 +411,11 @@ func getObject(disp *iDispatch, name string) (*iDispatch, error) {
 	if hr != 0 {
 		return nil, fmt.Errorf("windows update property %s failed", name)
 	}
-	return result.dispatch(), nil
+	obj := result.dispatch()
+	if obj == nil {
+		return nil, fmt.Errorf("windows update property %s returned no object", name)
+	}
+	return obj, nil
 }
 
 func getString(disp *iDispatch, name string) string {
@@ -434,7 +474,11 @@ func (v variant) dispatch() *iDispatch {
 	if v.ptr() == 0 {
 		return nil
 	}
-	return (*iDispatch)(unsafe.Pointer(v.ptr()))
+	disp := (*iDispatch)(unsafe.Pointer(v.ptr()))
+	if disp == nil || disp.vtbl == nil {
+		return nil
+	}
+	return disp
 }
 
 func (v variant) string() string {
@@ -475,6 +519,9 @@ func invoke(disp *iDispatch, id int32, flags uint16, args []variant, result *var
 }
 
 func invokeNamed(disp *iDispatch, id int32, flags uint16, args []variant, result *variant, propertyPut bool) uintptr {
+	if disp == nil || disp.vtbl == nil || disp.vtbl.invoke == 0 {
+		return 0x80004003 // E_POINTER
+	}
 	params := dispParams{}
 	if len(args) > 0 {
 		// IDispatch expects arguments in reverse order.

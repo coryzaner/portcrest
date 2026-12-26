@@ -234,23 +234,62 @@ func currentView() tray.View {
 	if console == "" {
 		console = readConsoleURL()
 	}
-	return tray.ResolvePoll(latest, resp, err, console)
+	view := tray.ResolvePoll(latest, resp, err, console)
+	if err != nil {
+		logTray("local pipe status failed: %s", err.Error())
+	}
+	return view
+}
+
+func logTray(format string, args ...any) {
+	if trayLog != nil {
+		trayLog.Printf(format, args...)
+	}
 }
 
 func poll() {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logTray("panic in tray poll: %v", recovered)
+		}
+	}()
 	wait := 2 * time.Second
 	failures := 0
+	var reconnect tray.ReconnectState
+	wasConnected := false
 	for {
-		view := currentView()
-		if view.Connected && !view.Reconnecting {
+		resp, err := ipc.Call("", ipc.Request{Op: "status"})
+		console := resp.ConsoleURL
+		if console == "" {
+			console = readConsoleURL()
+		}
+		view := tray.ResolvePoll(latest, resp, err, console)
+		ok := err == nil && resp.OK
+		showBanner := reconnect.Observe(ok)
+		if ok {
+			if !wasConnected {
+				logTray("local pipe connected")
+			}
+			wasConnected = true
 			failures = 0
 			wait = 5 * time.Second
+			view.Reconnecting = false
 		} else {
 			failures++
+			if err != nil {
+				logTray("local pipe reconnect failed (%d): %s", failures, err.Error())
+			} else if resp.Error != "" {
+				logTray("local pipe status refused (%d): %s", failures, resp.Error)
+			} else {
+				logTray("local pipe reconnect failed (%d)", failures)
+			}
+			view.Reconnecting = showBanner
 			if failures > 2 && !view.Enrolled {
 				view = tray.OfflineView(view.Console, false)
+				view.Reconnecting = showBanner
 			}
 			wait = tray.NextBackoff(wait)
+			wasConnected = false
 		}
 		latest = view
 		copyTip(view.Tooltip)

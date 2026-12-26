@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -78,6 +79,11 @@ func serve(ln net.Listener, handler Handler) {
 
 func handleConn(conn net.Conn, handler Handler) {
 	defer conn.Close()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Fprintf(os.Stderr, "panic in ipc handler: %v\n%s\n", recovered, debug.Stack())
+		}
+	}()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	peer, err := peerFrom(conn)
 	if err != nil {

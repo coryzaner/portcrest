@@ -21,7 +21,7 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 	return func(peer ipc.Peer, req ipc.Request) ipc.Response {
 		switch req.Op {
 		case "status", "scan-status":
-			return localStatus(dir)
+			return localStatus(dir, enforcer)
 		case "request":
 			return localRequest(dir, peer, req)
 		case "unlock":
@@ -40,7 +40,7 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 	}
 }
 
-func localStatus(dir string) ipc.Response {
+func localStatus(dir string, enforcer platform.Enforcer) ipc.Response {
 	state, err := Load(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -84,6 +84,8 @@ func localStatus(dir string) ipc.Response {
 		PolicyID: policyID, PolicyName: policyName, DefaultPosture: DefaultPosture(doc),
 		RuleSummary: RuleSummary(doc, policyName), CachedAt: cachedAt, LastSyncAt: lastSync, SyncStatus: status,
 		Events: RecentEvents(dir), Grants: publicGrants(state, now), Requests: RecentRequests(dir),
+		USBDefault: doc.USB.DefaultAction, StorageDefault: doc.Storage.DefaultAccess,
+		Devices: attachedDevices(enforcer),
 	}
 	update := LoadUpdateStatus(dir)
 	resp.AgentVersion = update.AgentVersion
@@ -106,6 +108,27 @@ func localStatus(dir string) ipc.Response {
 		resp.ScanProgress = scanStatus.Progress
 	}
 	return resp
+}
+
+func attachedDevices(enforcer platform.Enforcer) []ipc.TrayDevice {
+	if enforcer == nil {
+		return nil
+	}
+	observed, err := enforcer.Scan()
+	if err != nil {
+		return nil
+	}
+	out := make([]ipc.TrayDevice, 0, len(observed))
+	for _, device := range observed {
+		if device.Hub || device.Class == "hub" {
+			continue
+		}
+		out = append(out, ipc.TrayDevice{
+			Name: device.Name, VendorID: device.VendorID, ProductID: device.ProductID,
+			Serial: device.Serial, Class: device.Class, Instance: device.Instance,
+		})
+	}
+	return out
 }
 
 func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
