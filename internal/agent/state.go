@@ -28,6 +28,7 @@ type State struct {
 	AppliedPolicyID         string          `json:"appliedPolicyId,omitempty"`
 	AppliedPolicyName       string          `json:"appliedPolicyName,omitempty"`
 	LastSyncAt              string          `json:"lastSyncAt,omitempty"`
+	LastSyncError           string          `json:"lastSyncError,omitempty"`
 	AppliedSyncGeneration   int             `json:"appliedSyncGeneration,omitempty"`
 	AppliedSignatureSHA256  string          `json:"appliedSignatureSha256,omitempty"`
 	AppliedSignatureVersion string          `json:"appliedSignatureVersion,omitempty"`

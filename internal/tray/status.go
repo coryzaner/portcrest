@@ -37,6 +37,9 @@ type View struct {
 	RebootRequired bool
 	RebootDetail   string
 	Reconnecting   bool
+	QueueEvents    int
+	QueueRequests  int
+	LastSyncError  string
 }
 
 func FromResponse(resp ipc.Response, err error, console string) View {
@@ -121,6 +124,9 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 		UpdateStatus:   updateStatus,
 		RebootRequired: resp.RebootRequired,
 		RebootDetail:   resp.RebootDetail,
+		QueueEvents:    resp.QueueEvents,
+		QueueRequests:  resp.QueueRequests,
+		LastSyncError:  resp.LastSyncError,
 	}
 }
 
@@ -158,7 +164,7 @@ func isBlockEvent(event ipc.TrayEvent) bool {
 }
 
 func BlockNotice(event ipc.TrayEvent) (string, string) {
-	name := strings.TrimSpace(event.Name)
+	name := FriendlyEventName(event)
 	if name == "" {
 		name = "USB device"
 	}
@@ -305,7 +311,7 @@ func FilterEvents(events []ipc.TrayEvent, filter string) []ipc.TrayEvent {
 }
 
 func EventColumns(event ipc.TrayEvent) (when, name, ids, action, match string) {
-	name = strings.TrimSpace(event.Name)
+	name = FriendlyEventName(event)
 	if name == "" {
 		name = "USB device"
 	}

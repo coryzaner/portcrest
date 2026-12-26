@@ -843,6 +843,9 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       access: body.access === "read" ? "read" : "write",
     }));
   }
+  if (url.pathname === "/api/v1/agent/access/end" && request.method === "POST") {
+    return json(service.endOwnGrant(endpoint, String(body.grantId || body.id || "")));
+  }
   if (url.pathname === "/api/v1/agent/unlock" && request.method === "POST") {
     const ip = options.clientIp || "local";
     if (!admit(options, "unlock", `${ip}:${endpoint.id}`)) return json({ error: "Too many unlock attempts. Wait a minute and try again." }, 429);

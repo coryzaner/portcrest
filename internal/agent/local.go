@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"usbcontrol.dev/agent/internal/ipc"
 	"usbcontrol.dev/agent/internal/platform"
 	"usbcontrol.dev/agent/internal/policy"
+	"usbcontrol.dev/agent/internal/support"
+	"usbcontrol.dev/agent/internal/usbids"
 )
 
 var readInteractiveSessions = platform.ReadSessions
@@ -34,6 +37,12 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 			return localRebootNow(dir)
 		case "reboot-snooze":
 			return localRebootSnooze(dir, req)
+		case "end-grant":
+			return localEndGrant(dir, peer, req, enforcer)
+		case "diagnostics":
+			return localDiagnostics(dir, enforcer)
+		case "support-snapshot":
+			return localSupportSnapshot(dir, enforcer)
 		default:
 			return ipc.Response{OK: false, Error: "That request was not recognized."}
 		}
@@ -85,7 +94,8 @@ func localStatus(dir string, enforcer platform.Enforcer) ipc.Response {
 		RuleSummary: RuleSummary(doc, policyName), CachedAt: cachedAt, LastSyncAt: lastSync, SyncStatus: status,
 		Events: RecentEvents(dir), Grants: publicGrants(state, now), Requests: RecentRequests(dir),
 		USBDefault: doc.USB.DefaultAction, StorageDefault: doc.Storage.DefaultAccess,
-		Devices: attachedDevices(enforcer),
+		Devices: attachedDevices(enforcer), LastSyncError: state.LastSyncError, IPCStatus: "Agent service reachable",
+		QueueEvents: spoolDepth(dir), QueueRequests: OpenRequestQueue(dir).Depth(),
 	}
 	update := LoadUpdateStatus(dir)
 	resp.AgentVersion = update.AgentVersion
@@ -124,7 +134,7 @@ func attachedDevices(enforcer platform.Enforcer) []ipc.TrayDevice {
 			continue
 		}
 		out = append(out, ipc.TrayDevice{
-			Name: device.Name, VendorID: device.VendorID, ProductID: device.ProductID,
+			Name: usbids.FriendlyName(device.VendorID, device.ProductID, device.Name), VendorID: device.VendorID, ProductID: device.ProductID,
 			Serial: device.Serial, Class: device.Class, Instance: device.Instance,
 		})
 	}
@@ -143,9 +153,33 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 	if !ok {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
-	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: req.Name}
-	requestID, err := clientFrom(dir, state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access)
+	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: usbids.FriendlyName(req.VendorID, req.ProductID, req.Name)}
+	clientRequestID := time.Now().UTC().Format("20060102150405") + "-" + strings.TrimSpace(req.Serial) + "-" + strings.TrimSpace(req.VendorID)
+	requestID, err := clientFrom(dir, state).RequestWithID(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access, clientRequestID)
 	if err != nil {
+		if client.OfflineError(err) {
+			item := QueuedRequest{
+				ClientRequestID: clientRequestID, Reason: strings.TrimSpace(req.Reason), Minutes: req.Minutes, Access: req.Access,
+				Device: device, User: user, QueuedAt: time.Now().UTC().Format(time.RFC3339),
+			}
+			if qerr := OpenRequestQueue(dir).Enqueue(item); qerr != nil {
+				return ipc.Response{OK: false, Error: "The request could not be queued while offline."}
+			}
+			minutes := req.Minutes
+			if minutes <= 0 {
+				minutes = 60
+			}
+			access := req.Access
+			if access != "read" {
+				access = "write"
+			}
+			recorded := RecordRequest(dir, ipc.TrayRequest{
+				ID: clientRequestID, Name: device.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
+				Class: req.ClassName, Reason: strings.TrimSpace(req.Reason), Minutes: minutes, Access: access, Status: "pending",
+				Comment: "Queued until the console is reachable.",
+			})
+			return ipc.Response{OK: true, Detail: "The console is unreachable. The request was queued and will submit when connectivity returns.", RequestID: recorded.ID, SubmittedAt: recorded.SubmittedAt}
+		}
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
 	minutes := req.Minutes
@@ -157,7 +191,7 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		access = "write"
 	}
 	recorded := RecordRequest(dir, ipc.TrayRequest{
-		ID: requestID, Name: req.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
+		ID: requestID, Name: device.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
 		Class: req.ClassName, Reason: strings.TrimSpace(req.Reason), Minutes: minutes, Access: access, Status: "pending",
 	})
 	return ipc.Response{OK: true, Detail: "Request submitted.", RequestID: recorded.ID, SubmittedAt: recorded.SubmittedAt}
@@ -245,4 +279,90 @@ func clientFrom(dir string, state State) *client.Client {
 		remote.DeviceKey = key
 	}
 	return remote
+}
+
+func spoolDepth(dir string) int {
+	pending, err := OpenSpool(dir).Pending(20000)
+	if err != nil {
+		return 0
+	}
+	return len(pending)
+}
+
+func localEndGrant(dir string, peer ipc.Peer, req ipc.Request, enforcer platform.Enforcer) ipc.Response {
+	state, err := Load(dir)
+	if err != nil || state.EndpointID == "" {
+		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
+	}
+	if _, ok := requestUser(peer); !ok {
+		return ipc.Response{OK: false, Error: "Sign in on this computer before ending temporary access."}
+	}
+	grantID := strings.TrimSpace(req.GrantID)
+	if grantID == "" {
+		return ipc.Response{OK: false, Error: "Choose the temporary access grant to end."}
+	}
+	owned := false
+	for _, grant := range state.Grants {
+		if grant.ID == grantID {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		for _, req := range RecentRequests(dir) {
+			if req.ID == grantID && strings.EqualFold(req.Status, "approved") {
+				owned = true
+				break
+			}
+		}
+	}
+	if !owned {
+		return ipc.Response{OK: false, Error: "That temporary access grant is not active on this computer."}
+	}
+	if err := clientFrom(dir, state).EndGrant(grantID); err != nil {
+		return ipc.Response{OK: false, Error: err.Error()}
+	}
+	kept := state.Grants[:0]
+	for _, grant := range state.Grants {
+		if grant.ID != grantID {
+			kept = append(kept, grant)
+		}
+	}
+	state.Grants = kept
+	_ = Save(dir, state)
+	MarkRequestEnded(dir, grantID)
+	applied := pullAndApply(dir, &state, clientFrom(dir, state), enforcer)
+	if !applied.OK {
+		if enforcer != nil {
+			_ = applyBundle(enforcer, client.PolicyBundle{Policy: state.Policy, Grants: state.Grants, Subjects: nil}, &state)
+		}
+		return ipc.Response{OK: true, Detail: "Temporary access ended on this computer. Policy will refresh when the console is reachable.", Grants: publicGrants(state, time.Now().UTC()), Requests: RecentRequests(dir)}
+	}
+	applied.Detail = "Temporary access ended."
+	applied.Requests = RecentRequests(dir)
+	applied.Grants = publicGrants(state, time.Now().UTC())
+	return applied
+}
+
+func localDiagnostics(dir string, enforcer platform.Enforcer) ipc.Response {
+	resp := localStatus(dir, enforcer)
+	if !resp.OK {
+		return resp
+	}
+	resp.Detail = "Diagnostics snapshot"
+	resp.IPCStatus = "Agent service reachable"
+	return resp
+}
+
+func localSupportSnapshot(dir string, enforcer platform.Enforcer) ipc.Response {
+	resp := localDiagnostics(dir, enforcer)
+	if !resp.OK {
+		return resp
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return ipc.Response{OK: false, Error: "The diagnostics snapshot could not be prepared."}
+	}
+	resp.Detail = string(support.RedactJSON(raw))
+	return resp
 }

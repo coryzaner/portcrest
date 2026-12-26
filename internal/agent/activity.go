@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"usbcontrol.dev/agent/internal/client"
 	"usbcontrol.dev/agent/internal/ipc"
 	"usbcontrol.dev/agent/internal/platform"
 	"usbcontrol.dev/agent/internal/policy"
+	"usbcontrol.dev/agent/internal/usbids"
 )
 
 const (
@@ -86,7 +88,7 @@ func RecordScan(dir string, events []platform.Event, policyID, policyName string
 		file.Seen[key] = fingerprint
 		file.Events = append([]ipc.TrayEvent{{
 			ObservedAt: stamp,
-			Name:       strings.TrimSpace(event.Device.Name),
+			Name:       usbids.FriendlyName(event.Device.VendorID, event.Device.ProductID, event.Device.Name),
 			VendorID:   event.Device.VendorID,
 			ProductID:  event.Device.ProductID,
 			Serial:     event.Device.Serial,
@@ -145,6 +147,78 @@ func RecentEvents(dir string) []ipc.TrayEvent {
 
 func RecentRequests(dir string) []ipc.TrayRequest {
 	return loadActivity(dir).Requests
+}
+
+func ApplyAccessRequests(dir string, rows []client.AccessRequestStatus) {
+	if len(rows) == 0 {
+		return
+	}
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	file := loadActivityUnlocked(dir)
+	byID := map[string]client.AccessRequestStatus{}
+	for _, row := range rows {
+		if row.ID != "" {
+			byID[row.ID] = row
+		}
+	}
+	changed := false
+	for i, req := range file.Requests {
+		row, ok := byID[req.ID]
+		if !ok {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(row.Status))
+		comment := strings.TrimSpace(row.DecisionComment)
+		if req.Status != status || req.Comment != comment {
+			file.Requests[i].Status = status
+			file.Requests[i].Comment = comment
+			changed = true
+		}
+		if row.Name != "" && usbids.IsGenericName(req.Name) {
+			file.Requests[i].Name = usbids.FriendlyName(row.VendorID, row.ProductID, row.Name)
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveActivityUnlocked(dir, file)
+	}
+}
+
+func MarkQueuedRequestSubmitted(dir, queuedID, grantID string) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	file := loadActivityUnlocked(dir)
+	changed := false
+	for i, req := range file.Requests {
+		if req.ID == queuedID {
+			if grantID != "" {
+				file.Requests[i].ID = grantID
+			}
+			file.Requests[i].Comment = ""
+			file.Requests[i].Status = "pending"
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveActivityUnlocked(dir, file)
+	}
+}
+
+func MarkRequestEnded(dir, grantID string) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	file := loadActivityUnlocked(dir)
+	changed := false
+	for i, req := range file.Requests {
+		if req.ID == grantID && req.Status != "expired" {
+			file.Requests[i].Status = "expired"
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveActivityUnlocked(dir, file)
+	}
 }
 
 func actionLabel(event platform.Event, dryRun bool) string {

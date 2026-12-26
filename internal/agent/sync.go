@@ -35,6 +35,8 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	pinned := decodeKey(state.SigningKey)
 	bundle, err := source.PolicyFor(consoleSessions(platform.ReadSessions()), pinned)
 	if err != nil {
+		state.LastSyncError = err.Error()
+		_ = Save(dir, *state)
 		return offlineCacheReport(dir, pinned)
 	}
 	if err := verifyBundle(bundle, pinned); err != nil {
@@ -64,6 +66,9 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	state.AppliedPolicyID = bundle.PolicyID
 	state.AppliedPolicyName = bundle.PolicyName
 	state.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	state.LastSyncError = ""
+	ApplyAccessRequests(dir, bundle.AccessRequests)
+	flushQueuedRequests(dir, clientFrom(dir, *state))
 	if err := Save(dir, *state); err != nil {
 		return ipc.Response{OK: false, Error: "The signed policy was stored but local state could not be saved."}
 	}

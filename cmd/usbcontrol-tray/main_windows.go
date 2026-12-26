@@ -28,6 +28,7 @@ const (
 	wmApp               = 0x8000
 	wmTray              = wmApp + 1
 	wmRefresh           = wmApp + 2
+	wmRequestException  = wmApp + 3
 	wmLButtonUp         = 0x0202
 	wmRButtonUp         = 0x0205
 	nifMessage          = 0x0001
@@ -68,6 +69,8 @@ var (
 	latest           tray.View
 	lastBlockKey     string
 	encryptionPrompt bool
+	toastGate        = tray.NewToastGate(45 * time.Second)
+	pendingRequest   ipc.TrayEvent
 )
 
 func latestView() tray.View {
@@ -124,8 +127,12 @@ func ptr(p *uint16) uintptr { return uintptr(unsafe.Pointer(p)) }
 func runTray() {
 	runtime.LockOSThread()
 	if !acquireTrayMutex() {
+		if wantsRequestException() {
+			signalExistingTray()
+		}
 		return
 	}
+	tray.InitToastRuntime()
 	instance := call(kernel, "GetModuleHandleW", 0)
 	icon = loadBrandIcon(instance, 32)
 	iconSmall = loadBrandIcon(instance, 16)
@@ -149,6 +156,10 @@ func runTray() {
 	}
 	createMainWindow(instance)
 	addIcon()
+	if wantsRequestException() {
+		showMainWindow()
+		openRequestForPending()
+	}
 	go poll()
 	var m message
 	for int32(call(user32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
@@ -183,21 +194,25 @@ func notifyBlocked(view tray.View) {
 	if !ok {
 		return
 	}
-	key := tray.BlockKey(event)
-	if key == lastBlockKey {
+	if !toastGate.Allow(event, time.Now()) {
 		return
 	}
-	lastBlockKey = key
+	lastBlockKey = tray.BlockKey(event)
+	pendingRequest = event
 	title, detail := tray.BlockNotice(event)
 	encryptionPrompt = tray.EncryptionRestricted(event.Reason)
+	body := detail + ". Click to request access."
 	if encryptionPrompt {
-		copyInfo(title, detail+" Click to open BitLocker To Go.")
+		body = detail + " Click to open BitLocker To Go."
 	} else {
-		copyInfo(title, detail+". Click to request access.")
+		body = tray.FriendlyEventName(event) + " · " + detail + ". Request exception"
 	}
-	nid.flags = nifMessage | nifIcon | nifTip | nifInfo
-	nid.infoFlags = niifWarning
-	call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
+	if err := tray.ShowBlockedToast(title, body); err != nil {
+		copyInfo(title, body)
+		nid.flags = nifMessage | nifIcon | nifTip | nifInfo
+		nid.infoFlags = niifWarning
+		call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
 }
 
 var lastRebootNotice bool
@@ -336,8 +351,12 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 				return 0
 			}
 			showMainWindow()
-			openRequestWizard()
+			openRequestForPending()
 		}
+		return 0
+	case wmRequestException:
+		showMainWindow()
+		openRequestForPending()
 		return 0
 	case wmCommand:
 		switch wp & 0xffff {
@@ -375,8 +394,16 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 
 func showMenu() {
 	menu := call(user32, "CreatePopupMenu")
+	view := latestView()
+	posture := tray.MenuPosture(view.DryRun, view.DefaultPosture)
+	online := view.Connected && !strings.Contains(strings.ToLower(view.SyncStatus), "offline")
+	lastSync, _ := time.Parse(time.RFC3339, view.LastSyncAt)
+	syncLine := tray.MenuSync(online, view.SyncStatus, lastSync, time.Now(), view.QueueEvents, view.QueueRequests)
 	appendMenu(menu, mfString, idOpen, "Open PortCrest")
 	appendMenu(menu, mfString, idConsole, "Open console")
+	appendMenu(menu, mfSeparator, 0, "")
+	appendMenu(menu, mfString|0x0003, 0, posture)
+	appendMenu(menu, mfString|0x0003, 0, syncLine)
 	appendMenu(menu, mfSeparator, 0, "")
 	appendMenu(menu, mfString, idRequest, "Request USB access")
 	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
@@ -477,6 +504,22 @@ func itoa(value uint32) string {
 		value /= 10
 	}
 	return string(buf[i:])
+}
+
+func wantsRequestException() bool {
+	for _, arg := range os.Args[1:] {
+		if strings.Contains(strings.ToLower(arg), "request-exception") {
+			return true
+		}
+	}
+	return false
+}
+
+func signalExistingTray() {
+	found := call(user32, "FindWindowW", uintptr(unsafe.Pointer(w("PortCrestTrayWindow"))), 0)
+	if found != 0 {
+		call(user32, "PostMessageW", found, wmRequestException, 0, 0)
+	}
 }
 
 func openBitLockerToGo() {

@@ -107,9 +107,27 @@ type UpdateManifest struct {
 	SigningKey     string         `json:"signingKey,omitempty"`
 }
 
+type AccessRequestStatus struct {
+	ID               string `json:"id"`
+	Status           string `json:"status"`
+	VendorID         string `json:"vendorId"`
+	ProductID        string `json:"productId"`
+	Serial           string `json:"serial"`
+	ClassName        string `json:"className"`
+	Name             string `json:"name"`
+	Reason           string `json:"reason"`
+	Minutes          int    `json:"minutes"`
+	Access           string `json:"access"`
+	RequestedAt      string `json:"requestedAt"`
+	DecidedAt        string `json:"decidedAt"`
+	ExpiresAt        string `json:"expiresAt"`
+	DecisionComment  string `json:"decisionComment"`
+}
+
 type PolicyBundle struct {
 	Policy           policy.Document
 	Grants           []policy.Grant
+	AccessRequests   []AccessRequestStatus
 	Subjects         []policy.AccessUser
 	Compliance       string
 	PolicyID         string
@@ -258,9 +276,10 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
 	}
 	var signed struct {
-		Policy           policy.Document     `json:"policy"`
-		Grants           []policy.Grant      `json:"grants"`
-		Subjects         []policy.AccessUser `json:"subjects"`
+		Policy           policy.Document        `json:"policy"`
+		Grants           []policy.Grant         `json:"grants"`
+		AccessRequests   []AccessRequestStatus  `json:"accessRequests"`
+		Subjects         []policy.AccessUser    `json:"subjects"`
 		Compliance       string              `json:"compliance"`
 		PolicyID         string              `json:"policyId"`
 		PolicyName       string              `json:"policyName"`
@@ -279,7 +298,7 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		}
 	}
 	return PolicyBundle{
-		Policy: signed.Policy, Grants: signed.Grants, Subjects: signed.Subjects, Compliance: signed.Compliance,
+		Policy: signed.Policy, Grants: signed.Grants, AccessRequests: signed.AccessRequests, Subjects: signed.Subjects, Compliance: signed.Compliance,
 		PolicyID: signed.PolicyID, PolicyName: signed.PolicyName,
 		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures, Update: signed.Update,
 		UninstallPINHash: signed.UninstallPINHash, EndpointGroupIDs: signed.EndpointGroupIDs,
@@ -467,12 +486,19 @@ func (c *Client) DownloadUpdate(path string) ([]byte, error) {
 }
 
 func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser, access string) (string, error) {
+	return c.RequestWithID(reason, minutes, device, user, access, device.Serial+device.VendorID)
+}
+
+func (c *Client) RequestWithID(reason string, minutes int, device policy.Device, user policy.AccessUser, access, clientRequestID string) (string, error) {
 	if access != "read" {
 		access = "write"
 	}
+	if strings.TrimSpace(clientRequestID) == "" {
+		clientRequestID = device.Serial + device.VendorID
+	}
 	body, _ := json.Marshal(map[string]any{
 		"reason": reason, "minutes": minutes, "vendorId": device.VendorID, "productId": device.ProductID,
-		"serial": device.Serial, "className": device.Class, "name": device.Name, "clientRequestId": device.Serial + device.VendorID,
+		"serial": device.Serial, "className": device.Class, "name": device.Name, "clientRequestId": clientRequestID,
 		"subjectUpn": user.UPN, "subjectSid": user.SID, "access": access,
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/agent/access", body, true)
@@ -488,6 +514,36 @@ func (c *Client) Request(reason string, minutes int, device policy.Device, user 
 		return "", fmt.Errorf("%s", payload.Error)
 	}
 	return payload.ID, nil
+}
+
+func (c *Client) EndGrant(grantID string) error {
+	body, _ := json.Marshal(map[string]string{"grantId": grantID})
+	response, err := c.do(http.MethodPost, "/api/v1/agent/access/end", body, true)
+	if err != nil {
+		return err
+	}
+	var payload struct {
+		Error  string `json:"error"`
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(response, &payload)
+	if payload.Error != "" {
+		return fmt.Errorf("%s", payload.Error)
+	}
+	return nil
+}
+
+func OfflineError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	for _, needle := range []string{"connection refused", "no such host", "timeout", "temporar", "unreachable", "network is unreachable", "i/o timeout", "connection reset", "tls handshake timeout", "server misbehaving"} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) ReportUnlock(code string, device policy.Device) error {
