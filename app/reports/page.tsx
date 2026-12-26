@@ -7,7 +7,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const locked = consoleLock(ctx, "operator");
   if (locked) return <p className="lede">{locked}</p>;
   const queryParams = await searchParams;
-  const { events, chain } = ctx.service.events(ctx.tenant.id);
+  const chain = ctx.service.chainStatus(ctx.tenant.id);
+  const eventCount = ctx.service.eventCount(ctx.tenant.id);
   const from = queryParams.from || "";
   const to = queryParams.to || "";
   const q = (queryParams.q || "").toLowerCase();
@@ -20,7 +21,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     summary = ctx.service.dashboard(ctx.tenant.id).summary;
   }
   const query = `tenant=${encodeURIComponent(ctx.tenant.id)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
-  let filtered = [...events].reverse();
+  let filtered: Awaited<ReturnType<typeof ctx.service.investigations>>["events"] = [];
   try {
     const page = ctx.service.investigations(ctx.tenant.id, { from, to, q: queryParams.q || "", limit: 200 });
     filtered = page.events;
@@ -89,7 +90,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         <div className="field"><span>Filter</span><button className="button" type="submit">Show</button></div>
       </form>
       {rangeError ? <p className="error">{rangeError}</p> : null}
-      {events.length === 0 ? (
+      {eventCount === 0 ? (
         <div className="empty"><h2>The log is empty</h2><p>Enroll a computer or change a policy and the first row will appear here.</p></div>
       ) : filtered.length === 0 ? (
         <div className="empty"><h2>No matches</h2><p>The log has rows, but none match this query.</p></div>

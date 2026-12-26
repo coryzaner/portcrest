@@ -12,6 +12,7 @@ export function openPgSync(connectionString: string): PgSync {
   const signal = new Int32Array(new SharedArrayBuffer(4));
   const channel = new MessageChannel();
   const worker = new Worker(workerPath());
+  worker.unref();
   worker.postMessage({ connectionString, port: channel.port2, signal }, [channel.port2]);
   const port = channel.port1;
   let nextId = 0;

@@ -5,6 +5,8 @@ dist/
 data/
 bin/
 coverage/
+!app/reports/coverage/
+!app/reports/coverage/**
 *.pem
 *.exe
 *.log

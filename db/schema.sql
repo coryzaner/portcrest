@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS memberships (
 );
 CREATE INDEX IF NOT EXISTS events_tenant_seq ON events (tenant_id, seq);
 CREATE UNIQUE INDEX IF NOT EXISTS events_tenant_seq_uq ON events (tenant_id, seq);
+CREATE INDEX IF NOT EXISTS events_endpoint_client ON events (endpoint_id, client_event_id);
+CREATE INDEX IF NOT EXISTS events_tenant_type ON events (tenant_id, ((json->>'type')));
+CREATE INDEX IF NOT EXISTS events_tenant_recorded ON events (tenant_id, ((json->>'recordedAt')));
+CREATE INDEX IF NOT EXISTS events_tenant_decision ON events (tenant_id, ((json->>'decision')));
+CREATE INDEX IF NOT EXISTS events_tenant_endpoint ON events (tenant_id, endpoint_id);
 CREATE UNIQUE INDEX IF NOT EXISTS memberships_tenant_member ON memberships (tenant_id, member_id);
 CREATE TABLE IF NOT EXISTS records (
   id text PRIMARY KEY,

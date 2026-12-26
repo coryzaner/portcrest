@@ -40,17 +40,25 @@ export function buildEvidencePack(input: {
   policies: { id: string; name: string; version: number; updatedAt: string; archived?: boolean; document: PolicyDocument }[];
   grants: { id: string; status: string; subjectUpn?: string; approver: string; requestedAt: string; decidedAt: string; expiresAt: string; reason: string }[];
   reviews: { id: string; name: string; status: string; startedAt: string; dueAt: string; items: { decision: string }[] }[];
+  chain?: { intact: boolean; checked: number; brokenAt?: number; reason?: string };
+  head?: string;
+  typeCounts?: Record<string, number>;
+  decisionCounts?: Record<string, number>;
 }): EvidencePack {
   const events = input.events.filter((event) => inRange(event.recordedAt, input.from, input.to));
-  const chain = verifyChain(input.events);
-  const head = input.events.length ? input.events[input.events.length - 1].hash : GENESIS;
-  const decisions: Record<string, number> = {};
-  for (const event of events) {
-    const key = event.decision || "unknown";
-    decisions[key] = (decisions[key] || 0) + 1;
+  const chain = input.chain || verifyChain(input.events);
+  const head = input.head ?? (input.events.length ? input.events[input.events.length - 1].hash : GENESIS);
+  const decisions: Record<string, number> = input.decisionCounts ? { ...input.decisionCounts } : {};
+  if (!input.decisionCounts) {
+    for (const event of events) {
+      const key = event.decision || "unknown";
+      decisions[key] = (decisions[key] || 0) + 1;
+    }
   }
-  const counts = new Map<string, number>();
-  for (const event of events) counts.set(event.type, (counts.get(event.type) || 0) + 1);
+  const counts = new Map<string, number>(Object.entries(input.typeCounts || {}));
+  if (!input.typeCounts) {
+    for (const event of events) counts.set(event.type, (counts.get(event.type) || 0) + 1);
+  }
   const body: Omit<EvidencePack, "contentHash"> = {
     product: input.product,
     generatedAt: input.generatedAt,

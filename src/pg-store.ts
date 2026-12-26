@@ -1,5 +1,7 @@
 import { schemaSql, openPgSync, type PgSync } from "./pg-sync.js";
 import { repairSampleLabApprovers, seedDemo } from "./seed.js";
+import { buildEventWhere, eventLimitSql, eventOrderSql, investigateFromQueries, type DeviceEventStat, type EventQuery } from "./event-query.js";
+import type { InvestigationQuery } from "./investigations.js";
 import { RecordConflict, type DeviceRow, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type JsonRecord, type Membership, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
 
 type Row = { json: unknown };
@@ -97,6 +99,59 @@ class PostgresStore implements Store {
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;
     return this.one<StoredEvent>("SELECT json FROM events WHERE endpoint_id = $1 AND client_event_id = $2", endpointId, clientEventId);
+  }
+  countEvents(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("postgres", tenantId, query);
+    const row = this.db.query<{ n: string | number }>(`SELECT COUNT(*)::int AS n FROM events WHERE ${where.sql}`, where.params)[0];
+    return Number(row?.n || 0);
+  }
+  queryEvents(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("postgres", tenantId, query);
+    const params = [...where.params];
+    const limit = eventLimitSql("postgres", query, params);
+    return this.rows<StoredEvent>(`SELECT json FROM events WHERE ${where.sql} ORDER BY ${eventOrderSql("postgres", query.order)} ${limit}`, ...params);
+  }
+  hasEventType(tenantId: string, type: string) {
+    return this.db.query("SELECT 1 AS n FROM events WHERE tenant_id = $1 AND json->>'type' = $2 LIMIT 1", [tenantId, type]).length > 0;
+  }
+  recentEvents(tenantId: string, limit: number) { return this.queryEvents(tenantId, { order: "seqDesc", limit }); }
+  eventsAfter(tenantId: string, afterSeq: number, limit?: number) { return this.queryEvents(tenantId, { afterSeq, order: "seqAsc", limit }); }
+  blocksByClass(tenantId: string) {
+    return this.db.query<{ key: string; count: string | number }>(
+      `SELECT coalesce(nullif(json->>'class', ''), 'other') AS key, COUNT(*)::int AS count
+       FROM events
+       WHERE tenant_id = $1 AND (json->>'decision' = 'block' OR json->>'type' = 'device.blocked')
+       GROUP BY 1
+       ORDER BY count DESC`,
+      [tenantId],
+    ).map((row) => ({ key: row.key, count: Number(row.count) }));
+  }
+  eventTypeCounts(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("postgres", tenantId, query);
+    const rows = this.db.query<{ key: string; count: string | number }>(`SELECT json->>'type' AS key, COUNT(*)::int AS count FROM events WHERE ${where.sql} GROUP BY 1`, where.params);
+    return Object.fromEntries(rows.map((row) => [row.key || "unknown", Number(row.count)]));
+  }
+  eventDecisionCounts(tenantId: string, query: EventQuery = {}) {
+    const where = buildEventWhere("postgres", tenantId, query);
+    const rows = this.db.query<{ key: string; count: string | number }>(`SELECT coalesce(nullif(json->>'decision', ''), 'unknown') AS key, COUNT(*)::int AS count FROM events WHERE ${where.sql} GROUP BY 1`, where.params);
+    return Object.fromEntries(rows.map((row) => [row.key, Number(row.count)]));
+  }
+  deviceEventStats(tenantId: string) {
+    return this.db.query<DeviceEventStat>(
+      `SELECT coalesce(json->>'vendorId', '') AS "vendorId",
+              coalesce(json->>'productId', '') AS "productId",
+              coalesce(json->>'serial', '') AS serial,
+              coalesce(json->>'class', '') AS "className",
+              SUM(CASE WHEN json->>'type' = 'device.blocked' OR json->>'decision' = 'block' THEN 1 ELSE 0 END)::int AS blocks,
+              SUM(CASE WHEN json->>'type' IN ('device.allowed', 'storage.used') OR json->>'decision' = 'allow' THEN 1 ELSE 0 END)::int AS mounts
+       FROM events
+       WHERE tenant_id = $1 AND (coalesce(json->>'vendorId', '') <> '' OR coalesce(json->>'productId', '') <> '')
+       GROUP BY 1, 2, 3, 4`,
+      [tenantId],
+    ).map((row) => ({ ...row, mounts: Number(row.mounts), blocks: Number(row.blocks) }));
+  }
+  investigateEvents(tenantId: string, query: InvestigationQuery) {
+    return investigateFromQueries(tenantId, query, this);
   }
   insertToken(row: EnrollToken) { this.db.query("INSERT INTO tokens (id, tenant_id, token_hash, json) VALUES ($1, $2, $3, $4::jsonb)", [row.id, row.tenantId, row.tokenHash, JSON.stringify(row)]); }
   tokenByHash(hash: string) { return this.one<EnrollToken>("SELECT json FROM tokens WHERE token_hash = $1", hash); }

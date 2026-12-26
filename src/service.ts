@@ -2,11 +2,13 @@ import { timingSafeEqual } from "node:crypto";
 import { decideStorage } from "./access.js";
 import { buildEvidencePack } from "./evidence.js";
 import { executiveSummary } from "./executive.js";
-import { investigate, investigationCsv } from "./investigations.js";
+import { investigationCsv } from "./investigations.js";
 import { slackBlocks, teamsCard } from "./notify.js";
 import { effectiveAccess } from "./posture.js";
 import { allowedTenants, type ConsoleRole } from "./auth.js";
-import { GENESIS, seal, verifyChain, type ChainBody, type VerifyResult } from "./chain.js";
+import { GENESIS, seal, type ChainBody, type VerifyResult } from "./chain.js";
+import { cachedChainStatus, resetChainCache, verifyTenantChain } from "./chain-cache.js";
+import { DLP_TYPES, SCAN_TYPES } from "./event-query.js";
 import { matchingGroupIds, adMode, resolveAdBind, type AdBind } from "./ad.js";
 import {
   adBadge, bindFromStored, clamavBadge, defenderBadge, intuneBadge, microsoftBadge, publicAdConnector, purviewBadge, siemBadge, windowsIdentitySummary,
@@ -42,7 +44,7 @@ import { loadProduct } from "./product.js";
 import { publicKeyRaw, signCanonical } from "./signing.js";
 import { computeDirectoryStatus, directoryChecklistDone, directoryConfigured } from "./directory-status.js";
 import { coverageCsv, coverageReport } from "./coverage.js";
-import { deviceTypeCsv, deviceTypeReport } from "./device-types.js";
+import { deviceTypeCsv, deviceTypeReportFromStats } from "./device-types.js";
 import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, safeGatewayUrl, winrmPushScript } from "./agent-push.js";
 import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas, scimList, serviceProviderConfig, userFromBody, type ScimGroup, type ScimUser } from "./scim.js";
 import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, normalizeRoleMaps, publicOidc, publicSaml, publicScimToken, type OidcConfig, type SamlConfig, type ScimTokenRecord } from "./sso.js";
@@ -167,8 +169,7 @@ export class Service {
     const endpoints = this.store.listEndpoints(tenantId);
     const devices = this.store.listDevices(tenantId);
     const grants = this.store.listGrants(tenantId);
-    const events = this.store.listEvents(tenantId);
-    const chain = this.chainStatus(events);
+    const chain = this.chainStatus(tenantId);
     const onlineCutoff = Date.now() - 15 * 60_000;
     const tokens = this.store.listTokens(tenantId);
     const realComputer = endpoints.some((row) => !row.sample);
@@ -188,11 +189,11 @@ export class Service {
         computers: endpoints.length,
         online: endpoints.filter((row) => Date.parse(row.lastSeenAt) >= onlineCutoff).length,
         devices: devices.length,
-        blocked: events.filter((event) => event.decision === "block" || event.type === "device.blocked").length,
+        blocked: this.store.countEvents(tenantId, { blocked: true }),
         waiting: grants.filter((row) => row.status === "pending").length,
       },
       chain,
-      recent: events.slice(-24).reverse().map(publicEvent),
+      recent: this.store.recentEvents(tenantId, 24).map(publicEvent),
       operations: this.operationsDashboard(tenantId),
     };
   }
@@ -204,7 +205,6 @@ export class Service {
     const coverage = coverageReport(endpoints, snapshot);
     const now = Date.now();
     const latest = loadProduct().version;
-    const events = this.store.listEvents(tenantId);
     const day = 24 * 3600_000;
     const health = {
       online: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) < 15 * 60_000).length,
@@ -212,21 +212,15 @@ export class Service {
       offline: endpoints.filter((row) => now - Date.parse(row.lastSeenAt) >= 7 * day).length,
     };
     const drift = endpoints.filter((row) => row.agentVersion && row.agentVersion !== latest).length;
-    const since = (days: number) => events.filter((event) => now - Date.parse(event.recordedAt) <= days * day);
-    const detections = (rows: typeof events) => rows.filter((event) => event.type.startsWith("scan.") || event.type.startsWith("dlp.")).length;
-    const classCounts = new Map<string, number>();
-    for (const event of events.filter((item) => item.decision === "block" || item.type === "device.blocked")) {
-      const key = event.class || "other";
-      classCounts.set(key, (classCounts.get(key) || 0) + 1);
-    }
+    const detectionsSince = (days: number) => this.store.countEvents(tenantId, { typePrefixes: ["scan.", "dlp."], fromMs: now - days * day });
     return {
       coverage,
       health,
       drift,
       latestVersion: latest,
-      blocksByClass: [...classCounts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count),
-      detections7d: detections(since(7)),
-      detections30d: detections(since(30)),
+      blocksByClass: this.store.blocksByClass(tenantId),
+      detections7d: detectionsSince(7),
+      detections30d: detectionsSince(30),
     };
   }
 
@@ -239,7 +233,7 @@ export class Service {
   }
 
   deviceTypeView(tenantId: string, classFilter = "") {
-    return deviceTypeReport(this.store.listDevices(tenantId), this.store.listEvents(tenantId), classFilter);
+    return deviceTypeReportFromStats(this.store.listDevices(tenantId), this.store.deviceEventStats(tenantId), classFilter);
   }
 
   deviceTypeCsv(tenantId: string, classFilter = "") {
@@ -579,9 +573,8 @@ export class Service {
 
   noteUnconfiguredSyncCorrection(tenantId: string) {
     this.requireTenant(tenantId);
-    const events = this.store.listEvents(tenantId);
-    if (events.some((event) => event.type === "directory.sync_corrected")) return;
-    const prior = events.filter((event) => event.type === "directory.synced" && !/connector=/.test(event.detail));
+    if (this.store.hasEventType(tenantId, "directory.sync_corrected")) return;
+    const prior = this.store.queryEvents(tenantId, { types: ["directory.synced"] }).filter((event) => !/connector=/.test(event.detail));
     this.audit(tenantId, "", "directory.sync_corrected", "audit", "system", `Noted ${prior.length} earlier directory.synced rows written without a configured connector. Original rows were left in place so the hash chain still verifies.`, {}, deviceBlank());
   }
 
@@ -677,7 +670,7 @@ export class Service {
     const signatures = this.signatureView(tenantId);
     const endpoints = this.store.listEndpoints(tenantId);
     const ad = this.publicAdConnector(tenantId);
-    const consented = this.store.listEvents(tenantId).some((event) => event.type === "directory.entra_consented");
+    const consented = this.store.hasEventType(tenantId, "directory.entra_consented");
     const microsoft = microsoftBadge({ tenant, directory: directory.status, consented });
     const identity = windowsIdentitySummary(endpoints);
     const lastDirectorySync = directory.status.syncedAt || directory.snapshot?.syncedAt || "";
@@ -829,18 +822,26 @@ export class Service {
   events(tenantId: string) {
     this.requireTenant(tenantId);
     const events = this.store.listEvents(tenantId);
-    return { events: events.map(publicEvent), chain: this.chainStatus(events) };
+    return { events: events.map(publicEvent), chain: this.chainStatus(tenantId, true) };
+  }
+
+  eventCount(tenantId: string) {
+    this.requireTenant(tenantId);
+    return this.store.countEvents(tenantId);
   }
 
   verify(tenantId: string): VerifyResult {
     this.requireTenant(tenantId);
-    return verifyChain(this.store.listEvents(tenantId));
+    const result = verifyTenantChain(this.store, tenantId);
+    resetChainCache(this.store);
+    cachedChainStatus(this.store, tenantId, { full: true });
+    return result;
   }
 
   evidence(tenantId: string) {
     const tenant = this.requireTenant(tenantId);
     const events = this.store.listEvents(tenantId);
-    return { tenant: tenant.name, generatedAt: nowIso(), chain: verifyChain(events), events };
+    return { tenant: tenant.name, generatedAt: nowIso(), chain: verifyTenantChain(this.store, tenantId), events };
   }
 
   enroll(rawToken: string, meta: { hostname: string; os: string; osVersion: string; agentVersion: string; csrPem: string; machineId?: string; agentToken?: string; certFingerprint?: string }) {
@@ -1418,21 +1419,10 @@ export class Service {
 
   dashboard(tenantId: string, query: { from?: string; to?: string } = {}) {
     this.requireTenant(tenantId);
-    let events = this.store.listEvents(tenantId);
+    const range = { from: query.from, to: query.to };
     if (query.from || query.to) {
       try {
-        events = investigate(events, { from: query.from, to: query.to, limit: 200 }).events as StoredEvent[];
-        const all = investigate(this.store.listEvents(tenantId), { from: query.from, to: query.to, limit: 200 });
-        const ids = new Set<number>();
-        let cursor = "";
-        for (;;) {
-          const page = investigate(this.store.listEvents(tenantId), { from: query.from, to: query.to, limit: 200, cursor });
-          for (const event of page.events) ids.add(event.seq);
-          if (!page.next) break;
-          cursor = page.next;
-        }
-        events = this.store.listEvents(tenantId).filter((event) => ids.has(event.seq));
-        void all;
+        this.store.investigateEvents(tenantId, { from: query.from, to: query.to, limit: 1 });
       } catch (error) {
         if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
         throw error;
@@ -1440,7 +1430,7 @@ export class Service {
     }
     const endpoints = this.store.listEndpoints(tenantId);
     const names = new Map(endpoints.map((row) => [row.id, row.hostname]));
-    const summary = summarize(events, endpoints, names);
+    const summary = summarize(this.reportEvents(tenantId, range), endpoints, names);
     return { summary, csv: reportCsv(summary) };
   }
 
@@ -1846,19 +1836,24 @@ export class Service {
 
   evidencePack(tenantId: string, from = "", to = "") {
     const tenant = this.requireTenant(tenantId);
-    const events = this.store.listEvents(tenantId);
     const policies = this.store.listPolicies(tenantId);
     const grants = this.store.listGrants(tenantId);
     const reviews = this.campaigns(tenantId);
+    const range = from || to ? { from, to } : {};
+    const last = this.store.lastEvent(tenantId);
     return buildEvidencePack({
-      product: "USB Control", tenant: tenant.name, generatedAt: nowIso(), from, to, events, policies, grants, reviews,
+      product: "USB Control", tenant: tenant.name, generatedAt: nowIso(), from, to, events: [], policies, grants, reviews,
+      chain: verifyTenantChain(this.store, tenantId),
+      head: last?.hash || GENESIS,
+      typeCounts: this.store.eventTypeCounts(tenantId, range),
+      decisionCounts: this.store.eventDecisionCounts(tenantId, range),
     });
   }
 
   investigations(tenantId: string, query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number }) {
     this.requireTenant(tenantId);
     try {
-      const page = investigate(this.store.listEvents(tenantId), query);
+      const page = this.store.investigateEvents(tenantId, query);
       return { ...page, events: page.events.map(publicEvent), csv: investigationCsv(page.events) };
     } catch (error) {
       if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
@@ -1875,7 +1870,7 @@ export class Service {
       range,
       exceptions: policies.flatMap((policy) => policy.document.exceptions || []),
       grants: this.store.listGrants(tenantId),
-      events: this.store.listEvents(tenantId),
+      events: this.executiveEvents(tenantId, range, now),
       reviews: this.campaigns(tenantId),
       endpointNames: names,
     });
@@ -2206,7 +2201,7 @@ export class Service {
     this.requireTenant(tenantId);
     const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
     const policies = this.activePolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, document: completePolicy(policy.document) }));
-    const board = scanBoard(this.store.listEvents(tenantId), names);
+    const board = scanBoard(this.store.queryEvents(tenantId, { types: SCAN_TYPES }), names);
     const exceptions = this.store.listPolicies(tenantId).flatMap((policy) => completePolicy(policy.document).scanExceptions.map((item) => ({ ...item, policyId: policy.id, policyName: policy.name, status: item.expiresAt && Date.parse(item.expiresAt) < Date.now() ? "expired" : "active" })));
     return {
       ...board,
@@ -2385,7 +2380,7 @@ export class Service {
       policies: this.store.listPolicies(tenantId),
       directory: this.store.getDirectory(tenantId),
       usage: this.store.listRecords(tenantId, "usage").map((row) => row.json as UsageRow),
-      events: this.store.listEvents(tenantId),
+      events: this.insightEvents(tenantId, days),
       devices: this.store.listDevices(tenantId).map((device) => ({ ...device, consoleUser: endpoints.get(device.endpointId) || "" })),
       names,
       windowDays: days,
@@ -2436,7 +2431,7 @@ export class Service {
     this.requireTenant(tenantId);
     const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
     const policies = this.activePolicies(tenantId).map((policy) => ({ id: policy.id, name: policy.name, dlp: completePolicy(policy.document).dlp }));
-    const events = dlpEvents(this.store.listEvents(tenantId), names);
+    const events = dlpEvents(this.store.queryEvents(tenantId, { types: DLP_TYPES }), names);
     return { policies, events, csv: dlpCsv(events), purview: this.purviewLabels(tenantId) };
   }
 
@@ -2618,9 +2613,35 @@ export class Service {
     return { preview, policy: added.policy, scanExceptionId };
   }
 
-  private chainStatus(events: StoredEvent[]) {
-    const result = verifyChain(events);
-    return { ...result, head: events.length ? events[events.length - 1].hash : GENESIS };
+  chainStatus(tenantId: string, full = false) {
+    this.requireTenant(tenantId);
+    return cachedChainStatus(this.store, tenantId, { full });
+  }
+
+  private reportEvents(tenantId: string, query: { from?: string; to?: string }) {
+    const range = { from: query.from, to: query.to };
+    const rows = [
+      ...this.store.queryEvents(tenantId, { ...range, blockedDevice: true }),
+      ...this.store.queryEvents(tenantId, { ...range, typePrefixes: ["scan.", "jit.", "exception.", "access.review."] }),
+      ...this.store.queryEvents(tenantId, { ...range, types: ["policy.updated", "scan.exempt"] }),
+    ];
+    const seen = new Set<number>();
+    return rows.filter((event) => {
+      if (seen.has(event.seq)) return false;
+      seen.add(event.seq);
+      return true;
+    });
+  }
+
+  private executiveEvents(tenantId: string, range: string, now: number) {
+    const days = range === "24h" ? 1 : range === "7d" ? 7 : range === "90d" ? 90 : 30;
+    return this.store.queryEvents(tenantId, { blockedDevice: true, fromMs: now - days * 86400000, toMs: now });
+  }
+
+  private insightEvents(tenantId: string, days: number) {
+    const window = days === 1 || days === 7 || days === 60 || days === 90 ? days : 30;
+    const now = Date.now();
+    return this.store.queryEvents(tenantId, { activityWindow: true, fromMs: now - window * 86400000, toMs: now + 60_000 });
   }
 
   private async downloadOrReject(url: string, transport?: SignatureTransport, engine: SignatureEngine = "clamav", online = false): Promise<Buffer> {

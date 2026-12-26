@@ -95,10 +95,15 @@ export function seal(prevHash: string, body: ChainBody): ChainedEvent {
 export type VerifyResult = { intact: boolean; checked: number; brokenAt?: number; reason?: string };
 
 export function verifyChain(events: ChainedEvent[]): VerifyResult {
-  let prev = GENESIS;
+  return verifyChainFrom(GENESIS, 0, events);
+}
+
+/** Continues a previously verified prefix. `lastSeq` is 0 and `prevHash` is GENESIS at the start of the log. */
+export function verifyChainFrom(prevHash: string, lastSeq: number, events: ChainedEvent[]): VerifyResult {
+  let prev = prevHash;
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
-    if (event.seq !== i + 1) {
+    if (event.seq !== lastSeq + i + 1) {
       return { intact: false, checked: i, brokenAt: event.seq, reason: "The sequence has a gap." };
     }
     if (event.prevHash !== prev) {
