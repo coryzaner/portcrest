@@ -11,6 +11,7 @@ export type InvestigationQuery = {
   q?: string;
   cursor?: string;
   limit?: number;
+  excludeEndpointIds?: string[];
 };
 
 export function investigate(events: StoredEvent[], query: InvestigationQuery) {
@@ -22,6 +23,7 @@ export function investigate(events: StoredEvent[], query: InvestigationQuery) {
   const types = new Set((query.types || []).map((item) => item.trim()).filter(Boolean));
   const filtered = events.filter((event) => {
     if (endpoint && event.endpointId !== endpoint) return false;
+    if ((query.excludeEndpointIds || []).length > 0 && event.endpointId && query.excludeEndpointIds!.includes(event.endpointId)) return false;
     if (user && !`${event.actor} ${event.detail}`.toLowerCase().includes(user)) return false;
     if (device) {
       const hay = `${event.serial} ${event.vendorId} ${event.productId} ${event.deviceName}`.toLowerCase();

@@ -3,7 +3,7 @@ import { managementLabel } from "../lib/text";
 import { ConnectorStatusPill } from "../../components/ops/connector-status-pill";
 import { EndpointsBoard, type EndpointRecord } from "../../components/ops/endpoints-board";
 
-export async function EndpointsScreen({ heading, lede, open, showHidden = false }: { heading: string; lede: string; open?: string; showHidden?: boolean }) {
+export async function EndpointsScreen({ heading, lede, open, showHidden = false, listPath = "/endpoints" }: { heading: string; lede: string; open?: string; showHidden?: boolean; listPath?: string }) {
   const ctx = await loadConsole();
   if (!ready(ctx)) return null;
   const locked = consoleLock(ctx);
@@ -82,6 +82,7 @@ export async function EndpointsScreen({ heading, lede, open, showHidden = false 
       showHidden={showHidden}
       archivePolicy={archivePolicy}
       fleet={fleet}
+      listPath={listPath}
     />
     </div>
   );

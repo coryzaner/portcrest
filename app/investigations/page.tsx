@@ -15,7 +15,7 @@ export default async function InvestigationsPage({ searchParams }: { searchParam
   let page;
   let error = "";
   try {
-    page = ctx.service.investigations(ctx.tenant.id, { user: query.user, device: query.device, endpoint: query.endpoint, from: query.from, to: query.to, cursor: query.cursor, q: query.q, types: selected, limit: 50, includeHidden: query.archived === "1" });
+    page = ctx.service.investigations(ctx.tenant.id, { user: query.user, device: query.device, endpoint: query.endpoint, from: query.from, to: query.to, cursor: query.cursor, q: query.q, types: selected, limit: 50, includeHidden: query.archived === "1" || Boolean(query.endpoint) });
   } catch (caught) {
     error = caught instanceof ServiceError ? caught.message : "The date range could not be used.";
     page = { total: 0, next: "", events: [], csv: "", logEmpty: ctx.service.eventCount(ctx.tenant.id) === 0 };

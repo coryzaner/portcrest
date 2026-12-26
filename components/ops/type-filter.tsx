@@ -30,6 +30,9 @@ export function InvestigationTypeFilter({ options, selected }: { options: { valu
           );
         })}
       </div>
+      {picked.filter((value) => !visible.some((item) => item.value === value)).map((value) => (
+        <input key={`hidden-${value}`} type="hidden" name="types" value={value} />
+      ))}
       <p className="note">{picked.length === 0 ? "All event types" : `${picked.length} type${picked.length === 1 ? "" : "s"} selected`}</p>
     </fieldset>
   );

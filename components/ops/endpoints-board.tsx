@@ -74,7 +74,7 @@ function short(value: string) {
   return value ? value.slice(0, 12) : "—";
 }
 
-export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy, showHidden = false, archivePolicy, fleet }: {
+export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy, showHidden = false, archivePolicy, fleet, listPath = "/endpoints" }: {
   rows: EndpointRecord[];
   tenantId: string;
   readOnly: boolean;
@@ -87,6 +87,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
   showHidden?: boolean;
   archivePolicy?: { autoArchiveRevoked: boolean; autoArchiveStaleDays: number };
   fleet?: { activeEndpoints: number; agentsBehind: number; pendingJit: number; activeJit: number; latestVersion: string };
+  listPath?: string;
 }) {
   const [openId, setOpenId] = useState(initialOpen || "");
   useEffect(() => { if (initialOpen) setOpenId(initialOpen); }, [initialOpen]);
@@ -132,7 +133,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
       <section className="card stack">
         <div className="spread">
           <p className="note">{showHidden ? "Showing archived and revoked computers." : "Archived and revoked computers are hidden from live fleet views."}</p>
-          <a className="button ghost small" href={showHidden ? "/endpoints" : "/endpoints?archived=1"}>{showHidden ? "Hide archived / revoked" : "Show archived / revoked"}</a>
+          <a className="button ghost small" href={showHidden ? listPath : `${listPath}?archived=1`}>{showHidden ? "Hide archived / revoked" : "Show archived / revoked"}</a>
         </div>
         {canAdmin ? (
           <form className="fields" method="post" action="/api/v1/endpoints/archive-policy">

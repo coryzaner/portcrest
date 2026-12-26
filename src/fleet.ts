@@ -75,7 +75,7 @@ export function versionDrift(agentVersion: string, targetVersion: string): { beh
 }
 
 export function shouldAutoArchive(row: Endpoint, policy: ArchivePolicy, now = Date.now()): boolean {
-  if (row.sample || row.archivedAt) return false;
+  if (row.sample || row.archivedAt || row.restoredAt) return false;
   if (row.revokedAt && policy.autoArchiveRevoked) return true;
   if (policy.autoArchiveStaleDays <= 0 || row.revokedAt) return false;
   const seen = Date.parse(row.lastSeenAt || row.createdAt || "");

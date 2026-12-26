@@ -84,6 +84,8 @@ export type Endpoint = {
   desiredVersion?: string;
   machineId?: string;
   archivedAt?: string;
+  /** Set when an administrator restores a host so auto-archive does not immediately hide it again. */
+  restoredAt?: string;
   updateStatus?: string;
   updateError?: string;
   updateRequestedAt?: string;

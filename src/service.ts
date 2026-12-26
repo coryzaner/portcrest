@@ -629,6 +629,7 @@ export class Service {
     this.assertFleetAdmin(actor);
     const endpoint = this.ownedEndpoint(tenantId, endpointId);
     endpoint.archivedAt = nowIso();
+    endpoint.restoredAt = "";
     this.store.updateEndpoint(endpoint);
     this.audit(tenantId, endpointId, "endpoint.archived", "audit", actor.label, `${endpoint.hostname} was archived`, {}, deviceBlank());
     return { id: endpoint.id, archivedAt: endpoint.archivedAt };
@@ -638,9 +639,10 @@ export class Service {
     this.assertFleetAdmin(actor);
     const endpoint = this.ownedEndpoint(tenantId, endpointId);
     endpoint.archivedAt = "";
+    endpoint.restoredAt = nowIso();
     this.store.updateEndpoint(endpoint);
     this.audit(tenantId, endpointId, "endpoint.restored", "allow", actor.label, `${endpoint.hostname} was restored from archive`, {}, deviceBlank());
-    return { id: endpoint.id, archivedAt: "" };
+    return { id: endpoint.id, archivedAt: "", restoredAt: endpoint.restoredAt };
   }
 
   private maintainFleet(tenantId: string) {
@@ -977,6 +979,7 @@ export class Service {
       rebound.lastSeenAt = nowIso();
       rebound.machineId = machineId;
       rebound.archivedAt = "";
+      rebound.restoredAt = "";
       this.store.updateEndpoint(rebound);
       this.audit(token.tenantId, rebound.id, "endpoint.reenrolled", "allow", rebound.hostname, `${rebound.hostname} re-enrolled after proving its agent credential`, {}, deviceBlank());
       return { endpoint: rebound, plainToken, csrPem: meta.csrPem };
@@ -1014,7 +1017,7 @@ export class Service {
     if (endpoint.machineId && endpoint.machineId !== machineId) {
       throw new ServiceError(409, "This computer's hardware identity does not match the enrolled record.");
     }
-    const owner = this.store.listEndpoints(endpoint.tenantId).find((row) => row.machineId === machineId && row.id !== endpoint.id && !row.sample);
+    const owner = this.store.listEndpoints(endpoint.tenantId).find((row) => row.machineId === machineId && row.id !== endpoint.id && !row.sample && !row.archivedAt);
     if (owner) throw new ServiceError(409, "That hardware identity already belongs to another enrolled computer.");
     if (!endpoint.machineId) endpoint.machineId = machineId;
   }
@@ -1164,6 +1167,7 @@ export class Service {
     if (info.userUpn) endpoint.consoleUserUpn = clip(info.userUpn, 180);
     if (Array.isArray(info.groupIds)) endpoint.consoleGroups = info.groupIds.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
     endpoint.lastSeenAt = nowIso();
+    if (endpoint.restoredAt) endpoint.restoredAt = "";
     if (info.machineId) this.bindMachineId(endpoint, info.machineId);
     if (info.agentVersion) endpoint.agentVersion = clip(info.agentVersion, 40);
     if (info.trayVersion) endpoint.trayVersion = clip(info.trayVersion, 40);
@@ -1969,10 +1973,12 @@ export class Service {
     this.requireTenant(tenantId);
     this.maintainFleet(tenantId);
     try {
-      const page = this.store.investigateEvents(tenantId, query);
-      const hidden = query.includeHidden ? new Set<string>() : new Set(this.store.listEndpoints(tenantId).filter((row) => row.revokedAt || row.archivedAt).map((row) => row.id));
-      const events = page.events.filter((event) => !event.endpointId || !hidden.has(event.endpointId));
-      return { ...page, events: events.map(publicEvent), csv: investigationCsv(events) };
+      const hideFleet = query.includeHidden === false && !query.endpoint;
+      const excludeEndpointIds = hideFleet
+        ? this.store.listEndpoints(tenantId).filter((row) => row.revokedAt || row.archivedAt).map((row) => row.id)
+        : undefined;
+      const page = this.store.investigateEvents(tenantId, { ...query, excludeEndpointIds });
+      return { ...page, events: page.events.map(publicEvent), csv: investigationCsv(page.events) };
     } catch (error) {
       if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
       throw error;

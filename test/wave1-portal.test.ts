@@ -3,8 +3,9 @@ import test from "node:test";
 import { purviewBadge } from "../src/connectors.js";
 import { fleetMetrics } from "../src/fleet.js";
 import { formatInstalledDate } from "../src/installed-date.js";
+import { handle } from "../src/http.js";
 import { Service } from "../src/service.js";
-import { memoryDemo } from "../src/store.js";
+import { memoryDemo, storeFor } from "../src/store.js";
 import { usbChartLabel, usbFriendlyName, usbIdPair, usbProductName, usbVendorName } from "../src/usb-ids.js";
 import { topDevices } from "../src/wave2.js";
 
@@ -138,4 +139,86 @@ test("re-enrollment restores an archived machine id onto the same endpoint row",
   assert.equal(second.endpoint.id, first.endpoint.id);
   assert.equal(store.getEndpoint(first.endpoint.id)?.archivedAt || "", "");
   assert.equal(store.listEndpoints("ten_lab").filter((row) => row.machineId === "hw-archive").length, 1);
+});
+
+test("kept endpoint heartbeats after dedupe even when an archived duplicate still holds the machine id", async () => {
+  const previous = process.env.USBC_STAGE;
+  process.env.USBC_STAGE = "preview";
+  try {
+    const store = await storeFor("preview");
+    const service = new Service(store);
+    const token = service.createToken("ten_lab", "Dedupe heartbeat", 3600_000, actor);
+    const first = service.enroll(token.token, { hostname: "keep-hw", os: "linux", osVersion: "test", agentVersion: "2612.9", csrPem: "csr", machineId: "hw-keep" });
+    const keeper = store.getEndpoint(first.endpoint.id);
+    assert.ok(keeper);
+    keeper.certFingerprint = "ab".repeat(32);
+    store.updateEndpoint(keeper);
+    store.insertEndpoint({ ...keeper, id: "ep_keep_dup", hostname: "keep-hw-old", lastSeenAt: "2020-01-01T00:00:00.000Z", archivedAt: "", certFingerprint: "", tokenHash: "" });
+    service.endpoints("ten_lab");
+    assert.equal(store.getEndpoint("ep_keep_dup")?.archivedAt ? true : false, true);
+    assert.equal(store.getEndpoint("ep_keep_dup")?.machineId, "hw-keep");
+    const live = store.getEndpoint(first.endpoint.id);
+    assert.ok(live);
+    assert.doesNotThrow(() => service.heartbeat(live, { machineId: "hw-keep", agentVersion: "2612.9" }));
+    const beat = await handle(new Request("https://gateway.example/api/v1/agent/heartbeat", {
+      method: "POST",
+      headers: { authorization: `Bearer ${first.plainToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ machineId: "hw-keep", agentVersion: "2612.9" }),
+    }), { clientCertFingerprint: "ab".repeat(32) });
+    assert.equal(beat.status, 200);
+
+    const again = service.createToken("ten_lab", "Dedupe reenroll", 3600_000, actor);
+    const rebound = service.enroll(again.token, { hostname: "keep-hw", os: "linux", osVersion: "test", agentVersion: "2612.9", csrPem: "csr", machineId: "hw-keep", agentToken: first.plainToken });
+    assert.equal(rebound.endpoint.id, first.endpoint.id);
+    assert.equal(store.getEndpoint("ep_keep_dup")?.archivedAt ? true : false, true);
+  } finally {
+    if (previous === undefined) delete process.env.USBC_STAGE;
+    else process.env.USBC_STAGE = previous;
+  }
+});
+
+test("manual restore is not immediately undone by auto-archive", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  service.setArchiveSettings("ten_lab", { autoArchiveRevoked: true, autoArchiveStaleDays: 30 }, actor);
+  const token = service.createToken("ten_lab", "Restore host", 3600_000, actor);
+  const enrolled = service.enroll(token.token, { hostname: "restore-pc", os: "linux", osVersion: "test", agentVersion: "2612.9", csrPem: "csr", machineId: "hw-restore" });
+  const row = store.getEndpoint(enrolled.endpoint.id);
+  assert.ok(row);
+  row.lastSeenAt = "2020-01-01T00:00:00.000Z";
+  store.updateEndpoint(row);
+  service.endpoints("ten_lab");
+  assert.equal(store.getEndpoint(enrolled.endpoint.id)?.archivedAt ? true : false, true);
+  service.restoreEndpoint("ten_lab", enrolled.endpoint.id, actor);
+  const listed = service.endpoints("ten_lab").find((item) => item.id === enrolled.endpoint.id);
+  assert.equal(listed?.archived, false);
+  assert.equal(Boolean(store.getEndpoint(enrolled.endpoint.id)?.restoredAt), true);
+  service.home("ten_lab");
+  assert.equal(store.getEndpoint(enrolled.endpoint.id)?.archivedAt || "", "");
+});
+
+test("reports and endpoint detail keep archived host events, and investigations hide them before pagination", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const endpoint = store.getEndpoint("ep_lab_linux");
+  assert.ok(endpoint);
+  service.ingest(endpoint, [
+    { clientEventId: "arch-1", type: "device.blocked", decision: "block", observedAt: "2026-12-01T00:00:00.000Z", device: { vendorId: "0b0d", productId: "5501", serial: "ARCH-PAGE", class: "storage" } },
+    { clientEventId: "arch-2", type: "device.blocked", decision: "block", observedAt: "2026-12-01T00:01:00.000Z", device: { vendorId: "0b0d", productId: "5501", serial: "ARCH-PAGE", class: "storage" } },
+    { clientEventId: "arch-3", type: "device.allowed", decision: "allow", observedAt: "2026-12-01T00:02:00.000Z", device: { vendorId: "0b0d", productId: "5501", serial: "ARCH-PAGE", class: "storage" } },
+  ]);
+  service.archiveEndpoint("ten_lab", "ep_lab_linux", actor);
+  const reports = service.investigations("ten_lab", { device: "ARCH-PAGE", limit: 10, includeHidden: true });
+  assert.equal(reports.events.length, 3);
+  const detail = service.investigations("ten_lab", { endpoint: "ep_lab_linux", device: "ARCH-PAGE", limit: 10, includeHidden: true });
+  assert.equal(detail.events.length, 3);
+  const hidden = service.investigations("ten_lab", { device: "ARCH-PAGE", limit: 2, includeHidden: false });
+  assert.equal(hidden.events.length, 0);
+  assert.equal(hidden.total, 0);
+  const shown = service.investigations("ten_lab", { device: "ARCH-PAGE", limit: 2, includeHidden: true });
+  assert.equal(shown.events.length, 2);
+  assert.equal(shown.total, 3);
+  assert.ok(shown.next);
+  const next = service.investigations("ten_lab", { device: "ARCH-PAGE", limit: 2, includeHidden: true, cursor: shown.next });
+  assert.equal(next.events.length, 1);
 });

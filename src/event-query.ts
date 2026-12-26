@@ -16,6 +16,7 @@ export type EventQuery = {
   /** When set, window against `observedAt || recordedAt` instead of `recordedAt`. */
   activityWindow?: boolean;
   endpointId?: string;
+  excludeEndpointIds?: string[];
   afterSeq?: number;
   seq?: number;
   /** Cursor for recordedAt DESC, seq DESC pages: keep rows that sort after this stamp. */
@@ -68,6 +69,7 @@ export function matchEvent(event: StoredEvent, query: EventQuery = {}): boolean 
   if (query.blocked && !(event.decision === "block" || event.type === "device.blocked")) return false;
   if (query.blockedDevice && !(event.type === "device.blocked" || (event.decision === "block" && event.type.startsWith("device.")))) return false;
   if (query.endpointId && event.endpointId !== query.endpointId) return false;
+  if (query.excludeEndpointIds && query.excludeEndpointIds.length > 0 && event.endpointId && query.excludeEndpointIds.includes(event.endpointId)) return false;
   if (query.afterSeq !== undefined && event.seq <= query.afterSeq) return false;
   if (query.seq !== undefined && event.seq !== query.seq) return false;
   if (query.afterRecorded !== undefined && query.afterSeqCursor !== undefined) {
@@ -168,6 +170,15 @@ export function buildEventWhere(dialect: Dialect, tenantId: string, query: Event
   if (query.blocked) clauses.push(`(${decisionExpr} = 'block' OR ${typeExpr} = 'device.blocked')`);
   if (query.blockedDevice) clauses.push(`(${typeExpr} = 'device.blocked' OR (${decisionExpr} = 'block' AND ${typeExpr} LIKE 'device.%'))`);
   if (query.endpointId) add(`${dialect === "postgres" ? "endpoint_id" : "endpoint_id"} = ?`, query.endpointId);
+  if (query.excludeEndpointIds && query.excludeEndpointIds.length > 0) {
+    if (dialect === "postgres") {
+      params.push(query.excludeEndpointIds);
+      clauses.push(`(endpoint_id IS NULL OR endpoint_id = '' OR NOT (endpoint_id = ANY(${placeholder(dialect, params.length)}::text[])))`);
+    } else {
+      clauses.push(`(endpoint_id IS NULL OR endpoint_id = '' OR endpoint_id NOT IN (${query.excludeEndpointIds.map(() => "?").join(", ")}))`);
+      params.push(...query.excludeEndpointIds);
+    }
+  }
   if (query.afterSeq !== undefined) add(`seq > ?`, query.afterSeq);
   if (query.seq !== undefined) add(`seq = ?`, query.seq);
   if (query.afterRecorded !== undefined && query.afterSeqCursor !== undefined) {
@@ -214,9 +225,10 @@ export function eventOrderSql(dialect: Dialect, order: EventQuery["order"] = "se
   return "seq ASC";
 }
 
-export function investigationEventQuery(query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string }): EventQuery {
+export function investigationEventQuery(query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; excludeEndpointIds?: string[] }): EventQuery {
   return {
     endpointId: (query.endpoint || "").trim() || undefined,
+    excludeEndpointIds: query.excludeEndpointIds,
     user: query.user,
     device: query.device,
     q: query.q,
@@ -229,7 +241,7 @@ export function investigationEventQuery(query: { user?: string; device?: string;
 
 export function investigateFromQueries(
   tenantId: string,
-  query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number },
+  query: { user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string[]; q?: string; cursor?: string; limit?: number; excludeEndpointIds?: string[] },
   api: {
     countEvents: (tenantId: string, query?: EventQuery) => number;
     queryEvents: (tenantId: string, query?: EventQuery) => StoredEvent[];

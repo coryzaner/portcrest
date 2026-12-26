@@ -24,7 +24,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const query = `tenant=${encodeURIComponent(ctx.tenant.id)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
   let filtered: Awaited<ReturnType<typeof ctx.service.investigations>>["events"] = [];
   try {
-    const page = ctx.service.investigations(ctx.tenant.id, { from, to, q: queryParams.q || "", limit: 200 });
+    const page = ctx.service.investigations(ctx.tenant.id, { from, to, q: queryParams.q || "", limit: 200, includeHidden: true });
     filtered = page.events;
   } catch (error) {
     rangeError = error instanceof Error ? error.message : rangeError;

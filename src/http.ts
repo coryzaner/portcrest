@@ -289,7 +289,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requireRole(viewer, "approver");
     const types = (url.searchParams.get("types") || "").split(",").map((item) => item.trim()).filter(Boolean);
     const page = service.investigations(tenantIdFor(tenantOf(request, url)), {
-      includeHidden: url.searchParams.get("archived") === "1",
+      includeHidden: url.searchParams.get("archived") === "1" || Boolean(url.searchParams.get("endpoint")),
       user: url.searchParams.get("user") || "",
       device: url.searchParams.get("device") || "",
       endpoint: url.searchParams.get("endpoint") || "",
