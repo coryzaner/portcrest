@@ -45,6 +45,12 @@ type State struct {
 }
 
 func Load(dir string) (State, error) {
+	stateMu.RLock()
+	defer stateMu.RUnlock()
+	return loadUnlocked(dir)
+}
+
+func loadUnlocked(dir string) (State, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err != nil {
 		return State{}, err
@@ -59,6 +65,8 @@ func Load(dir string) (State, error) {
 }
 
 func Save(dir string, state State) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -71,7 +79,7 @@ func Save(dir string, state State) error {
 		return err
 	}
 	path := filepath.Join(dir, "state.json")
-	if err := os.WriteFile(path, sealed, 0o600); err != nil {
+	if err := WriteAtomic(path, sealed, 0o600); err != nil {
 		return err
 	}
 	if err := protectPath(dir); err != nil {

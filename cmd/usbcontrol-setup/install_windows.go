@@ -90,7 +90,7 @@ func installAndEnroll(cfg setupConfig) string {
 	}
 	if cfg.Console != "" {
 		raw, _ := json.Marshal(map[string]string{"consoleUrl": cfg.Console})
-		_ = os.WriteFile(filepath.Join(dataDir, "tray.json"), raw, 0644)
+		_ = agent.WriteAtomic(filepath.Join(dataDir, "tray.json"), raw, 0644)
 	}
 	if err := installService(agentPath, agentURL, caCopy, dataDir, cfg.Console); err != nil {
 		return "Enrolled, but the agent service could not be installed: " + err.Error()

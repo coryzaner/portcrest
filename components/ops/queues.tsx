@@ -36,10 +36,10 @@ export function ApprovalsBoard({ rows, tenantId, readOnly }: { rows: ApprovalRec
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Approvals queue</h1>
-        <p className="lede">Requests routed to you because you are the person&apos;s manager in the directory. You cannot approve your own request.</p>
+        <p className="lede">Requests routed to you as a manager, plus security-routed requests waiting on tenant admins and approvers. You cannot approve your own request.</p>
       </div>
       <section className="card">
-        <OpsTable data={rows} columns={columns} getRowId={(row) => row.id} search={(row) => `${row.subjectUpn} ${row.deviceName} ${row.hostname} ${row.status} ${row.reason}`} facets={[{ id: "status", label: "Status", options: ["pending", "approved", "denied", "expired"].map((value) => ({ value, label: value })), value: (row) => row.status }]} onOpen={(row) => setId(row.id)} emptyTitle="Nothing is waiting on you" emptyBody="When someone who reports to you asks for USB access, it shows up here." />
+        <OpsTable data={rows} columns={columns} getRowId={(row) => row.id} search={(row) => `${row.subjectUpn} ${row.deviceName} ${row.hostname} ${row.status} ${row.reason} ${row.routeNote}`} facets={[{ id: "status", label: "Status", options: ["pending", "approved", "denied", "expired"].map((value) => ({ value, label: value })), value: (row) => row.status }]} onOpen={(row) => setId(row.id)} emptyTitle="Nothing is waiting on you" emptyBody="Manager-assigned requests and security-routed requests for this organization show up here." />
       </section>
       <Sheet open={Boolean(open)} onOpenChange={(next) => { if (!next) setId(""); }}>
         <SheetContent>

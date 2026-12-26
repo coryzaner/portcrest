@@ -8,18 +8,19 @@ type Box struct {
 
 // Layout is the PortCrest tray window geometry at one client size and DPI.
 type Layout struct {
-	Width, Height, DPI, Margin, Gap int
-	Sidebar, StatusBar              Box
-	Brand, Version                  Box
-	Nav                             [5]Box
-	EndpointCard, CopyID            Box
-	Title, Subtitle, Mode, Sync, Export Box
-	KPI                             [3]Box
+	Width, Height, DPI, Margin, Gap                 int
+	Sidebar, StatusBar                              Box
+	Brand, Version                                  Box
+	Nav                                             [5]Box
+	EndpointCard, CopyID                            Box
+	Title, Subtitle, Mode, Sync, Export             Box
+	KPI                                             [3]Box
 	Search, FilterAll, FilterBlocked, FilterAllowed Box
-	Activity                        Box
-	Quick, DeviceBox, Reason        Box
-	Duration                        [4]Box
-	Submit, Unlock, ApplyUnlock     Box
+	Activity                                        Box
+	Quick, DeviceBox, Reason                        Box
+	Duration                                        [4]Box
+	Submit, Unlock, ApplyUnlock                     Box
+	PageBody                                        Box
 }
 
 // Scale converts a 96-DPI pixel value to the current Windows DPI.
@@ -60,19 +61,27 @@ func ComputeLayout(width, height, dpi int) Layout {
 		nav[i] = box(Scale(12, dpi), navY+i*(navH+Scale(6, dpi)), sideW-Scale(24, dpi), navH)
 	}
 	endpoint := box(Scale(12, dpi), height-Scale(108, dpi), sideW-Scale(24, dpi), Scale(88, dpi))
-	copyID := box(endpoint.Right-Scale(32, dpi), endpoint.Top+Scale(40, dpi), Scale(24, dpi), Scale(24, dpi))
+	copyW := Scale(56, dpi)
+	copyH := Scale(26, dpi)
+	copyID := box(endpoint.Right-copyW-Scale(10, dpi), endpoint.Top+Scale(38, dpi), copyW, copyH)
 
 	mainLeft := sideW + margin
 	mainRight := width - margin
-	quickW := Scale(300, dpi)
+	quickW := Scale(280, dpi)
 	quick := box(mainRight-quickW, Scale(88, dpi), quickW, height-statusH-Scale(104, dpi))
 	contentRight := quick.Left - gap
 
-	title := box(mainLeft, Scale(18, dpi), Scale(280, dpi), Scale(28, dpi))
-	subtitle := box(mainLeft, Scale(46, dpi), contentRight-mainLeft, Scale(20, dpi))
-	export := box(mainRight-Scale(36, dpi), Scale(20, dpi), Scale(32, dpi), Scale(32, dpi))
+	exportW := Scale(88, dpi)
+	exportH := Scale(32, dpi)
+	export := box(mainRight-exportW, Scale(20, dpi), exportW, exportH)
 	sync := box(export.Left-gap-Scale(112, dpi), Scale(20, dpi), Scale(112, dpi), Scale(32, dpi))
 	mode := box(sync.Left-gap-Scale(96, dpi), Scale(24, dpi), Scale(96, dpi), Scale(24, dpi))
+	title := box(mainLeft, Scale(18, dpi), Scale(280, dpi), Scale(28, dpi))
+	subtitleRight := mode.Left - gap
+	if subtitleRight < mainLeft+Scale(120, dpi) {
+		subtitleRight = contentRight
+	}
+	subtitle := box(mainLeft, Scale(48, dpi), subtitleRight-mainLeft, Scale(20, dpi))
 
 	kpiY := Scale(88, dpi)
 	kpiH := Scale(92, dpi)
@@ -97,8 +106,9 @@ func ComputeLayout(width, height, dpi int) Layout {
 		duration[i] = box(quick.Left+Scale(16, dpi)+i*(durW+Scale(6, dpi)), reason.Bottom+Scale(36, dpi), durW, Scale(30, dpi))
 	}
 	submit := box(quick.Left+Scale(16, dpi), duration[0].Bottom+gap, quick.Width-Scale(32, dpi), Scale(36, dpi))
-	unlock := box(quick.Left+Scale(16, dpi), submit.Bottom+Scale(40, dpi), quick.Width-Scale(32, dpi), Scale(32, dpi))
+	unlock := box(quick.Left+Scale(16, dpi), quick.Top+Scale(120, dpi), quick.Width-Scale(32, dpi), Scale(32, dpi))
 	apply := box(quick.Left+Scale(16, dpi), unlock.Bottom+gap, quick.Width-Scale(32, dpi), Scale(34, dpi))
+	pageBody := box(mainLeft, Scale(88, dpi), width-mainLeft-margin, status.Top-Scale(108, dpi))
 
 	return Layout{
 		Width: width, Height: height, DPI: dpi, Margin: margin, Gap: gap,
@@ -107,6 +117,60 @@ func ComputeLayout(width, height, dpi int) Layout {
 		Mode: mode, Sync: sync, Export: export, KPI: kpi, Search: search,
 		FilterAll: all, FilterBlocked: blocked, FilterAllowed: allowed, Activity: activity,
 		Quick: quick, DeviceBox: device, Reason: reason, Duration: duration,
-		Submit: submit, Unlock: unlock, ApplyUnlock: apply,
+		Submit: submit, Unlock: unlock, ApplyUnlock: apply, PageBody: pageBody,
 	}
+}
+
+// ActivityColumnWidths fits DEVICE, HARDWARE ID, STATUS, POLICY / CONTEXT, and TIME
+// into the table width so TIME stays visible without a horizontal scrollbar.
+func ActivityColumnWidths(total, dpi int) [5]int {
+	if total <= 0 {
+		total = Scale(640, dpi)
+	}
+	pad := Scale(8, dpi)
+	usable := total - pad
+	if usable < Scale(360, dpi) {
+		usable = total
+	}
+	timeW := Scale(72, dpi)
+	statusW := Scale(120, dpi)
+	remain := usable - timeW - statusW
+	if remain < Scale(240, dpi) {
+		remain = Scale(240, dpi)
+	}
+	deviceW := remain * 28 / 100
+	hardwareW := remain * 30 / 100
+	policyW := remain - deviceW - hardwareW
+	return [5]int{deviceW, hardwareW, statusW, policyW, timeW}
+}
+
+// CenteredOver places a child window over its owner and keeps it on the virtual screen.
+func CenteredOver(ownerLeft, ownerTop, ownerWidth, ownerHeight, childWidth, childHeight, screenLeft, screenTop, screenWidth, screenHeight int) (int, int) {
+	x := ownerLeft + (ownerWidth-childWidth)/2
+	y := ownerTop + (ownerHeight-childHeight)/2
+	if screenWidth <= 0 {
+		screenWidth = ownerWidth
+	}
+	if screenHeight <= 0 {
+		screenHeight = ownerHeight
+	}
+	if x < screenLeft {
+		x = screenLeft
+	}
+	if y < screenTop {
+		y = screenTop
+	}
+	if x+childWidth > screenLeft+screenWidth {
+		x = screenLeft + screenWidth - childWidth
+	}
+	if y+childHeight > screenTop+screenHeight {
+		y = screenTop + screenHeight - childHeight
+	}
+	if x < screenLeft {
+		x = screenLeft
+	}
+	if y < screenTop {
+		y = screenTop
+	}
+	return x, y
 }
