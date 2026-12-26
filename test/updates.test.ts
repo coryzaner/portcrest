@@ -42,11 +42,11 @@ function withDownloads(files: Record<string, Buffer>) {
   };
 }
 
-test("the product version is the 2612.5 Intune release", () => {
+test("the product version is the 2612.6 Intune release", () => {
   const product = JSON.parse(readFileSync(path.join(process.cwd(), "config/product.json"), "utf8")) as { version: string };
   const pkg = JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf8")) as { version: string };
-  assert.equal(product.version, "2612.5");
-  assert.equal(pkg.version, "2612.5.0");
+  assert.equal(product.version, "2612.6");
+  assert.equal(pkg.version, "2612.6.0");
 });
 
 test("update binary names are a strict allowlist", () => {
@@ -73,12 +73,12 @@ test("the manifest hashes live download binaries and refreshes when a file chang
       endpointId: "ep_lab_win",
       autoUpdateEnabled: true,
       paused: false,
-      targetVersion: "2612.5",
+      targetVersion: "2612.6",
       desiredVersion: "",
       updateRequestedAt: "",
       minVersion: "",
     });
-    assert.equal(manifest.targetVersion, "2612.5");
+    assert.equal(manifest.targetVersion, "2612.6");
     assert.equal(manifest.rolloutMode, "auto");
     assert.equal(manifest.binaries.agent.sha256, createHash("sha256").update(first).digest("hex"));
     assert.equal(manifest.binaries.agent.size, first.length);
@@ -94,12 +94,12 @@ test("the manifest hashes live download binaries and refreshes when a file chang
     assert.equal(refreshed.sha256, createHash("sha256").update(next).digest("hex"));
     const paused = buildUpdateManifest({
       tenantId: "ten_lab", endpointId: "ep_lab_win", autoUpdateEnabled: true, paused: true,
-      targetVersion: "2612.5", desiredVersion: "", updateRequestedAt: "", minVersion: "",
+      targetVersion: "2612.6", desiredVersion: "", updateRequestedAt: "", minVersion: "",
     });
     assert.equal(paused.rolloutMode, "paused");
     const manual = buildUpdateManifest({
       tenantId: "ten_lab", endpointId: "ep_lab_win", autoUpdateEnabled: false, paused: false,
-      targetVersion: "2612.5", desiredVersion: "2612.5", updateRequestedAt: "2026-12-25T00:00:00.000Z", minVersion: "2612.1",
+      targetVersion: "2612.6", desiredVersion: "2612.6", updateRequestedAt: "2026-12-25T00:00:00.000Z", minVersion: "2612.1",
     });
     assert.equal(manual.rolloutMode, "manual");
     assert.equal(manual.forceUpdate, true);
@@ -146,7 +146,7 @@ test("portal push and auto-update policy queue endpoint updates and audit them",
   const policy = service.updatePolicy("ten_lab");
   assert.equal(policy.autoUpdateEnabled, true);
   assert.equal(policy.paused, false);
-  assert.equal(policy.targetVersion, "2612.5");
+  assert.equal(policy.targetVersion, "2612.6");
   assert.throws(() => service.setUpdatePolicy("ten_lab", { autoUpdateEnabled: false }, auditor), (error: unknown) => error instanceof ServiceError && error.status === 403);
   const saved = service.setUpdatePolicy("ten_lab", { autoUpdateEnabled: false, paused: true }, admin);
   assert.equal(saved.autoUpdateEnabled, false);
@@ -158,13 +158,13 @@ test("portal push and auto-update policy queue endpoint updates and audit them",
   assert.deepEqual(one.endpointIds, ["ep_lab_win"]);
   const pushed = store.getEndpoint("ep_lab_win");
   assert.ok(pushed?.updateRequestedAt);
-  assert.equal(pushed?.desiredVersion, "2612.5");
+  assert.equal(pushed?.desiredVersion, "2612.6");
   assert.equal(pushed?.updateStatus, "pending");
   assert.equal(store.listEvents("ten_lab").some((event) => event.type === "agent.update.requested" && event.endpointId === "ep_lab_win"), true);
   const fleet = service.requestUpdate("ten_lab", "", admin);
   assert.ok(fleet.requested >= 1);
   const view = service.endpoints("ten_lab").find((row) => row.id === "ep_lab_win");
-  assert.equal(view?.latestAgentVersion, "2612.5");
+  assert.equal(view?.latestAgentVersion, "2612.6");
   assert.ok(view?.updateStatus === "Update available" || view?.updateStatus === "Updating" || view?.updateStatus === "Up to date");
 });
 
@@ -183,7 +183,7 @@ test("heartbeat records tray version and update results, and returns a signed ma
     });
     assert.equal(beat.ok, true);
     assert.ok(beat.update);
-    assert.equal(beat.update.targetVersion, "2612.5");
+    assert.equal(beat.update.targetVersion, "2612.6");
     assert.equal(verifyCanonical(beat.update.signed, beat.update.signature), true);
     const stored = store.getEndpoint("ep_lab_win");
     assert.equal(stored?.agentVersion, "2612.2");
@@ -191,7 +191,7 @@ test("heartbeat records tray version and update results, and returns a signed ma
     assert.equal(stored?.updateStatus, "failed");
     assert.equal(stored?.updateError, "sha256 mismatch");
     assert.equal(store.listEvents("ten_lab").some((event) => event.type === "agent.update.failed"), true);
-    service.heartbeat(store.getEndpoint("ep_lab_win")!, { agentVersion: "2612.5", trayVersion: "2612.5", updateStatus: "succeeded" });
+    service.heartbeat(store.getEndpoint("ep_lab_win")!, { agentVersion: "2612.6", trayVersion: "2612.6", updateStatus: "succeeded" });
     assert.equal(store.listEvents("ten_lab").some((event) => event.type === "agent.update.succeeded"), true);
     service.heartbeat(store.getEndpoint("ep_lab_win")!, { agentVersion: "2612.2", trayVersion: "2612.2", updateStatus: "rolled_back", updateError: "service failed to start" });
     assert.equal(store.listEvents("ten_lab").some((event) => event.type === "agent.update.rolled_back"), true);

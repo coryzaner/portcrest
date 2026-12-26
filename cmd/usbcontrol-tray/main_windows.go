@@ -18,47 +18,50 @@ import (
 )
 
 const (
-	wmDestroy   = 0x0002
-	wmClose     = 0x0010
-	wmCommand   = 0x0111
-	wmApp       = 0x8000
-	wmTray      = wmApp + 1
-	wmRefresh   = wmApp + 2
-	wmLButtonUp = 0x0202
-	wmRButtonUp = 0x0205
-	nifMessage  = 0x0001
-	nifIcon     = 0x0002
-	nifTip      = 0x0004
-	nifInfo     = 0x0010
-	niifWarning = 0x0002
+	wmDestroy           = 0x0002
+	wmClose             = 0x0010
+	wmCommand           = 0x0111
+	wmApp               = 0x8000
+	wmTray              = wmApp + 1
+	wmRefresh           = wmApp + 2
+	wmLButtonUp         = 0x0202
+	wmRButtonUp         = 0x0205
+	nifMessage          = 0x0001
+	nifIcon             = 0x0002
+	nifTip              = 0x0004
+	nifInfo             = 0x0010
+	niifWarning         = 0x0002
 	ninBalloonUserClick = 0x0405
-	nimAdd      = 0
-	nimModify   = 1
-	nimDelete   = 2
-	mfString    = 0
-	mfSeparator = 0x0800
-	tpmRight    = 0x0008
-	tpmBottom   = 0x0020
-	idOpen      = 1001
-	idConsole   = 1002
-	idRequest   = 1003
-	idUnlock    = 1004
-	idSync      = 1005
-	idExit      = 1006
+	nimAdd              = 0
+	nimModify           = 1
+	nimDelete           = 2
+	mfString            = 0
+	mfSeparator         = 0x0800
+	tpmRight            = 0x0008
+	tpmBottom           = 0x0020
+	idOpen              = 1001
+	idConsole           = 1002
+	idRequest           = 1003
+	idUnlock            = 1004
+	idSync              = 1005
+	idExit              = 1006
+	idRebootNow         = 1007
+	idSnooze1h          = 1008
+	idSnooze4h          = 1009
 )
 
 var (
-	user32     = windows.NewLazySystemDLL("user32.dll")
-	shell32    = windows.NewLazySystemDLL("shell32.dll")
-	kernel     = windows.NewLazySystemDLL("kernel32.dll")
-	gdi32      = windows.NewLazySystemDLL("gdi32.dll")
-	hwnd       uintptr
-	icon       uintptr
-	iconSmall  uintptr
-	nid        notifyIconData
-	wndProcRef = syscall.NewCallback(wndproc)
-	latest     tray.View
-	lastBlockKey string
+	user32           = windows.NewLazySystemDLL("user32.dll")
+	shell32          = windows.NewLazySystemDLL("shell32.dll")
+	kernel           = windows.NewLazySystemDLL("kernel32.dll")
+	gdi32            = windows.NewLazySystemDLL("gdi32.dll")
+	hwnd             uintptr
+	icon             uintptr
+	iconSmall        uintptr
+	nid              notifyIconData
+	wndProcRef       = syscall.NewCallback(wndproc)
+	latest           tray.View
+	lastBlockKey     string
 	encryptionPrompt bool
 )
 
@@ -176,6 +179,27 @@ func notifyBlocked(view tray.View) {
 	call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
+var lastRebootNotice bool
+
+func notifyReboot(view tray.View) {
+	if !view.RebootRequired {
+		lastRebootNotice = false
+		return
+	}
+	if lastRebootNotice {
+		return
+	}
+	lastRebootNotice = true
+	detail := view.RebootDetail
+	if detail == "" {
+		detail = "A patch finished and this computer needs a restart."
+	}
+	copyInfo("Restart required", detail+" Use the tray menu to restart now or snooze.")
+	nid.flags = nifMessage | nifIcon | nifTip | nifInfo
+	nid.infoFlags = niifWarning
+	call(shell32, "Shell_NotifyIconW", nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
 func copyInfo(title, text string) {
 	titleUTF, _ := windows.UTF16FromString(title)
 	textUTF, _ := windows.UTF16FromString(text)
@@ -229,6 +253,7 @@ func poll() {
 			addIcon()
 		}
 		notifyBlocked(view)
+		notifyReboot(view)
 		if mainHwnd != 0 {
 			call(user32, "PostMessageW", mainHwnd, wmRefresh, 0, 0)
 		}
@@ -268,6 +293,12 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 			focusUnlock()
 		case idSync:
 			syncPolicy()
+		case idRebootNow:
+			_, _ = ipc.Call("", ipc.Request{Op: "reboot-now"})
+		case idSnooze1h:
+			_, _ = ipc.Call("", ipc.Request{Op: "reboot-snooze", Hours: 1})
+		case idSnooze4h:
+			_, _ = ipc.Call("", ipc.Request{Op: "reboot-snooze", Hours: 4})
 		case idExit:
 			hideTrayToBackground()
 		}
@@ -290,6 +321,12 @@ func showMenu() {
 	appendMenu(menu, mfString, idRequest, "Request USB access")
 	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
 	appendMenu(menu, mfString, idSync, "Sync policy now")
+	if latest.RebootRequired {
+		appendMenu(menu, mfSeparator, 0, "")
+		appendMenu(menu, mfString, idRebootNow, "Restart now")
+		appendMenu(menu, mfString, idSnooze1h, "Snooze restart 1 hour")
+		appendMenu(menu, mfString, idSnooze4h, "Snooze restart 4 hours")
+	}
 	var pt point
 	call(user32, "GetCursorPos", uintptr(unsafe.Pointer(&pt)))
 	call(user32, "SetForegroundWindow", hwnd)

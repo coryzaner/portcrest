@@ -12,7 +12,7 @@ type SsoView = {
   scim: { baseUrl: string; tokens: { id: string; createdAt: string; lastUsedAt: string; revokedAt: string; active: boolean }[] };
 };
 
-export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false }: { tenantId: string; readOnly: boolean; sso: SsoView; pinSet?: boolean }) {
+export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false, patchStorage }: { tenantId: string; readOnly: boolean; sso: SsoView; pinSet?: boolean; patchStorage?: { backend: string; label: string; configured: boolean; cdn: string; health: string } }) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
@@ -116,6 +116,12 @@ export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false }: { ten
           <label className="field">Viewer group<input name="viewerGroup" defaultValue={sso.saml.roleMaps.find((row) => row.role === "requester")?.group || ""} disabled={readOnly} /></label>
           <div><Button type="submit" disabled={readOnly}>Save SAML</Button></div>
         </form>
+      </section>
+
+      <section className="card stack">
+        <h2>Patch CDN / Storage</h2>
+        <p>Active backend: <strong>{patchStorage?.label || "Local / NFS"}</strong>. Health: {patchStorage?.health || "ok"}.</p>
+        <p className="note">{patchStorage?.backend === "r2" ? `Cloudflare R2 is selected${patchStorage.cdn ? ` with CDN ${patchStorage.cdn}` : ""}.` : "Packages are cached under PATCH_STORAGE_DIR (default /var/lib/usb-control/patches). Bind-mount that directory for NFS or SAN storage."}</p>
       </section>
 
       <section className="card stack">

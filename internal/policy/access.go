@@ -423,7 +423,7 @@ func matchingGrant(grants []Grant, user AccessUser, device AccessDevice, now tim
 		}
 		upn := strings.ToLower(strings.TrimSpace(grant.SubjectUPN))
 		sid := strings.ToLower(strings.TrimSpace(grant.SubjectSID))
-		breakGlass := grant.BreakGlass || grant.ID == "break-glass" || upn == "*"
+		breakGlass := grant.BreakGlass
 		if !breakGlass && upn == "" && sid == "" {
 			continue
 		}

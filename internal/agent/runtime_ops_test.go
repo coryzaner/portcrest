@@ -36,6 +36,31 @@ func TestAuthorizeStopRequiresPINWhenConfigured(t *testing.T) {
 	}
 }
 
+func TestStopOKFileCannotBypassUninstallPIN(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := HashUninstallPIN("correct-horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(dir, State{EndpointID: "ep_lab", UninstallPINHash: hash, Server: "https://127.0.0.1:8443"}); err != nil {
+		t.Fatal(err)
+	}
+	resetStopTokenForTest()
+	if err := os.WriteFile(stopAuthPath(dir), []byte("9999999999"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if StopAuthorized(dir) {
+		t.Fatal("writing stop.ok must not bypass the uninstall PIN")
+	}
+	token, err := IssueStopToken(dir, "correct-horse")
+	if err != nil || token == "" {
+		t.Fatalf("pipe-verified PIN must mint an HMAC token: %v %q", err, token)
+	}
+	if !StopAuthorized(dir) {
+		t.Fatal("HMAC token from the running agent must authorize stop")
+	}
+}
+
 func TestCaptureForensicsHashesAllowedFiles(t *testing.T) {
 	dir := t.TempDir()
 	mount := t.TempDir()

@@ -1,6 +1,7 @@
 import { decideStorage, type StorageDecision, type StorageUser, type TraceStep } from "./access.js";
 import { evaluate } from "./policy.js";
-import type { Device, PolicyDocument, RiskPolicy } from "./types.js";
+import type { Device, PatchPostureFacts, PolicyDocument, RiskPolicy } from "./types.js";
+import { patchPostureFlags } from "./patches.js";
 
 export type PostureGrant = {
   id: string;
@@ -30,7 +31,7 @@ export function effectiveAccess(input: {
   policy: PolicyDocument;
   user: StorageUser | null;
   device: Device;
-  computer: { endpointId: string; hostname: string; compliance?: string };
+  computer: { endpointId: string; hostname: string; compliance?: string; posture?: string[]; patch?: PatchPostureFacts };
   grants?: PostureGrant[];
   now: number;
 }): PostureResult {
@@ -54,9 +55,10 @@ export function effectiveAccess(input: {
     trace,
   });
   const grantId = storage.reason === "temporary access" ? storage.exceptionId : "";
-  const probe = usbProbe(input.policy, input.device);
+  const patchFlags = input.computer.patch ? patchPostureFlags(input.computer.patch, { criticalOverdueDays: input.policy.posture?.criticalPatchOverdueDays || 7 }) : [];
+  const probe = usbProbe(input.policy, input.device, { ...input.computer, posture: [...(input.computer.posture || []), ...patchFlags] }, input.user);
   const usbMatched = probe.reason === "usb rule";
-  const constrained = constrainStorage(input.policy, storage, input.device, input.user, input.computer.compliance || "");
+  const constrained = constrainStorage(input.policy, storage, input.device, input.user, input.computer.compliance || "", input.computer.patch);
   trace.push({
     tier: "usb",
     matched: usbMatched && storage.tier !== "deny" && storage.tier !== "nobody" && storage.tier !== "unresolved",
@@ -73,20 +75,51 @@ export function effectiveAccess(input: {
   return { decision, tier: constrained.tier, winningRuleId, exceptionId, grantId, scan: constrained.scan, trace };
 }
 
-export function constrainStorage(policy: PolicyDocument, storage: StorageDecision, device: Device, user: StorageUser | null, compliance: string): StorageDecision {
+export function constrainStorage(policy: PolicyDocument, storage: StorageDecision, device: Device, user: StorageUser | null, compliance: string, patch?: PatchPostureFacts): StorageDecision {
   let decision = applyUsb(policy, storage, device);
   decision = applyRisk(policy.risk, decision, user?.riskLevel || "", compliance);
+  decision = applyPatchPosture(policy, decision, patch);
   decision = applyEncryption(policy, decision, device);
   if (policy.removable.readOnly && decision.access === "write") decision = { ...decision, access: "read" };
   return decision;
 }
 
-function usbProbe(policy: PolicyDocument, device: Device) {
+function applyPatchPosture(policy: PolicyDocument, decision: StorageDecision, patch?: PatchPostureFacts): StorageDecision {
+  if (!policy.posture?.enabled || decision.access === "block" || !patch) return decision;
+  const overdueDays = policy.posture.criticalPatchOverdueDays || 7;
+  const flags = new Set(patchPostureFlags({
+    missingCriticalPatches: patch.missingCriticalPatches,
+    missingImportantPatches: patch.missingImportantPatches,
+    oldestCriticalPatchDays: patch.oldestCriticalPatchDays,
+    rebootPending: patch.rebootPending,
+  }, { criticalOverdueDays: overdueDays }));
+  const apply = (action: string | undefined, reason: string): StorageDecision | undefined => {
+    if (action === "block") return { access: "block", tier: decision.tier, reason, exceptionId: decision.exceptionId, scan: "skip" };
+    if (action === "read" && decision.access === "write") return { ...decision, access: "read", reason };
+    return undefined;
+  };
+  if (flags.has("critical-patches-overdue") || (patch.missingCriticalPatches > 0 && policy.posture.missingCriticalPatches && policy.posture.missingCriticalPatches !== "off")) {
+    const next = apply(policy.posture.missingCriticalPatches, "critical patches overdue");
+    if (next) return next;
+  }
+  if (patch.missingImportantPatches > 0) {
+    const next = apply(policy.posture.missingImportantPatches, "important patches missing");
+    if (next) return next;
+  }
+  if (patch.rebootPending) {
+    const next = apply(policy.posture.rebootPending, "reboot pending after patches");
+    if (next) return next;
+  }
+  return decision;
+}
+
+function usbProbe(policy: PolicyDocument, device: Device, computer?: { endpointId: string; hostname: string; posture?: string[] }, user?: StorageUser | null) {
   return evaluate({
     usb: policy.usb,
     channels: policy.channels,
     removable: { blockExecution: false, readOnly: false, requireEncryption: false, encryptionUnknown: "readOnly" },
-  }, { ...device, class: device.class || "storage", encrypted: true });
+    compound: policy.compound,
+  }, { ...device, class: device.class || "storage", encrypted: true }, { user: user ? { upn: user.upn, sid: user.sid, groupIds: user.groupIds } : undefined, endpoint: computer });
 }
 
 function applyUsb(policy: PolicyDocument, decision: StorageDecision, device: Device): StorageDecision {

@@ -34,6 +34,8 @@ type View struct {
 	Grants         []ipc.TrayGrant
 	Requests       []ipc.TrayRequest
 	UpdateStatus   string
+	RebootRequired bool
+	RebootDetail   string
 }
 
 func FromResponse(resp ipc.Response, err error, console string) View {
@@ -116,6 +118,8 @@ func FromResponse(resp ipc.Response, err error, console string) View {
 		Grants:         resp.Grants,
 		Requests:       resp.Requests,
 		UpdateStatus:   updateStatus,
+		RebootRequired: resp.RebootRequired,
+		RebootDetail:   resp.RebootDetail,
 	}
 }
 

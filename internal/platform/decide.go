@@ -133,8 +133,12 @@ func postureFlags(computer policy.AccessComputer) []string {
 			flags = append(flags, "intune-noncompliant")
 		}
 	}
+	flags = append(flags, PatchPostureFlags...)
 	return flags
 }
+
+// PatchPostureFlags is filled by the agent after patch inventory sync.
+var PatchPostureFlags []string
 
 func safeMount(path string) bool {
 	return unixMount(path) || windowsVolumePath(strings.TrimSpace(path))

@@ -1,6 +1,6 @@
 # Third-party notices
 
-PortCrest 2612.5 bundles local DLP detectors inspired by permissively licensed open-source projects. No AGPL code, TruffleHog rules, or `secrets-patterns-db` content is included.
+PortCrest 2612.6 bundles local DLP detectors inspired by permissively licensed open-source projects. No AGPL code, TruffleHog rules, or `secrets-patterns-db` content is included.
 
 ## Secrets pack
 

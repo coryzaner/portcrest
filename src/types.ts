@@ -139,6 +139,17 @@ export type PostureSettings = {
   staleSignatures: PostureAction;
   missingEncryption: PostureAction;
   intuneNoncompliant: PostureAction;
+  missingCriticalPatches?: PostureAction;
+  missingImportantPatches?: PostureAction;
+  criticalPatchOverdueDays?: number;
+  rebootPending?: PostureAction;
+};
+
+export type PatchPostureFacts = {
+  missingCriticalPatches: number;
+  missingImportantPatches: number;
+  oldestCriticalPatchDays: number;
+  rebootPending: boolean;
 };
 
 export type ReviewSettings = {

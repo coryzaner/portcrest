@@ -48,6 +48,14 @@ import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas,
 import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, normalizeRoleMaps, publicOidc, publicSaml, publicScimToken, type OidcConfig, type SamlConfig, type ScimTokenRecord } from "./sso.js";
 import { DateRangeError } from "./date-range.js";
 import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
+import {
+  PATCH_INVENTORY_KIND, PATCH_JOB_KIND, PATCH_PACKAGE_KIND, PATCH_RESULT_KIND, PATCH_SETTINGS_KIND,
+  assertWingetId, defaultPatchSettings, fleetPatchOverview, inMaintenanceWindow, inventoryCsv, normalizeInventory,
+  packageExtension, packageFileName, parseInstallArgv, patchPostureFlags, softwareInventoryRows, successExitCodes,
+  type MaintenanceWindow, type PatchInventory, type PatchInventoryInput, type PatchJob, type PatchJobTarget, type PatchPackage, type PatchSettings,
+} from "./patches.js";
+import { deletePackageBytes, getPackageBytes, hmacSecret, openPackageFile, packageDownloadUrl, patchBackend, patchMaxBytes, patchPackageDir, patchStorageStatus, putPackageBytes, sha256Buffer as sha256Package, streamPackageResponse } from "./patch-storage.js";
+import { decryptSecret, encryptSecret, fetchVendorInstaller, publicProxySettings, secretKey, testUpstreamProxy, validateProxyBase, type PatchProxySettings } from "./patch-proxy.js";
 import { policyFingerprint, syncStatus } from "./sync.js";
 import { buildUpdateManifest, normalizeUpdateStatus, publicUpdateLabel, readUpdateBinary, signUpdateManifest, type SignedUpdateManifest } from "./updates.js";
 import { filterUsage, topUsers, usageCsv, type UsageRow } from "./usage.js";
@@ -789,6 +797,7 @@ export class Service {
     const endpoint = this.ownedEndpoint(tenantId, input.endpointId);
     this.assertNotAuditor(actor);
     this.assertNotSelf(actor, input.subjectUpn || "", input.subjectSid || "");
+    this.rejectStarSubject(clip(input.subjectUpn || "", 180), clip(input.subjectSid || "", 180));
     await this.assertApprover(tenantId, endpoint.id, actor, stage);
     const policy = this.policyForEndpoint(endpoint.id);
     if (policy && policy.document.jit.enabled === false) throw new ServiceError(400, "Temporary access is turned off for this computer.");
@@ -797,6 +806,7 @@ export class Service {
     const className = clip(input.className || "storage", 32).toLowerCase();
     const subjectUpn = clip(input.subjectUpn || "", 180);
     const subjectSid = clip(input.subjectSid || "", 180);
+    this.rejectStarSubject(subjectUpn, subjectSid);
     const reason = clip(input.reason || "", 300);
     if (reason.length < 3) throw new ServiceError(400, "Add a short reason so an admin knows why this is needed.");
     if (className !== "storage" && className !== "volume") throw new ServiceError(400, "Timed access is only for removable storage. Use Allow or Block for peripherals.");
@@ -981,6 +991,7 @@ export class Service {
     const grants = this.store.listGrants(endpoint.tenantId).filter((grant) => grant.endpointId === endpoint.id && grant.status === "approved" && Date.parse(grant.expiresAt) > Date.now()).map((grant) => ({
       id: grant.id, vendorId: grant.vendorId, productId: grant.productId, serial: grant.serial, class: grant.className, expiresAt: grant.expiresAt,
       subjectUpn: grant.subjectUpn || "", subjectSid: grant.subjectSid || "", access: grant.access || "write",
+      breakGlass: false,
     }));
     const expected = this.expectedPolicy(endpoint);
     const notice = agentNotices(listSignatureRecords(this.store, endpoint.tenantId));
@@ -1096,7 +1107,7 @@ export class Service {
       endpoint.appliedYaraVersion = clip(info.yaraSignatureVersion || "", 80);
     }
     this.store.updateEndpoint(endpoint);
-    return { ok: true, syncGeneration: endpoint.syncGeneration || 0, update: this.signedAgentUpdate(endpoint) };
+    return { ok: true, syncGeneration: endpoint.syncGeneration || 0, update: this.signedAgentUpdate(endpoint), patchJobs: this.pendingPatchJobs(endpoint), patchScan: true };
   }
 
   updatePolicy(tenantId: string) {
@@ -1187,6 +1198,7 @@ export class Service {
     const subjectUpn = clip(input.subjectUpn || "", 180);
     const subjectSid = clip(input.subjectSid || "", 180);
     if ((className === "storage" || className === "volume") && !subjectUpn && !subjectSid) throw new ServiceError(400, "Temporary USB storage access needs the person it is for.");
+    this.rejectStarSubject(subjectUpn, subjectSid);
     const grant: Grant = {
       id: newId("gr"), tenantId: endpoint.tenantId, endpointId: endpoint.id,
       vendorId: norm(input.vendorId || ""), productId: norm(input.productId || ""), serial: clip(input.serial || "", 128),
@@ -1250,6 +1262,10 @@ export class Service {
     this.store.updateGrant(grant);
     this.audit(grant.tenantId, grant.endpointId, "jit.approved", "allow", actor, `Approved for ${minutes} minutes`, { grantId: grant.id }, grantDevice(grant));
     return { ...publicGrant(grant), code: grant.code };
+  }
+
+  private rejectStarSubject(upn: string, sid: string) {
+    if (upn.trim() === "*" || sid.trim() === "*") throw new ServiceError(400, "A grant subject cannot be *.");
   }
 
   private assertNotAuditor(actor: Actor) {
@@ -1818,7 +1834,7 @@ export class Service {
         ? { upn: identity.upn, sid: identity.sid, groupIds: identity.groupIds, riskLevel: identity.riskLevel, objectId: identity.objectId }
         : { upn: input.user?.upn || "", sid: input.user?.sid || "", groupIds: [], unresolved: true, riskLevel: "unknown" },
       device,
-      computer: { endpointId: endpoint?.id || "", hostname: endpoint?.hostname || "", compliance: endpoint?.intune || "unknown" },
+      computer: { endpointId: endpoint?.id || "", hostname: endpoint?.hostname || "", compliance: endpoint?.intune || "unknown", patch: endpoint ? this.endpointPatchPosture(endpoint) : undefined, posture: endpoint ? this.endpointPatchPosture(endpoint).flags : [] },
       grants,
       now: at,
     });
@@ -2965,6 +2981,270 @@ export class Service {
       lines.push([row.timestamp, row.name, row.sha256, String(row.size), row.user, row.serial, row.hostname, row.copied ? "yes" : "no"].map(csvCell).join(","));
     }
     return `${lines.join("\r\n")}\r\n`;
+  }
+
+  patchSettings(tenantId: string): PatchSettings {
+    const row = this.store.listRecords(tenantId, PATCH_SETTINGS_KIND)[0];
+    return { ...defaultPatchSettings(), ...((row?.json || {}) as Partial<PatchSettings>) };
+  }
+
+  savePatchSettings(tenantId: string, input: Partial<PatchSettings>, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const current = this.patchSettings(tenantId);
+    const next: PatchSettings = {
+      maxDeferHours: Math.max(1, Math.min(72, Math.round(Number(input.maxDeferHours ?? current.maxDeferHours)))),
+      maxDeferrals: Math.max(0, Math.min(20, Math.round(Number(input.maxDeferrals ?? current.maxDeferrals)))),
+      rebootDeferralHours: Array.isArray(input.rebootDeferralHours) ? input.rebootDeferralHours.map((item) => Math.max(1, Math.min(24, Math.round(Number(item))))).slice(0, 6) : current.rebootDeferralHours,
+      rings: {
+        Pilot: Array.isArray(input.rings?.Pilot) ? input.rings!.Pilot.map(String).slice(0, 500) : current.rings.Pilot,
+        Broad: Array.isArray(input.rings?.Broad) ? input.rings!.Broad.map(String).slice(0, 2000) : current.rings.Broad,
+        All: Array.isArray(input.rings?.All) ? input.rings!.All.map(String).slice(0, 5000) : current.rings.All,
+      },
+    };
+    this.store.putRecord({ id: `patchset_${tenantId}`, tenantId, kind: PATCH_SETTINGS_KIND, json: next });
+    return next;
+  }
+
+  ingestPatchInventory(endpoint: Endpoint, input: PatchInventoryInput) {
+    this.touch(endpoint);
+    const normalized = normalizeInventory(input);
+    const inventory: PatchInventory = { ...normalized, endpointId: endpoint.id, hostname: endpoint.hostname };
+    this.store.putRecord({ id: `patchinv_${endpoint.id}`, tenantId: endpoint.tenantId, kind: PATCH_INVENTORY_KIND, json: inventory });
+    return inventory;
+  }
+
+  patchInventory(tenantId: string, endpointId: string): PatchInventory | undefined {
+    const row = this.store.listRecords(tenantId, PATCH_INVENTORY_KIND).find((item) => item.id === `patchinv_${endpointId}`);
+    return row ? row.json as PatchInventory : undefined;
+  }
+
+  patchInventories(tenantId: string): PatchInventory[] {
+    return this.store.listRecords(tenantId, PATCH_INVENTORY_KIND).map((row) => row.json as PatchInventory);
+  }
+
+  patchOverview(tenantId: string, query = "") {
+    const needle = query.trim().toLowerCase();
+    const inventories = this.patchInventories(tenantId).filter((row) => !needle || row.hostname.toLowerCase().includes(needle) || row.apps.some((app) => app.name.toLowerCase().includes(needle)));
+    const endpoints = this.store.listEndpoints(tenantId);
+    const rows = endpoints.map((endpoint) => ({
+      hostname: endpoint.hostname,
+      endpointId: endpoint.id,
+      inventory: this.patchInventory(tenantId, endpoint.id) || normalizeInventory({}),
+    }));
+    return { ...fleetPatchOverview(rows), inventories, endpointRows: rows };
+  }
+
+  softwareInventory(tenantId: string, query = "") {
+    const needle = query.trim().toLowerCase();
+    return softwareInventoryRows(this.patchInventories(tenantId)).filter((row) => !needle || `${row.hostname} ${row.name} ${row.publisher} ${row.version}`.toLowerCase().includes(needle));
+  }
+
+  softwareInventoryCsv(tenantId: string, query = "") {
+    return inventoryCsv(this.softwareInventory(tenantId, query));
+  }
+
+  patchPackages(tenantId: string): PatchPackage[] {
+    return this.store.listRecords(tenantId, PATCH_PACKAGE_KIND).map((row) => row.json as PatchPackage).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async uploadPatchPackage(tenantId: string, input: { filename: string; bytes: Buffer; silentArgs?: unknown; successExitCodes?: unknown }, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const bytes = input.bytes;
+    if (!bytes?.length) throw new ServiceError(400, "Choose an installer file.");
+    if (bytes.length > patchMaxBytes()) throw new ServiceError(413, "That package is larger than the configured upload limit.");
+    const extension = packageExtension(input.filename);
+    const storedName = packageFileName(newId("pkg"), extension);
+    const stored = await putPackageBytes({ backend: patchBackend(), dir: patchPackageDir(), storedName, bytes });
+    const record: PatchPackage = {
+      id: newId("pkg"), tenantId, name: clip(input.filename.replace(/\.(msi|exe|msix)$/i, ""), 120) || storedName,
+      originalName: clip(input.filename, 180), storedName: stored.storedName, extension,
+      sha256: stored.sha256, size: stored.size, silentArgs: parseInstallArgv(input.silentArgs || []),
+      successExitCodes: successExitCodes(input.successExitCodes), createdAt: nowIso(), createdBy: actor.label,
+    };
+    this.store.putRecord({ id: record.id, tenantId, kind: PATCH_PACKAGE_KIND, json: record });
+    this.audit(tenantId, "", "patch.package.created", "allow", actor.label, `Uploaded ${record.originalName} sha256 ${record.sha256}`, {}, deviceBlank());
+    return record;
+  }
+
+  async deletePatchPackage(tenantId: string, packageId: string, actor: Actor) {
+    this.assertAdmin(actor);
+    const record = this.patchPackages(tenantId).find((item) => item.id === packageId);
+    if (!record) throw new ServiceError(404, "That package was not found.");
+    await deletePackageBytes({ backend: patchBackend(), dir: patchPackageDir(), storedName: record.storedName });
+    this.store.deleteRecord(record.id);
+    this.audit(tenantId, "", "patch.package.deleted", "allow", actor.label, `Deleted ${record.originalName}`, {}, deviceBlank());
+    return { ok: true };
+  }
+
+  createPatchJob(tenantId: string, input: { kind?: string; mode?: string; packageIds?: string[]; kbs?: string[]; packageId?: string; target?: { kind?: string; endpointId?: string; groupId?: string; ring?: string }; maintenance?: MaintenanceWindow | null }, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const kind = input.kind === "scan" || input.kind === "package" ? input.kind : "patch";
+    const mode = kind === "scan" ? "scan" : kind === "package" ? "package" : input.mode === "wua" ? "wua" : "winget";
+    const packageIds = (input.packageIds || []).map((item) => assertWingetId(item));
+    const kbs = (input.kbs || []).map((item) => clip(String(item).toUpperCase(), 32)).filter((item) => /^KB[0-9]{4,10}$/.test(item));
+    if (mode === "winget" && kind === "patch" && packageIds.length === 0) {
+      // Empty packageIds means upgrade all outdated winget apps discovered on the endpoint.
+    }
+    let target: PatchJobTarget = { kind: "all" };
+    if (input.target?.kind === "endpoint" || input.target?.endpointId) target = { kind: "endpoint", endpointId: clip(input.target.endpointId || "", 80) };
+    else if (input.target?.kind === "group" || input.target?.groupId) target = { kind: "group", groupId: clip(input.target.groupId || "", 80) };
+    else if (input.target?.kind === "ring" || input.target?.ring) {
+      const ring = input.target.ring === "Broad" || input.target.ring === "All" ? input.target.ring : "Pilot";
+      target = { kind: "ring", ring };
+    }
+    if (kind === "package") {
+      const pack = this.patchPackages(tenantId).find((item) => item.id === input.packageId);
+      if (!pack) throw new ServiceError(404, "That package was not found.");
+    }
+    const job: PatchJob = {
+      id: newId("pjob"), tenantId, kind, mode, packageIds, kbs, packageId: clip(input.packageId || "", 80),
+      target, maintenance: input.maintenance || null, status: "queued", createdAt: nowIso(), createdBy: actor.label,
+      ring: target.kind === "ring" ? target.ring : "",
+    };
+    this.store.putRecord({ id: job.id, tenantId, kind: PATCH_JOB_KIND, json: job });
+    this.audit(tenantId, target.kind === "endpoint" ? target.endpointId : "", "patch.job.created", "allow", actor.label, `${kind} job ${job.id} for ${target.kind}`, {}, deviceBlank());
+    return job;
+  }
+
+  patchJobs(tenantId: string): PatchJob[] {
+    return this.store.listRecords(tenantId, PATCH_JOB_KIND).map((row) => row.json as PatchJob).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  pendingPatchJobs(endpoint: Endpoint) {
+    const settings = this.patchSettings(endpoint.tenantId);
+    return this.patchJobs(endpoint.tenantId).filter((job) => job.status === "queued" || job.status === "running").filter((job) => this.jobTargets(job, endpoint, settings)).filter((job) => inMaintenanceWindow(job.maintenance)).map((job) => this.signedPatchJob(endpoint, job));
+  }
+
+  signedPatchJob(endpoint: Endpoint, job: PatchJob) {
+    const pack = job.packageId ? this.patchPackages(endpoint.tenantId).find((item) => item.id === job.packageId) : undefined;
+    const download = pack ? packageDownloadUrl(pack.storedName, pack.sha256) : { url: "", expiresAt: 0, via: "local" as const };
+    const payload = {
+      jobId: job.id, kind: job.kind, mode: job.mode, packageIds: job.packageIds, kbs: job.kbs,
+      package: pack ? { id: pack.id, storedName: pack.storedName, sha256: pack.sha256, size: pack.size, silentArgs: pack.silentArgs, successExitCodes: pack.successExitCodes, extension: pack.extension, downloadUrl: download.url, downloadVia: download.via } : null,
+      endpointId: endpoint.id, reboot: this.patchSettings(endpoint.tenantId),
+    };
+    return { ...payload, ...signCanonical(payload) };
+  }
+
+  async agentPatchPackage(endpoint: Endpoint, packageId: string) {
+    const pack = this.patchPackages(endpoint.tenantId).find((item) => item.id === packageId);
+    if (!pack) throw new ServiceError(404, "That package was not found.");
+    const bytes = await getPackageBytes({ backend: patchBackend(), dir: patchPackageDir(), storedName: pack.storedName });
+    if (sha256Package(bytes) !== pack.sha256) throw new ServiceError(409, "The stored package hash does not match the pinned SHA-256.");
+    return { pack, bytes };
+  }
+
+  reportPatchJob(endpoint: Endpoint, input: { jobId?: string; status?: string; exitCode?: number; detail?: string; rebootRequired?: boolean; results?: unknown }) {
+    const job = this.patchJobs(endpoint.tenantId).find((item) => item.id === input.jobId);
+    if (!job) throw new ServiceError(404, "That patch job was not found.");
+    const ok = input.status === "completed" || input.status === "succeeded";
+    job.status = ok ? "completed" : "failed";
+    this.store.putRecord({ id: job.id, tenantId: job.tenantId, kind: PATCH_JOB_KIND, json: job });
+    this.store.putRecord({
+      id: newId("pjr"), tenantId: endpoint.tenantId, kind: PATCH_RESULT_KIND,
+      json: { jobId: job.id, endpointId: endpoint.id, hostname: endpoint.hostname, status: job.status, exitCode: Number(input.exitCode) || 0, detail: clip(String(input.detail || ""), 500), rebootRequired: Boolean(input.rebootRequired), at: nowIso(), results: input.results || [] },
+    });
+    this.audit(endpoint.tenantId, endpoint.id, ok ? "patch.job.completed" : "patch.job.failed", ok ? "allow" : "block", endpoint.hostname, clip(String(input.detail || job.id), 300), {}, deviceBlank());
+    return { ok: true, status: job.status };
+  }
+
+  patchJobHistory(tenantId: string, endpointId = "") {
+    return this.store.listRecords(tenantId, PATCH_RESULT_KIND).map((row) => row.json as { jobId: string; endpointId: string; hostname: string; status: string; exitCode: number; detail: string; rebootRequired: boolean; at: string }).filter((row) => !endpointId || row.endpointId === endpointId).sort((a, b) => b.at.localeCompare(a.at));
+  }
+
+  patchStorageCard() {
+    return { ...patchStorageStatus(), proxy: this.publicPatchProxy() };
+  }
+
+  patchProxySettings(tenantId: string): PatchProxySettings {
+    const row = this.store.listRecords(tenantId, "patch-proxy")[0];
+    const stored = (row?.json || {}) as Partial<PatchProxySettings>;
+    const envUrl = (process.env.PATCH_UPSTREAM_PROXY_URL || "").trim();
+    const envToken = (process.env.PATCH_UPSTREAM_PROXY_TOKEN || "").trim();
+    const url = stored.url || envUrl;
+    const tokenSealed = stored.tokenSealed || (envToken ? encryptSecret(envToken, secretKey() || "portcrest-patch-proxy") : "");
+    return { url, tokenSealed, tokenSet: Boolean(stored.tokenSet || envToken || stored.tokenSealed) };
+  }
+
+  publicPatchProxy(tenantId = "") {
+    const settings = tenantId ? this.patchProxySettings(tenantId) : {
+      url: (process.env.PATCH_UPSTREAM_PROXY_URL || "").trim(),
+      tokenSealed: "",
+      tokenSet: Boolean((process.env.PATCH_UPSTREAM_PROXY_TOKEN || "").trim()),
+    };
+    return publicProxySettings(settings);
+  }
+
+  savePatchProxy(tenantId: string, input: { url?: string; token?: string }, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const current = this.patchProxySettings(tenantId);
+    const url = String(input.url || "").trim() ? validateProxyBase(String(input.url)) : "";
+    const incoming = String(input.token || "");
+    const tokenSealed = !incoming || incoming === "••••••••" ? current.tokenSealed : encryptSecret(incoming, secretKey() || "portcrest-patch-proxy");
+    const next: PatchProxySettings = { url, tokenSealed, tokenSet: Boolean(tokenSealed) };
+    this.store.putRecord({ id: `patchproxy_${tenantId}`, tenantId, kind: "patch-proxy", json: next });
+    this.audit(tenantId, "", "patch.proxy.saved", "allow", actor.label, url ? `Saved upstream patch proxy ${url}` : "Cleared upstream patch proxy", {}, deviceBlank());
+    return publicProxySettings(next);
+  }
+
+  async testPatchProxy(tenantId: string, actor: Actor) {
+    this.assertAdmin(actor);
+    const settings = this.patchProxySettings(tenantId);
+    if (!settings.url) throw new ServiceError(400, "Set PATCH_UPSTREAM_PROXY_URL before testing the upstream proxy.");
+    const token = settings.tokenSealed ? decryptSecret(settings.tokenSealed, secretKey() || "portcrest-patch-proxy") : (process.env.PATCH_UPSTREAM_PROXY_TOKEN || "");
+    return testUpstreamProxy(settings.url, token);
+  }
+
+  async cachePatchPackage(tenantId: string, input: { url: string; filename?: string; sha256?: string; silentArgs?: unknown; successExitCodes?: unknown }, actor: Actor) {
+    this.assertAdmin(actor);
+    this.requireTenant(tenantId);
+    const settings = this.patchProxySettings(tenantId);
+    const token = settings.tokenSealed ? decryptSecret(settings.tokenSealed, secretKey() || "portcrest-patch-proxy") : (process.env.PATCH_UPSTREAM_PROXY_TOKEN || "");
+    const bytes = await fetchVendorInstaller({
+      vendorUrl: input.url,
+      proxyUrl: settings.url || process.env.PATCH_UPSTREAM_PROXY_URL,
+      proxyToken: token,
+      maxBytes: patchMaxBytes(),
+    });
+    const digest = sha256Package(bytes);
+    if (input.sha256 && input.sha256.toLowerCase() !== digest) throw new ServiceError(409, "The downloaded package hash does not match the expected SHA-256.");
+    const filename = input.filename || input.url.split("/").pop() || "package.msi";
+    return this.uploadPatchPackage(tenantId, { filename, bytes, silentArgs: input.silentArgs, successExitCodes: input.successExitCodes }, actor);
+  }
+
+  streamPatchDownload(storedName: string, sha256: string, rangeHeader: string | null) {
+    const pack = this.store.listTenants().flatMap((tenant) => this.patchPackages(tenant.id)).find((item) => item.storedName === storedName);
+    if (!pack || pack.sha256 !== sha256) throw new ServiceError(404, "That package was not found.");
+    if (patchBackend() !== "local") throw new ServiceError(400, "Range downloads are served from local package storage.");
+    const opened = openPackageFile({ backend: "local", dir: patchPackageDir(), storedName: pack.storedName });
+    return streamPackageResponse({ file: opened.path, size: opened.size, sha256: pack.sha256, storedName: pack.storedName, rangeHeader });
+  }
+
+  endpointPatchPosture(endpoint: { id: string; tenantId: string }) {
+    const inventory = this.patchInventory(endpoint.tenantId, endpoint.id);
+    if (!inventory) return { missingCriticalPatches: 0, missingImportantPatches: 0, oldestCriticalPatchDays: 0, rebootPending: false, flags: [] as string[] };
+    return {
+      missingCriticalPatches: inventory.missingCriticalPatches,
+      missingImportantPatches: inventory.missingImportantPatches,
+      oldestCriticalPatchDays: inventory.oldestCriticalPatchDays,
+      rebootPending: inventory.rebootPending,
+      flags: patchPostureFlags(inventory),
+    };
+  }
+
+  private jobTargets(job: PatchJob, endpoint: Endpoint, settings: PatchSettings): boolean {
+    if (job.target.kind === "all") return true;
+    if (job.target.kind === "endpoint") return job.target.endpointId === endpoint.id;
+    if (job.target.kind === "group") return (endpoint.groupIds || []).includes(job.target.groupId);
+    const ring = job.target.ring;
+    if (ring === "All") return true;
+    const members = settings.rings[ring] || [];
+    if (members.length === 0) return ring === "Pilot" ? endpoint.hostname.toLowerCase().includes("pilot") || endpoint.sample : true;
+    return members.includes(endpoint.id) || members.includes(endpoint.hostname);
   }
 }
 

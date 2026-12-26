@@ -36,6 +36,7 @@ type Request struct {
 	SubjectUPN string `json:"subjectUpn,omitempty"`
 	SubjectSID string `json:"subjectSid,omitempty"`
 	PIN        string `json:"pin,omitempty"`
+	Hours      int    `json:"hours,omitempty"`
 }
 
 // TrayEvent is a recent USB decision the endpoint UI can show. It never carries secrets.
@@ -109,6 +110,11 @@ type Response struct {
 	TrayVersion    string        `json:"trayVersion,omitempty"`
 	UpdateStatus   string        `json:"updateStatus,omitempty"`
 	TargetVersion  string        `json:"targetVersion,omitempty"`
+	StopToken      string        `json:"stopToken,omitempty"`
+	RebootRequired bool          `json:"rebootRequired,omitempty"`
+	RebootDetail   string        `json:"rebootDetail,omitempty"`
+	MaxDeferrals   int           `json:"maxDeferrals,omitempty"`
+	DeferralCount  int           `json:"deferralCount,omitempty"`
 }
 
 type Handler func(Peer, Request) Response

@@ -233,7 +233,7 @@ function matchingGrant(grants: StorageGrant[], user: StorageUser, device: Storag
     if (!Number.isFinite(expiry) || expiry <= now) return false;
     const upn = (grant.upn || "").trim().toLowerCase();
     const sid = (grant.sid || "").trim().toLowerCase();
-    const breakGlass = Boolean(grant.breakGlass) || grant.id === "break-glass" || upn === "*";
+    const breakGlass = grant.breakGlass === true;
     if (!breakGlass && !upn && !sid) return false;
     const sameUser = breakGlass || (upn && upn === user.upn.toLowerCase()) || (sid && sid === user.sid.toLowerCase());
     if (!sameUser) return false;

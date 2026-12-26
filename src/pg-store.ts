@@ -164,6 +164,35 @@ class PostgresStore implements Store {
     const existing = this.db.query<{ tenant_id: string }>("SELECT tenant_id FROM records WHERE id = $1", [row.id])[0];
     if (existing && existing.tenant_id !== row.tenantId) throw new RecordConflict();
     this.db.query("INSERT INTO records (id, tenant_id, kind, json) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, json = excluded.json WHERE records.tenant_id = excluded.tenant_id", [row.id, row.tenantId, row.kind, JSON.stringify(row.json)]);
+    this.syncPatchTable(row);
   }
-  deleteRecord(id: string) { this.db.query("DELETE FROM records WHERE id = $1", [id]); }
+  deleteRecord(id: string) {
+    this.db.query("DELETE FROM records WHERE id = $1", [id]);
+    this.db.query("DELETE FROM patch_inventory WHERE endpoint_id = $1 OR ('patchinv_' || endpoint_id) = $1", [id.replace(/^patchinv_/, "")]);
+    this.db.query("DELETE FROM patch_packages WHERE id = $1", [id]);
+    this.db.query("DELETE FROM patch_jobs WHERE id = $1", [id]);
+  }
+  private syncPatchTable(row: JsonRecord) {
+    const json = row.json as Record<string, unknown>;
+    if (row.kind === "patch-inventory") {
+      this.db.query(
+        `INSERT INTO patch_inventory (endpoint_id, tenant_id, hostname, missing_critical, missing_important, oldest_critical_days, reboot_pending, collected_at, json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         ON CONFLICT (endpoint_id) DO UPDATE SET hostname = excluded.hostname, missing_critical = excluded.missing_critical, missing_important = excluded.missing_important, oldest_critical_days = excluded.oldest_critical_days, reboot_pending = excluded.reboot_pending, collected_at = excluded.collected_at, json = excluded.json`,
+        [String(json.endpointId || row.id.replace(/^patchinv_/, "")), row.tenantId, String(json.hostname || ""), Number(json.missingCriticalPatches) || 0, Number(json.missingImportantPatches) || 0, Number(json.oldestCriticalPatchDays) || 0, Boolean(json.rebootPending), String(json.collectedAt || ""), JSON.stringify(row.json)],
+      );
+    }
+    if (row.kind === "patch-package") {
+      this.db.query(
+        "INSERT INTO patch_packages (id, tenant_id, sha256, stored_name, json) VALUES ($1, $2, $3, $4, $5::jsonb) ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, stored_name = excluded.stored_name, json = excluded.json",
+        [row.id, row.tenantId, String(json.sha256 || ""), String(json.storedName || ""), JSON.stringify(row.json)],
+      );
+    }
+    if (row.kind === "patch-job") {
+      this.db.query(
+        "INSERT INTO patch_jobs (id, tenant_id, status, json) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (id) DO UPDATE SET status = excluded.status, json = excluded.json",
+        [row.id, row.tenantId, String(json.status || "queued"), JSON.stringify(row.json)],
+      );
+    }
+  }
 }

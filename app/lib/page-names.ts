@@ -9,6 +9,7 @@ export const PAGE_NAMES: Record<string, string> = {
   "/policy/simulate": "Policy Simulator",
   "/exceptions": "Exceptions",
   "/scans": "AV Scans",
+  "/patches": "Patch Management",
   "/dlp": "DLP",
   "/review": "Access Reviews",
   "/endpoints": "Endpoints",

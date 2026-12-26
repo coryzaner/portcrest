@@ -19,6 +19,7 @@ import { safeFileName } from "./signatures.js";
 import { agentUpdatePath } from "./updates.js";
 import { scimList, scimResourceTypes, scimSchemas, serviceProviderConfig } from "./scim.js";
 import { verifyDeviceSignature } from "./device-key.js";
+import { hmacSecret, patchMaxBytes, verifyCdnDownload } from "./patch-storage.js";
 
 export type HandleOptions = {
   clientCertFingerprint?: string;
@@ -34,6 +35,23 @@ export async function handle(request: Request, options: HandleOptions = {}): Pro
   try {
     if (url.pathname === "/api/scim/v2" || url.pathname.startsWith("/api/scim/v2/")) {
       return await scimApi(request, url);
+    }
+    if (request.method === "GET" && (url.pathname.startsWith("/api/v1/patches/cdn/") || url.pathname.startsWith("/api/v1/patches/download/"))) {
+      const prefix = url.pathname.startsWith("/api/v1/patches/download/") ? "/api/v1/patches/download/" : "/api/v1/patches/cdn/";
+      const storedName = decodeURIComponent(url.pathname.slice(prefix.length));
+      const secret = hmacSecret();
+      const sha256 = url.searchParams.get("sha256") || "";
+      const ok = verifyCdnDownload({
+        storedName,
+        sha256,
+        expiresAt: Number(url.searchParams.get("exp") || 0),
+        sig: url.searchParams.get("sig") || "",
+        secret,
+      });
+      if (!ok) return json({ error: "That download link is not valid." }, 403);
+      const store = await storeFor(deploymentStage());
+      const service = new Service(store);
+      return service.streamPatchDownload(storedName, sha256, request.headers.get("range"));
     }
     if (url.pathname === "/api/health") {
       const stage = deploymentStage();
@@ -165,6 +183,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   }
   requireRequesterConsole(viewer, request.method, url.pathname);
   if (url.pathname.startsWith("/api/v1/av/signatures")) return signatureApi(request, url, viewer, service, actor, tenantIdFor);
+  if (url.pathname.startsWith("/api/v1/patches")) return patchApi(request, url, viewer, service, actor, tenantIdFor);
   if (request.method === "GET" && url.pathname === "/api/v1/setup/download") {
     return json({ error: "Download a tokenized setup package with POST." }, 405);
   }
@@ -748,6 +767,29 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
   if (url.pathname === "/api/v1/agent/inventory" && request.method === "POST") {
     return json(service.inventory(endpoint, Array.isArray(body.devices) ? body.devices : []));
   }
+  if (url.pathname === "/api/v1/agent/patches/inventory" && request.method === "POST") {
+    return json(service.ingestPatchInventory(endpoint, body as { apps?: []; osUpdates?: []; winget?: []; rebootPending?: boolean; collectedAt?: string }));
+  }
+  if (url.pathname === "/api/v1/agent/patches/jobs" && request.method === "GET") {
+    return json({ jobs: service.pendingPatchJobs(endpoint) });
+  }
+  if (url.pathname === "/api/v1/agent/patches/result" && request.method === "POST") {
+    return json(service.reportPatchJob(endpoint, body as { jobId?: string; status?: string; exitCode?: number; detail?: string; rebootRequired?: boolean; results?: unknown }));
+  }
+  const patchPackage = url.pathname.match(/^\/api\/v1\/agent\/patches\/packages\/([A-Za-z0-9_-]+)$/);
+  if (request.method === "GET" && patchPackage) {
+    const payload = await service.agentPatchPackage(endpoint, patchPackage[1]);
+    return new Response(new Uint8Array(payload.bytes), {
+      status: 200,
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename="${payload.pack.storedName}"`,
+        "content-length": String(payload.bytes.length),
+        "x-usbc-sha256": payload.pack.sha256,
+        "cache-control": "private, no-store",
+      },
+    });
+  }
   if (url.pathname === "/api/v1/agent/heartbeat" && request.method === "POST") {
     return json(service.heartbeat(endpoint, {
       agentVersion: String(body.agentVersion || ""),
@@ -851,6 +893,110 @@ export function canonicalAgentPath(pathname: string): string {
 export function agentGatewayPath(pathname: string): boolean {
   const path = canonicalAgentPath(pathname);
   return path.startsWith("/api/v1/agent") || path === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/") || pathname.startsWith("/v1/agent/");
+}
+
+async function patchApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
+  const tenantId = tenantIdFor(tenantOf(request, url));
+  if (request.method === "GET" && url.pathname === "/api/v1/patches") {
+    return json(service.patchOverview(tenantId, url.searchParams.get("q") || ""));
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/inventory") {
+    return json({ rows: service.softwareInventory(tenantId, url.searchParams.get("q") || "") });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/inventory.csv") {
+    return file(service.softwareInventoryCsv(tenantId, url.searchParams.get("q") || ""), "text/csv; charset=utf-8", "portcrest-software-inventory.csv");
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/packages") {
+    return json({ packages: service.patchPackages(tenantId), storage: service.patchStorageCard() });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/jobs") {
+    return json({ jobs: service.patchJobs(tenantId), history: service.patchJobHistory(tenantId, url.searchParams.get("endpointId") || "") });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/storage") {
+    requireRole(viewer, "admin");
+    return json({ ...service.patchStorageCard(), proxy: service.publicPatchProxy(tenantId) });
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/patches/proxy/test") {
+    requireRole(viewer, "admin");
+    return json(await service.testPatchProxy(tenantId, actor));
+  }
+  if (request.method === "GET" && url.pathname.startsWith("/api/v1/patches/endpoints/")) {
+    const endpointId = decodeURIComponent(url.pathname.slice("/api/v1/patches/endpoints/".length));
+    const endpoint = service.endpoints(tenantId).find((row) => row.id === endpointId);
+    if (!endpoint) throw new ServiceError(404, "That computer was not found.");
+    return json({
+      inventory: service.patchInventory(tenantId, endpointId) || null,
+      history: service.patchJobHistory(tenantId, endpointId),
+      posture: service.endpointPatchPosture({ id: endpoint.id, tenantId }),
+    });
+  }
+  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "Not found." }, 404);
+  requireRole(viewer, "admin");
+  requireNotAuditor(viewer);
+  if (request.method === "POST" && url.pathname === "/api/v1/patches/packages") {
+    const upload = await readPatchUpload(request);
+    const saved = await service.uploadPatchPackage(tenantIdFor(upload.tenantId || tenantId), upload, actor);
+    return json({ package: saved });
+  }
+  const body = request.method === "POST" ? await readBody(request) : {};
+  const scoped = tenantIdFor(String(body.tenantId || tenantId));
+  if (url.pathname === "/api/v1/patches/packages/delete") {
+    return json(await service.deletePatchPackage(scoped, String(body.packageId || body.id || ""), actor));
+  }
+  if (url.pathname === "/api/v1/patches/packages/cache") {
+    const saved = await service.cachePatchPackage(scoped, {
+      url: String(body.url || ""),
+      filename: String(body.filename || ""),
+      sha256: String(body.sha256 || ""),
+      silentArgs: body.silentArgs,
+      successExitCodes: body.successExitCodes,
+    }, actor);
+    return json({ package: saved });
+  }
+  if (url.pathname === "/api/v1/patches/proxy") {
+    return json(service.savePatchProxy(scoped, { url: String(body.url || ""), token: String(body.token || "") }, actor));
+  }
+  if (url.pathname === "/api/v1/patches/proxy/test") {
+    return json(await service.testPatchProxy(scoped, actor));
+  }
+  if (url.pathname === "/api/v1/patches/jobs") {
+    const job = service.createPatchJob(scoped, {
+      kind: String(body.kind || "scan"),
+      mode: String(body.mode || ""),
+      packageIds: Array.isArray(body.packageIds) ? body.packageIds.map((item) => String(item)) : String(body.packageIds || "").split(",").map((item) => item.trim()).filter(Boolean),
+      kbs: Array.isArray(body.kbs) ? body.kbs.map((item) => String(item)) : [],
+      packageId: String(body.packageId || ""),
+      target: (body.target || { kind: body.endpointId ? "endpoint" : "all", endpointId: body.endpointId, groupId: body.groupId, ring: body.ring }) as { kind?: string; endpointId?: string; groupId?: string; ring?: string },
+      maintenance: body.maintenance as { days: number[]; startHour: number; endHour: number } | null,
+    }, actor);
+    return json({ job });
+  }
+  if (url.pathname === "/api/v1/patches/settings") {
+    return json(service.savePatchSettings(scoped, body as never, actor));
+  }
+  return json({ error: "Not found." }, 404);
+}
+
+async function readPatchUpload(request: Request): Promise<{ tenantId: string; filename: string; bytes: Buffer; silentArgs: unknown; successExitCodes: unknown }> {
+  const type = request.headers.get("content-type") || "";
+  const capped = await readRequestBytes(request, patchMaxBytes() + 64 * 1024);
+  if (type.includes("application/json")) {
+    const body = parseJsonBody(capped);
+    const bytes = Buffer.from(String(body.contentBase64 || ""), "base64");
+    if (!bytes.length) throw new ServiceError(400, "Choose an installer file.");
+    return { tenantId: String(body.tenantId || ""), filename: String(body.filename || ""), bytes, silentArgs: body.silentArgs, successExitCodes: body.successExitCodes };
+  }
+  const replay = new Request(request.url, { method: request.method, headers: request.headers, body: new Uint8Array(capped) });
+  const form = await replay.formData();
+  const file = form.get("file") || form.get("package");
+  if (!(file instanceof File)) throw new ServiceError(400, "Choose an installer file.");
+  return {
+    tenantId: String(form.get("tenantId") || ""),
+    filename: file.name || String(form.get("filename") || ""),
+    bytes: Buffer.from(await file.arrayBuffer()),
+    silentArgs: String(form.get("silentArgs") || ""),
+    successExitCodes: String(form.get("successExitCodes") || "0,3010").split(",").map((item) => Number(item.trim())),
+  };
 }
 
 async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {

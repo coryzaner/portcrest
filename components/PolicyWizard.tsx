@@ -11,7 +11,7 @@ import type { AccessException, PolicyDocument, StorageAccess, USBRule } from "..
 import type { CompoundRule } from "../src/compound";
 
 function emptyPosture() {
-  return { enabled: false, outdatedOs: "off" as const, outdatedAgent: "off" as const, missingAv: "off" as const, staleSignatures: "off" as const, missingEncryption: "off" as const, intuneNoncompliant: "off" as const };
+  return { enabled: false, outdatedOs: "off" as const, outdatedAgent: "off" as const, missingAv: "off" as const, staleSignatures: "off" as const, missingEncryption: "off" as const, intuneNoncompliant: "off" as const, missingCriticalPatches: "off" as const, missingImportantPatches: "off" as const, criticalPatchOverdueDays: 7, rebootPending: "off" as const };
 }
 function emptyReview() {
   return { required: false, cadenceDays: 0 as const, reviewerRole: "approver", owner: "" };
@@ -20,7 +20,7 @@ function emptyInspect() {
   return { magicBytes: "off" as const, authenticode: "off" as const, trustedPublishers: [] as string[] };
 }
 function postureLabel(key: string) {
-  return ({ outdatedOs: "Out-of-date OS", outdatedAgent: "Outdated PortCrest agent", missingAv: "Missing or disabled AV", staleSignatures: "Stale Defender or ClamAV definitions", missingEncryption: "Missing disk encryption", intuneNoncompliant: "Non-compliant Intune device" } as Record<string, string>)[key] || key;
+  return ({ outdatedOs: "Out-of-date OS", outdatedAgent: "Outdated PortCrest agent", missingAv: "Missing or disabled AV", staleSignatures: "Stale Defender or ClamAV definitions", missingEncryption: "Missing disk encryption", intuneNoncompliant: "Non-compliant Intune device", missingCriticalPatches: "Missing critical OS patches", missingImportantPatches: "Missing important OS patches", rebootPending: "Reboot pending after patches" } as Record<string, string>)[key] || key;
 }
 
 function CompoundRuleBuilder({ doc, readOnly, onChange }: { doc: PolicyDocument; readOnly: boolean; onChange: (doc: PolicyDocument) => void }) {
@@ -28,6 +28,7 @@ function CompoundRuleBuilder({ doc, readOnly, onChange }: { doc: PolicyDocument;
   const [group, setGroup] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [serial, setSerial] = useState("");
+  const [posture, setPosture] = useState("");
   const [action, setAction] = useState("block");
   const compound = doc.compound || { conflict: "deny-overrides" as const, rules: [] };
   return (
@@ -45,6 +46,7 @@ function CompoundRuleBuilder({ doc, readOnly, onChange }: { doc: PolicyDocument;
         <label className="field">User group ID<input value={group} disabled={readOnly} onChange={(event) => setGroup(event.target.value)} /></label>
         <label className="field">Endpoint ID or hostname<input value={endpoint} disabled={readOnly} onChange={(event) => setEndpoint(event.target.value)} /></label>
         <label className="field">USB serial<input value={serial} disabled={readOnly} onChange={(event) => setSerial(event.target.value)} /></label>
+        <label className="field">Patch posture flag<input value={posture} disabled={readOnly} onChange={(event) => setPosture(event.target.value)} placeholder="critical-patches-overdue" /></label>
         <label className="field">Action
           <select value={action} disabled={readOnly} onChange={(event) => setAction(event.target.value)}>
             <option value="block">Block</option>
@@ -54,7 +56,7 @@ function CompoundRuleBuilder({ doc, readOnly, onChange }: { doc: PolicyDocument;
         </label>
       </div>
       <Button type="button" disabled={readOnly} onClick={() => {
-        const rule: CompoundRule = { id: `cmp_${Date.now()}`, action: action === "allow" || action === "audit" ? action : "block", priority: 100, comment: "", users: user ? [user] : [], userSids: [], userGroupIds: group ? [group] : [], endpointIds: endpoint ? [endpoint] : [], endpointGroupIds: [], posture: [], vendorId: "", productId: "", serial, class: serial ? "storage" : "" };
+        const rule: CompoundRule = { id: `cmp_${Date.now()}`, action: action === "allow" || action === "audit" ? action : "block", readOnly: action === "read", priority: 100, comment: "", users: user ? [user] : [], userSids: [], userGroupIds: group ? [group] : [], endpointIds: endpoint ? [endpoint] : [], endpointGroupIds: [], posture: posture ? [posture] : [], vendorId: "", productId: "", serial, class: serial ? "storage" : "" };
         onChange({ ...doc, compound: { ...compound, rules: [...compound.rules, rule] } });
       }}>Add compound rule</Button>
       <ul className="stack p-0 m-0 list-none">
@@ -253,7 +255,7 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
           <CompoundRuleBuilder doc={doc} readOnly={readOnly} onChange={setDoc} />
           <h3>Endpoint posture</h3>
           <label className="check"><input type="checkbox" checked={Boolean(doc.posture?.enabled)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), enabled: event.target.checked } })} /> Restrict removable media when posture checks fail</label>
-          {(["outdatedOs", "outdatedAgent", "missingAv", "staleSignatures", "missingEncryption", "intuneNoncompliant"] as const).map((key) => (
+          {(["outdatedOs", "outdatedAgent", "missingAv", "staleSignatures", "missingEncryption", "intuneNoncompliant", "missingCriticalPatches", "missingImportantPatches", "rebootPending"] as const).map((key) => (
             <label className="field" key={key}>{postureLabel(key)}
               <select value={doc.posture?.[key] || "off"} disabled={readOnly} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), [key]: event.target.value as "off" | "block" | "read" } })}>
                 <option value="off">Leave unchanged</option>
@@ -262,6 +264,10 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
               </select>
             </label>
           ))}
+          <label className="field">Critical patches overdue after (days)
+            <input type="number" min={1} max={365} disabled={readOnly} value={doc.posture?.criticalPatchOverdueDays || 7} onChange={(event) => setDoc({ ...doc, posture: { ...(doc.posture || emptyPosture()), criticalPatchOverdueDays: Number(event.target.value) || 7 } })} />
+          </label>
+          <p className="note">Compound rules can also match posture flags such as <code>critical-patches-overdue</code>, <code>missing-critical-patches</code>, and <code>reboot-pending</code>.</p>
           <h3>Periodic access reviews</h3>
           <label className="check"><input type="checkbox" checked={Boolean(doc.review?.required)} disabled={readOnly} onChange={(event) => setDoc({ ...doc, review: { ...(doc.review || emptyReview()), required: event.target.checked, cadenceDays: event.target.checked ? (doc.review?.cadenceDays || 90) : 0 } })} /> Require periodic access reviews</label>
           <label className="field">Cadence
