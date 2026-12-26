@@ -359,7 +359,7 @@ func saveUpdateGuard(dir string, guard updateGuard) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "update-guard.json"), raw, 0o600)
+	return WriteAtomic(filepath.Join(dir, "update-guard.json"), raw, 0o600)
 }
 
 func copyFile(src, dest string) error {

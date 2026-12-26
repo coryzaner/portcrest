@@ -28,6 +28,12 @@ func activityPath(dir string) string {
 }
 
 func loadActivity(dir string) activityFile {
+	stateMu.RLock()
+	defer stateMu.RUnlock()
+	return loadActivityUnlocked(dir)
+}
+
+func loadActivityUnlocked(dir string) activityFile {
 	raw, err := os.ReadFile(activityPath(dir))
 	if err != nil {
 		return activityFile{Seen: map[string]string{}}
@@ -43,6 +49,12 @@ func loadActivity(dir string) activityFile {
 }
 
 func saveActivity(dir string, file activityFile) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return saveActivityUnlocked(dir, file)
+}
+
+func saveActivityUnlocked(dir string, file activityFile) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -50,14 +62,16 @@ func saveActivity(dir string, file activityFile) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(activityPath(dir), raw, 0o600)
+	return WriteAtomic(activityPath(dir), raw, 0o600)
 }
 
 // RecordScan keeps a short local history of USB decisions for the tray companion.
 // Repeated identical decisions for the same device are collapsed so the five-second
 // agent loop does not flood the log.
 func RecordScan(dir string, events []platform.Event, policyID, policyName string, dryRun bool, now time.Time) {
-	file := loadActivity(dir)
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	file := loadActivityUnlocked(dir)
 	stamp := now.UTC().Format(time.RFC3339)
 	changed := false
 	live := map[string]bool{}
@@ -97,23 +111,32 @@ func RecordScan(dir string, events []platform.Event, policyID, policyName string
 		changed = true
 	}
 	if changed {
-		_ = saveActivity(dir, file)
+		_ = saveActivityUnlocked(dir, file)
 	}
 }
 
-func RecordRequest(dir string, req ipc.TrayRequest) {
-	file := loadActivity(dir)
+func RecordRequest(dir string, req ipc.TrayRequest) ipc.TrayRequest {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	file := loadActivityUnlocked(dir)
+	if req.ID == "" {
+		req.ID = "req_" + time.Now().UTC().Format("20060102150405")
+	}
 	if req.SubmittedAt == "" {
 		req.SubmittedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	if req.Status == "" {
 		req.Status = "pending"
 	}
+	if req.Access == "" {
+		req.Access = "write"
+	}
 	file.Requests = append([]ipc.TrayRequest{req}, file.Requests...)
 	if len(file.Requests) > requestLimit {
 		file.Requests = file.Requests[:requestLimit]
 	}
-	_ = saveActivity(dir, file)
+	_ = saveActivityUnlocked(dir, file)
+	return req
 }
 
 func RecentEvents(dir string) []ipc.TrayEvent {

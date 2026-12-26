@@ -42,7 +42,13 @@ func LocalHandler(dir string, enforcers ...platform.Enforcer) ipc.Handler {
 
 func localStatus(dir string) ipc.Response {
 	state, err := Load(dir)
-	if err != nil || state.EndpointID == "" {
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ipc.Response{OK: false, Error: "This computer is not enrolled."}
+		}
+		return ipc.Response{OK: false, Error: "The agent could not read local status."}
+	}
+	if state.EndpointID == "" {
 		return ipc.Response{OK: false, Error: "This computer is not enrolled."}
 	}
 	host, _ := os.Hostname()
@@ -115,18 +121,23 @@ func localRequest(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {
 		return ipc.Response{OK: false, Error: "Sign in on this computer before requesting access."}
 	}
 	device := policy.Device{VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial, Class: req.ClassName, Name: req.Name}
-	if err := clientFrom(dir, state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access); err != nil {
+	requestID, err := clientFrom(dir, state).Request(strings.TrimSpace(req.Reason), req.Minutes, device, user, req.Access)
+	if err != nil {
 		return ipc.Response{OK: false, Error: err.Error()}
 	}
 	minutes := req.Minutes
 	if minutes <= 0 {
 		minutes = 60
 	}
-	RecordRequest(dir, ipc.TrayRequest{
-		Name: req.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
-		Class: req.ClassName, Reason: strings.TrimSpace(req.Reason), Minutes: minutes, Status: "pending",
+	access := req.Access
+	if access != "read" {
+		access = "write"
+	}
+	recorded := RecordRequest(dir, ipc.TrayRequest{
+		ID: requestID, Name: req.Name, VendorID: req.VendorID, ProductID: req.ProductID, Serial: req.Serial,
+		Class: req.ClassName, Reason: strings.TrimSpace(req.Reason), Minutes: minutes, Access: access, Status: "pending",
 	})
-	return ipc.Response{OK: true, Detail: "Request submitted."}
+	return ipc.Response{OK: true, Detail: "Request submitted.", RequestID: recorded.ID, SubmittedAt: recorded.SubmittedAt}
 }
 
 func localUnlock(dir string, peer ipc.Peer, req ipc.Request) ipc.Response {

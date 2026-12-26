@@ -14,8 +14,11 @@ import (
 
 	"golang.org/x/sys/windows"
 	"usbcontrol.dev/agent/internal/ipc"
+	"usbcontrol.dev/agent/internal/logfile"
 	"usbcontrol.dev/agent/internal/tray"
 )
+
+var trayLog *logfile.Logger
 
 const (
 	wmDestroy           = 0x0002
@@ -125,9 +128,13 @@ func runTray() {
 	if hwnd == 0 {
 		return
 	}
+	if logger, err := logfile.Open(logfile.TrayLogPath(), logfile.DefaultMaxBytes, logfile.DefaultKeep); err == nil {
+		trayLog = logger
+		defer logger.Close()
+		trayLog.Write("tray started")
+	}
 	createMainWindow(instance)
 	addIcon()
-	showMainWindow()
 	go poll()
 	var m message
 	for int32(call(user32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
@@ -227,7 +234,7 @@ func currentView() tray.View {
 	if console == "" {
 		console = readConsoleURL()
 	}
-	return tray.FromResponse(resp, err, console)
+	return tray.ResolvePoll(latest, resp, err, console)
 }
 
 func poll() {
@@ -235,12 +242,12 @@ func poll() {
 	failures := 0
 	for {
 		view := currentView()
-		if view.Connected {
+		if view.Connected && !view.Reconnecting {
 			failures = 0
 			wait = 5 * time.Second
 		} else {
 			failures++
-			if failures > 1 {
+			if failures > 2 && !view.Enrolled {
 				view = tray.OfflineView(view.Console, false)
 			}
 			wait = tray.NextBackoff(wait)
@@ -379,7 +386,9 @@ func syncPolicy() {
 func banner(text string) {
 	if mainHwnd != 0 {
 		setBanner(text)
-		showMainWindow()
+		if call(user32, "IsWindowVisible", mainHwnd) != 0 {
+			refreshMain()
+		}
 		return
 	}
 	call(user32, "MessageBoxW", hwnd, uintptr(unsafe.Pointer(w(text))), uintptr(unsafe.Pointer(w("PortCrest"))), 0x40)

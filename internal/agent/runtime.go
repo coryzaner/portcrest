@@ -17,6 +17,8 @@ func runtimePath(dir string) string {
 }
 
 func SaveRuntime(dir string, runtime Runtime) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -24,10 +26,12 @@ func SaveRuntime(dir string, runtime Runtime) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(runtimePath(dir), raw, 0o644)
+	return WriteAtomic(runtimePath(dir), raw, 0o644)
 }
 
 func LoadRuntime(dir string) Runtime {
+	stateMu.RLock()
+	defer stateMu.RUnlock()
 	raw, err := os.ReadFile(runtimePath(dir))
 	if err != nil {
 		return Runtime{DryRun: true}

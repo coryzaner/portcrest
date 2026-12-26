@@ -39,7 +39,7 @@ func SealCache(dir, signed string, signature []byte) error {
 		return err
 	}
 	path := filepath.Join(dir, "cache.json")
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
+	if err := WriteAtomic(path, payload, 0o600); err != nil {
 		return err
 	}
 	if err := protectPath(dir); err != nil {

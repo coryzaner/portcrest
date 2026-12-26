@@ -14,9 +14,18 @@ import (
 	"usbcontrol.dev/agent/internal/brand"
 	"usbcontrol.dev/agent/internal/client"
 	"usbcontrol.dev/agent/internal/ipc"
+	"usbcontrol.dev/agent/internal/logfile"
 	"usbcontrol.dev/agent/internal/platform"
 	"usbcontrol.dev/agent/internal/scan"
 )
+
+var agentLog *logfile.Logger
+
+func logAgent(format string, args ...any) {
+	if agentLog != nil {
+		agentLog.Printf(format, args...)
+	}
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -198,8 +207,14 @@ func runAgentContext(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if logger, err := logfile.Open(logfile.AgentLogPath(), logfile.DefaultMaxBytes, logfile.DefaultKeep); err == nil {
+		agentLog = logger
+		defer logger.Close()
+		logAgent("agent service started")
+	}
 	if stop, err := ipc.Start(ctx, ipc.DefaultPath(), agent.LocalHandler(*data, enforcer)); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
+		logAgent("ipc start failed: %s", err.Error())
 	} else {
 		defer stop()
 	}
@@ -208,6 +223,7 @@ func runAgentContext(ctx context.Context, args []string) error {
 	for {
 		if err := agent.RunOnce(*data, enforcer); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
+			logAgent("run failed: %s", err.Error())
 		}
 		select {
 		case <-ctx.Done():
@@ -232,6 +248,7 @@ func status(args []string) error {
 	if resp.ScanMessage != "" {
 		fmt.Println(resp.ScanMessage)
 	}
+	fmt.Printf("log %s\n", logfile.AgentLogPath())
 	return nil
 }
 

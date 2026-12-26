@@ -17,79 +17,89 @@ import (
 )
 
 const (
-	wsOverlappedWindow = 0x00CF0000
-	wsVisible          = 0x10000000
-	wsChild            = 0x40000000
-	wsTabstop          = 0x00010000
-	wsVScroll          = 0x00200000
-	wsBorder           = 0x00800000
-	wsClipChildren     = 0x02000000
-	esAutoHScroll      = 0x0080
-	esPassword         = 0x0020
-	bsOwnerDraw        = 0x0000000B
-	swHide             = 0
-	swShow             = 5
-	swRestore          = 9
-	wmPaint            = 0x000F
-	wmSize             = 0x0005
-	wmDrawItem         = 0x002B
-	wmEraseBkgnd       = 0x0014
-	wmCtlColorStatic   = 0x0138
-	wmCtlColorEdit     = 0x0133
-	wmCtlColorListbox  = 0x0134
-	wmCtlColorBtn      = 0x0135
-	wmNotify           = 0x004E
-	wmSetFont          = 0x0030
-	wmDpiChanged       = 0x02E0
-	stmSetIcon         = 0x0170
-	enChange           = 0x0300
-	scClose            = 0xF060
-	scMinimize         = 0xF020
-	wmSysCommand       = 0x0112
-	lvsReport          = 0x0001
-	lvsSingleSel       = 0x0004
-	lvsShowSelAlways   = 0x0008
-	lvmFirst           = 0x1000
-	lvmDeleteAllItems  = lvmFirst + 9
-	lvmGetNextItem     = lvmFirst + 12
-	lvmSetBkColor      = lvmFirst + 1
-	lvmSetTextColor    = lvmFirst + 36
-	lvmSetTextBkColor  = lvmFirst + 38
-	lvmInsertItem      = lvmFirst + 77
-	lvmSetItemText     = lvmFirst + 116
-	lvmInsertColumn    = lvmFirst + 97
-	lvmSetExtStyle     = lvmFirst + 54
-	lvsExFullRowSelect = 0x00000020
-	lvniSelected       = 0x0002
-	lvifText           = 0x0001
-	lvcfFmtWidthText   = 0x0007
-	idSyncNow          = 2001
-	idExport           = 2002
-	idCopyID           = 2003
-	idSearch           = 2004
-	idFilterAll        = 2010
-	idFilterBlocked    = 2011
-	idFilterAllowed    = 2012
-	idActivity         = 2020
-	idReason           = 2030
-	idUnlockCode       = 2040
-	idApplyUnlock      = 2041
-	idSubmitRequest    = 2037
-	idOpenWizard       = 2039
-	idTabOverview      = 2050
-	idTabActivity      = 2051
-	idTabRequest       = 2052
-	idTabUnlock        = 2053
-	idTabPolicy        = 2054
-	idDur15            = 2070
-	idDur30            = 2071
-	idDur60            = 2072
-	idDur4h            = 2073
-	tabOverview        = 0
-	tabActivity        = 1
-	tabRequest         = 2
-	tabUnlock          = 3
-	tabPolicy          = 4
+	wsOverlappedWindow      = 0x00CF0000
+	wsVisible               = 0x10000000
+	wsChild                 = 0x40000000
+	wsTabstop               = 0x00010000
+	wsVScroll               = 0x00200000
+	wsBorder                = 0x00800000
+	wsClipChildren          = 0x02000000
+	esAutoHScroll           = 0x0080
+	esPassword              = 0x0020
+	bsOwnerDraw             = 0x0000000B
+	swHide                  = 0
+	swShow                  = 5
+	swRestore               = 9
+	wmPaint                 = 0x000F
+	wmSize                  = 0x0005
+	wmDrawItem              = 0x002B
+	wmEraseBkgnd            = 0x0014
+	wmCtlColorStatic        = 0x0138
+	wmCtlColorEdit          = 0x0133
+	wmCtlColorListbox       = 0x0134
+	wmCtlColorBtn           = 0x0135
+	wmNotify                = 0x004E
+	wmSetFont               = 0x0030
+	wmDpiChanged            = 0x02E0
+	stmSetIcon              = 0x0170
+	enChange                = 0x0300
+	scClose                 = 0xF060
+	scMinimize              = 0xF020
+	wmSysCommand            = 0x0112
+	lvsReport               = 0x0001
+	lvsSingleSel            = 0x0004
+	lvsShowSelAlways        = 0x0008
+	lvmFirst                = 0x1000
+	lvmDeleteAllItems       = lvmFirst + 9
+	lvmGetNextItem          = lvmFirst + 12
+	lvmSetBkColor           = lvmFirst + 1
+	lvmSetTextColor         = lvmFirst + 36
+	lvmSetTextBkColor       = lvmFirst + 38
+	lvmInsertItem           = lvmFirst + 77
+	lvmSetItemText          = lvmFirst + 116
+	lvmInsertColumn         = lvmFirst + 97
+	lvmSetExtStyle          = lvmFirst + 54
+	lvmSetColumnWidth       = lvmFirst + 30
+	lvsExFullRowSelect      = 0x00000020
+	lvniSelected            = 0x0002
+	lvifText                = 0x0001
+	lvcfFmtWidthText        = 0x0007
+	idSyncNow               = 2001
+	idExport                = 2002
+	idCopyID                = 2003
+	idSearch                = 2004
+	idFilterAll             = 2010
+	idFilterBlocked         = 2011
+	idFilterAllowed         = 2012
+	idActivity              = 2020
+	idReason                = 2030
+	idUnlockCode            = 2040
+	idApplyUnlock           = 2041
+	idSubmitRequest         = 2037
+	idOpenWizard            = 2039
+	idTabOverview           = 2050
+	idTabActivity           = 2051
+	idTabRequest            = 2052
+	idTabUnlock             = 2053
+	idTabPolicy             = 2054
+	idDur15                 = 2070
+	idDur30                 = 2071
+	idDur60                 = 2072
+	idDur4h                 = 2073
+	idActivitySearch        = 2080
+	idActivityFilterAll     = 2081
+	idActivityFilterBlocked = 2082
+	idActivityFilterAllowed = 2083
+	idActivityPage          = 2084
+	idRequestList           = 2090
+	idRequestOpen           = 2091
+	idUnlockPage            = 2092
+	idApplyUnlockPage       = 2093
+	tabOverview             = 0
+	tabActivity             = 1
+	tabRequest              = 2
+	tabUnlock               = 3
+	tabPolicy               = 4
 )
 
 var (
@@ -102,9 +112,12 @@ var (
 	kpiTitle                                                         [3]uintptr
 	kpiValue                                                         [3]uintptr
 	kpiHint                                                          [3]uintptr
-	searchEdit, activityList, reasonEdit, unlockEdit                 uintptr
+	searchEdit, activityList, unlockEdit                             uintptr
 	deviceNameLabel, deviceMetaLabel, requestStatus, unlockStatus    uintptr
 	policyDetail                                                     uintptr
+	activitySearch, activityPageList                                 uintptr
+	requestList, requestHint                                         uintptr
+	unlockHelp, unlockLabel, unlockPageStatus                        uintptr
 	navButtons                                                       [5]uintptr
 	overviewCtrls, activityCtrls, requestCtrls, unlockCtrls          []uintptr
 	policyCtrls                                                      []uintptr
@@ -112,7 +125,6 @@ var (
 	searchQuery                                                      string
 	visibleEvents                                                    []ipc.TrayEvent
 	selectedDevice                                                   ipc.TrayEvent
-	requestMinutes                                                   = 60
 	uiReady                                                          bool
 	currentTab                                                       = tabOverview
 	currentDPI                                                       = 96
@@ -240,30 +252,33 @@ func createMainWindow(instance uintptr) {
 	track(&overviewCtrls, navButton(mainHwnd, "Blocked", idFilterBlocked))
 	track(&overviewCtrls, navButton(mainHwnd, "Allowed", idFilterAllowed))
 	activityList = track(&overviewCtrls, ctl(mainHwnd, "SysListView32", "", lvsReport|lvsSingleSel|lvsShowSelAlways|wsTabstop, 0, 0, 10, 10, idActivity))
-	setupActivityColumns()
+	setupListColumns(activityList)
 
 	track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Request USB access", 0, 0, 0, 10, 10, 0))
 	deviceNameLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "Select a device", 0, 0, 0, 10, 10, 0))
 	deviceMetaLabel = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "VID/PID/SN appear after you pick a row.", 0, 0, 0, 10, 10, 0))
-	reasonEdit = track(&overviewCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idReason))
-	track(&overviewCtrls, navButton(mainHwnd, "15m", idDur15))
-	track(&overviewCtrls, navButton(mainHwnd, "30m", idDur30))
-	track(&overviewCtrls, navButton(mainHwnd, "60m", idDur60))
-	track(&overviewCtrls, navButton(mainHwnd, "4h", idDur4h))
-	track(&overviewCtrls, navButton(mainHwnd, "Submit request", idSubmitRequest))
-	unlockEdit = track(&overviewCtrls, ctl(mainHwnd, "EDIT", "", wsBorder|wsTabstop|esAutoHScroll|esPassword, 0, 0, 10, 10, idUnlockCode))
-	call(user32, "SendMessageW", unlockEdit, wmSetFont, bodyFont, 1)
-	track(&overviewCtrls, navButton(mainHwnd, "Apply unlock code", idApplyUnlock))
 	track(&overviewCtrls, navButton(mainHwnd, "Request USB Exception", idOpenWizard))
 	requestStatus = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
-	unlockStatus = track(&overviewCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
 
-	activityHeader := track(&activityCtrls, ctl(mainHwnd, "STATIC", "Activity Log", 0, 0, 0, 10, 10, 0))
-	call(user32, "SendMessageW", activityHeader, wmSetFont, titleFont, 1)
-	requestHeader := track(&requestCtrls, ctl(mainHwnd, "STATIC", "Access Requests", 0, 0, 0, 10, 10, 0))
-	call(user32, "SendMessageW", requestHeader, wmSetFont, titleFont, 1)
-	unlockHeader := track(&unlockCtrls, ctl(mainHwnd, "STATIC", "Offline Unlock", 0, 0, 0, 10, 10, 0))
-	call(user32, "SendMessageW", unlockHeader, wmSetFont, titleFont, 1)
+	activitySearch = track(&activityCtrls, edit(mainHwnd, "", 0, 0, 10, 10, idActivitySearch))
+	track(&activityCtrls, navButton(mainHwnd, "All", idActivityFilterAll))
+	track(&activityCtrls, navButton(mainHwnd, "Blocked", idActivityFilterBlocked))
+	track(&activityCtrls, navButton(mainHwnd, "Allowed", idActivityFilterAllowed))
+	activityPageList = track(&activityCtrls, ctl(mainHwnd, "SysListView32", "", lvsReport|lvsSingleSel|lvsShowSelAlways|wsTabstop, 0, 0, 10, 10, idActivityPage))
+	setupListColumns(activityPageList)
+
+	requestHint = track(&requestCtrls, ctl(mainHwnd, "STATIC", "Recent requests from this computer.", 0, 0, 0, 10, 10, 0))
+	requestList = track(&requestCtrls, ctl(mainHwnd, "LISTBOX", "", wsBorder|wsVScroll|wsTabstop, 0, 0, 10, 10, idRequestList))
+	track(&requestCtrls, navButton(mainHwnd, "Request USB Exception", idRequestOpen))
+
+	unlockHelp = track(&unlockCtrls, ctl(mainHwnd, "STATIC", "Enter the one-time offline unlock code from your administrator.", 0, 0, 0, 10, 10, 0))
+	unlockLabel = track(&unlockCtrls, ctl(mainHwnd, "STATIC", "Offline unlock code", 0, 0, 0, 10, 10, 0))
+	unlockEdit = track(&unlockCtrls, ctl(mainHwnd, "EDIT", "", wsBorder|wsTabstop|esAutoHScroll|esPassword, 0, 0, 10, 10, idUnlockPage))
+	call(user32, "SendMessageW", unlockEdit, wmSetFont, bodyFont, 1)
+	track(&unlockCtrls, navButton(mainHwnd, "Apply unlock code", idApplyUnlockPage))
+	unlockPageStatus = track(&unlockCtrls, ctl(mainHwnd, "STATIC", "", 0, 0, 0, 10, 10, 0))
+	unlockStatus = unlockPageStatus
+
 	policyDetail = track(&policyCtrls, ctl(mainHwnd, "STATIC", "Policy details appear after the first sync.", 0, 0, 0, 10, 10, 0))
 
 	statusLabel = ctl(mainHwnd, "STATIC", "● Waiting for policy.", 0, 0, 0, 10, 10, 0)
@@ -355,29 +370,38 @@ func placeOverview() {
 	move(activityList, layout.Activity)
 	move(deviceNameLabel, boxAt(layout.DeviceBox.Left, layout.DeviceBox.Top, layout.DeviceBox.Width, tray.Scale(22, currentDPI)))
 	move(deviceMetaLabel, boxAt(layout.DeviceBox.Left, layout.DeviceBox.Top+tray.Scale(24, currentDPI), layout.DeviceBox.Width, tray.Scale(36, currentDPI)))
-	move(reasonEdit, layout.Reason)
-	for i, id := range []int{idDur15, idDur30, idDur60, idDur4h} {
-		move(findButton(id), layout.Duration[i])
-	}
-	move(findButton(idSubmitRequest), layout.Submit)
-	move(unlockEdit, layout.Unlock)
-	move(findButton(idApplyUnlock), layout.ApplyUnlock)
-	move(findButton(idOpenWizard), boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.ApplyUnlock.Bottom+tray.Scale(10, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(28, currentDPI)))
-	move(requestStatus, boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.Quick.Bottom-tray.Scale(48, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(20, currentDPI)))
-	move(unlockStatus, boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.Quick.Bottom-tray.Scale(26, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(20, currentDPI)))
+	move(findButton(idOpenWizard), boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.DeviceBox.Bottom+tray.Scale(16, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(36, currentDPI)))
+	move(requestStatus, boxAt(layout.Quick.Left+tray.Scale(16, currentDPI), layout.Quick.Bottom-tray.Scale(48, currentDPI), layout.Quick.Width-tray.Scale(32, currentDPI), tray.Scale(36, currentDPI)))
+	fitListColumns(activityList, layout.Activity.Width)
 }
 
 func placePages() {
-	body := boxAt(layout.Sidebar.Right+layout.Margin, tray.Scale(88, currentDPI), layout.Width-layout.Sidebar.Right-2*layout.Margin, layout.StatusBar.Top-tray.Scale(108, currentDPI))
-	if len(activityCtrls) > 0 {
-		move(activityCtrls[0], body)
+	body := layout.PageBody
+	if body.Width <= 0 {
+		body = boxAt(layout.Sidebar.Right+layout.Margin, tray.Scale(88, currentDPI), layout.Width-layout.Sidebar.Right-2*layout.Margin, layout.StatusBar.Top-tray.Scale(108, currentDPI))
 	}
-	if len(requestCtrls) > 0 {
-		move(requestCtrls[0], body)
-	}
-	if len(unlockCtrls) > 0 {
-		move(unlockCtrls[0], body)
-	}
+	search := boxAt(body.Left, body.Top, tray.Scale(220, currentDPI), tray.Scale(32, currentDPI))
+	all := boxAt(search.Right+layout.Gap, body.Top, tray.Scale(56, currentDPI), tray.Scale(32, currentDPI))
+	blocked := boxAt(all.Right+tray.Scale(6, currentDPI), body.Top, tray.Scale(80, currentDPI), tray.Scale(32, currentDPI))
+	allowed := boxAt(blocked.Right+tray.Scale(6, currentDPI), body.Top, tray.Scale(80, currentDPI), tray.Scale(32, currentDPI))
+	move(activitySearch, search)
+	move(findButton(idActivityFilterAll), all)
+	move(findButton(idActivityFilterBlocked), blocked)
+	move(findButton(idActivityFilterAllowed), allowed)
+	list := boxAt(body.Left, search.Bottom+layout.Gap, body.Width, body.Bottom-search.Bottom-layout.Gap)
+	move(activityPageList, list)
+	fitListColumns(activityPageList, list.Width)
+
+	move(requestHint, boxAt(body.Left, body.Top, body.Width, tray.Scale(22, currentDPI)))
+	move(requestList, boxAt(body.Left, body.Top+tray.Scale(30, currentDPI), body.Width, body.Height-tray.Scale(86, currentDPI)))
+	move(findButton(idRequestOpen), boxAt(body.Left, body.Bottom-tray.Scale(40, currentDPI), tray.Scale(220, currentDPI), tray.Scale(36, currentDPI)))
+
+	move(unlockHelp, boxAt(body.Left, body.Top, body.Width, tray.Scale(40, currentDPI)))
+	move(unlockLabel, boxAt(body.Left, body.Top+tray.Scale(52, currentDPI), body.Width, tray.Scale(20, currentDPI)))
+	move(unlockEdit, boxAt(body.Left, body.Top+tray.Scale(76, currentDPI), tray.Scale(320, currentDPI), tray.Scale(32, currentDPI)))
+	move(findButton(idApplyUnlockPage), boxAt(body.Left, body.Top+tray.Scale(120, currentDPI), tray.Scale(200, currentDPI), tray.Scale(36, currentDPI)))
+	move(unlockPageStatus, boxAt(body.Left, body.Top+tray.Scale(168, currentDPI), body.Width, tray.Scale(40, currentDPI)))
+
 	if policyDetail != 0 {
 		move(policyDetail, body)
 	}
@@ -393,6 +417,9 @@ func showTab(tab int) {
 	titles := []string{"Overview", "Activity Log", "Access Requests", "Offline Unlock", "Policy Details"}
 	if tab >= 0 && tab < len(titles) {
 		setText(titleLabel, titles[tab])
+	}
+	if tab != tabOverview {
+		setText(subtitleLabel, "")
 	}
 	for _, hwnd := range navButtons {
 		call(user32, "InvalidateRect", hwnd, 0, 1)
@@ -450,7 +477,7 @@ func focusRequest() {
 }
 
 func focusUnlock() {
-	showTab(tabOverview)
+	showTab(tabUnlock)
 	if unlockEdit != 0 {
 		call(user32, "SetFocus", unlockEdit)
 	}
@@ -486,9 +513,15 @@ func refreshMain() {
 	if view.RuleSummary != "" {
 		sub = view.RuleSummary
 	}
-	setText(subtitleLabel, sub)
-	setText(kpiValue[0], emptyDash(view.DefaultPosture))
-	setText(kpiHint[0], "Default policy")
+	if currentTab == tabOverview {
+		setText(subtitleLabel, sub)
+	}
+	setText(kpiValue[0], tray.PostureLabel(view))
+	if view.DryRun {
+		setText(kpiHint[0], "Default policy · Dry-Run")
+	} else {
+		setText(kpiHint[0], "Default policy")
+	}
 	if len(view.Grants) == 0 {
 		setText(kpiValue[1], "None active")
 		setText(kpiHint[1], "Temporary access")
@@ -498,17 +531,19 @@ func refreshMain() {
 	}
 	setText(kpiValue[2], tray.FormatLocalTime(view.LastSyncAt))
 	setText(kpiHint[2], emptyDash(view.SyncStatus))
-	if view.PolicyVersion > 0 {
+	if view.Reconnecting {
+		setText(statusLabel, "● Reconnecting… showing last USB snapshot.")
+	} else if view.PolicyVersion > 0 {
 		setText(statusLabel, fmt.Sprintf("● Policy applied. Version %d.", view.PolicyVersion))
+	} else if view.Connected && !view.Enrolled {
+		setText(statusLabel, "● This computer is not enrolled.")
 	} else {
 		setText(statusLabel, "● Waiting for policy.")
 	}
-	detail := view.Detail
-	if view.RuleSummary != "" {
-		detail = view.RuleSummary + "\n" + emptyDash(view.Scan) + "\n" + emptyDash(view.UpdateStatus)
-	}
-	setText(policyDetail, detail)
+	setText(policyDetail, tray.PolicyDetailsText(view))
+	setText(unlockHelp, tray.UnlockHelp(view))
 	fillActivity(view)
+	fillRequests(view)
 	call(user32, "InvalidateRect", mainHwnd, 0, 1)
 }
 
@@ -521,12 +556,20 @@ func emptyDash(value string) string {
 
 func fillActivity(view tray.View) {
 	visibleEvents = tray.SearchEvents(tray.FilterEvents(view.Events, filter), searchQuery)
-	call(user32, "SendMessageW", activityList, lvmDeleteAllItems, 0, 0)
-	if len(visibleEvents) == 0 {
-		insertActivityRow(0, "No USB activity recorded yet on this computer.", "", "", "", "")
+	fillList(activityList, visibleEvents)
+	fillList(activityPageList, visibleEvents)
+}
+
+func fillList(list uintptr, events []ipc.TrayEvent) {
+	if list == 0 {
 		return
 	}
-	for i, event := range visibleEvents {
+	call(user32, "SendMessageW", list, lvmDeleteAllItems, 0, 0)
+	if len(events) == 0 {
+		insertActivityRow(list, 0, "No USB activity recorded yet on this computer.", "", "", "", "")
+		return
+	}
+	for i, event := range events {
 		name := strings.TrimSpace(event.Name)
 		if name == "" {
 			name = "USB device"
@@ -536,39 +579,66 @@ func fillActivity(view tray.View) {
 			ids += "  " + event.Serial
 		}
 		_, _, _, action, match := tray.EventColumns(event)
-		insertActivityRow(i, name, ids, action, match, tray.FormatLocalTime(event.ObservedAt))
+		insertActivityRow(list, i, name, ids, action, match, tray.FormatLocalTime(event.ObservedAt))
 	}
 }
 
-func setupActivityColumns() {
-	call(user32, "SendMessageW", activityList, lvmSetExtStyle, 0, lvsExFullRowSelect)
-	call(user32, "SendMessageW", activityList, lvmSetBkColor, 0, rgb(22, 25, 32))
-	call(user32, "SendMessageW", activityList, lvmSetTextBkColor, 0, rgb(22, 25, 32))
-	call(user32, "SendMessageW", activityList, lvmSetTextColor, 0, rgb(243, 244, 246))
+func fillRequests(view tray.View) {
+	if requestList == 0 {
+		return
+	}
+	call(user32, "SendMessageW", requestList, 0x0184, 0, 0)
+	for _, row := range tray.RequestRows(view.Requests) {
+		call(user32, "SendMessageW", requestList, 0x0180, 0, ptr(w(row)))
+	}
+}
+
+func setupListColumns(list uintptr) {
+	if list == 0 {
+		return
+	}
+	call(user32, "SendMessageW", list, lvmSetExtStyle, 0, lvsExFullRowSelect)
+	call(user32, "SendMessageW", list, lvmSetBkColor, 0, rgb(22, 25, 32))
+	call(user32, "SendMessageW", list, lvmSetTextBkColor, 0, rgb(22, 25, 32))
+	call(user32, "SendMessageW", list, lvmSetTextColor, 0, rgb(243, 244, 246))
 	headers := []string{"DEVICE", "HARDWARE ID", "STATUS", "POLICY / CONTEXT", "TIME"}
-	widths := []int{220, 180, 110, 240, 80}
+	widths := tray.ActivityColumnWidths(tray.Scale(640, currentDPI), currentDPI)
 	for i, header := range headers {
-		col := lvColumn{mask: lvcfFmtWidthText, cx: int32(tray.Scale(widths[i], currentDPI)), pszText: w(header)}
-		call(user32, "SendMessageW", activityList, lvmInsertColumn, uintptr(i), uintptr(unsafe.Pointer(&col)))
+		col := lvColumn{mask: lvcfFmtWidthText, cx: int32(widths[i]), pszText: w(header)}
+		call(user32, "SendMessageW", list, lvmInsertColumn, uintptr(i), uintptr(unsafe.Pointer(&col)))
 	}
 }
 
-func insertActivityRow(index int, device, hardware, status, policy, when string) {
-	item := lvItem{mask: lvifText, iItem: uint32(index), pszText: w(device)}
-	call(user32, "SendMessageW", activityList, lvmInsertItem, 0, uintptr(unsafe.Pointer(&item)))
-	setActivityText(index, 1, hardware)
-	setActivityText(index, 2, status)
-	setActivityText(index, 3, policy)
-	setActivityText(index, 4, when)
+func fitListColumns(list uintptr, width int) {
+	if list == 0 || width <= 0 {
+		return
+	}
+	cols := tray.ActivityColumnWidths(width, currentDPI)
+	for i, col := range cols {
+		call(user32, "SendMessageW", list, lvmSetColumnWidth, uintptr(i), uintptr(col))
+	}
 }
 
-func setActivityText(index, sub int, text string) {
+func insertActivityRow(list uintptr, index int, device, hardware, status, policy, when string) {
+	item := lvItem{mask: lvifText, iItem: uint32(index), pszText: w(device)}
+	call(user32, "SendMessageW", list, lvmInsertItem, 0, uintptr(unsafe.Pointer(&item)))
+	setActivityText(list, index, 1, hardware)
+	setActivityText(list, index, 2, status)
+	setActivityText(list, index, 3, policy)
+	setActivityText(list, index, 4, when)
+}
+
+func setActivityText(list uintptr, index, sub int, text string) {
 	item := lvItem{iSubItem: uint32(sub), pszText: w(text)}
-	call(user32, "SendMessageW", activityList, lvmSetItemText, uintptr(index), uintptr(unsafe.Pointer(&item)))
+	call(user32, "SendMessageW", list, lvmSetItemText, uintptr(index), uintptr(unsafe.Pointer(&item)))
 }
 
 func selectedEvent() (ipc.TrayEvent, bool) {
-	index := int(int32(call(user32, "SendMessageW", activityList, lvmGetNextItem, ^uintptr(0), lvniSelected)))
+	list := activityList
+	if currentTab == tabActivity {
+		list = activityPageList
+	}
+	index := int(int32(call(user32, "SendMessageW", list, lvmGetNextItem, ^uintptr(0), lvniSelected)))
 	if index < 0 || index >= len(visibleEvents) {
 		return ipc.TrayEvent{}, false
 	}
@@ -589,33 +659,10 @@ func applySelectedDevice() {
 	setText(deviceMetaLabel, fmt.Sprintf("VID %s  PID %s  SN %s", emptyDash(event.VendorID), emptyDash(event.ProductID), emptyDash(event.Serial)))
 }
 
-func submitRequest() {
-	reason := strings.TrimSpace(getText(reasonEdit))
-	if reason == "" {
-		setText(requestStatus, "Add a short reason so an administrator knows why this USB device is needed.")
-		return
-	}
-	if selectedDevice.VendorID == "" && selectedDevice.ProductID == "" {
-		applySelectedDevice()
-	}
-	_, err := ipc.Call("", ipc.Request{
-		Op: "request", Reason: reason, Minutes: requestMinutes, Access: "write",
-		VendorID: selectedDevice.VendorID, ProductID: selectedDevice.ProductID,
-		Serial: selectedDevice.Serial, ClassName: emptyDashClass(selectedDevice.Class),
-		Name: selectedDevice.Name,
-	})
-	if err != nil {
-		setText(requestStatus, "Could not submit the access request: "+err.Error())
-		return
-	}
-	setText(requestStatus, "Access request submitted.")
-	refreshMain()
-}
-
 func applyUnlock() {
 	code := strings.TrimSpace(getText(unlockEdit))
 	if code == "" {
-		setText(unlockStatus, "Enter the one-time offline unlock code.")
+		setText(unlockPageStatus, "Enter the one-time offline unlock code.")
 		return
 	}
 	if selectedDevice.VendorID == "" {
@@ -629,14 +676,14 @@ func applyUnlock() {
 	})
 	setText(unlockEdit, "")
 	if err != nil {
-		setText(unlockStatus, "Unlock code was not accepted: "+err.Error())
+		setText(unlockPageStatus, "Unlock code was not accepted: "+err.Error())
 		return
 	}
 	until := resp.ExpiresAt
 	if until == "" {
 		until = resp.Detail
 	}
-	setText(unlockStatus, "Device unlocked until "+until)
+	setText(unlockPageStatus, "Device unlocked until "+until)
 	refreshMain()
 }
 
@@ -731,10 +778,22 @@ func drawOwner(item *drawItem) {
 	if item.ctlID == idFilterAll && filter == "all" || item.ctlID == idFilterBlocked && filter == "blocked" || item.ctlID == idFilterAllowed && filter == "allowed" {
 		active = true
 	}
-	if item.ctlID == idDur15 && requestMinutes == 15 || item.ctlID == idDur30 && requestMinutes == 30 || item.ctlID == idDur60 && requestMinutes == 60 || item.ctlID == idDur4h && requestMinutes == 240 {
+	if item.ctlID == idActivityFilterAll && filter == "all" || item.ctlID == idActivityFilterBlocked && filter == "blocked" || item.ctlID == idActivityFilterAllowed && filter == "allowed" {
 		active = true
 	}
-	primary := item.ctlID == idSubmitRequest || item.ctlID == idApplyUnlock || item.ctlID == idOpenWizard
+	if item.ctlID == idWizRead && wizardAccess == "read" || item.ctlID == idWizWrite && wizardAccess == "write" || item.ctlID == idWizBypass && wizardAccess == "bypass" {
+		active = true
+	}
+	if item.ctlID == idWizDur15 && wizardMinutes == 15 || item.ctlID == idWizDur30 && wizardMinutes == 30 || item.ctlID == idWizDur60 && wizardMinutes == 60 || item.ctlID == idWizDur4h && wizardMinutes == 240 {
+		active = true
+	}
+	if item.ctlID == idWizDurCustom && wizardMinutes != 15 && wizardMinutes != 30 && wizardMinutes != 60 && wizardMinutes != 240 {
+		active = true
+	}
+	if item.ctlID == idWizSerial && wizardScope == "serial" || item.ctlID == idWizModel && wizardScope == "model" {
+		active = true
+	}
+	primary := item.ctlID == idApplyUnlockPage || item.ctlID == idOpenWizard || item.ctlID == idRequestOpen || item.ctlID == idWizNext
 	brush := cardBrush
 	text := rgb(243, 244, 246)
 	if active || primary {
@@ -806,7 +865,7 @@ func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 	case wmCtlColorStatic, wmCtlColorBtn:
 		call(gdi32, "SetTextColor", wp, rgb(243, 244, 246))
 		call(gdi32, "SetBkMode", wp, 1)
-		if lp == subtitleLabel || lp == deviceMetaLabel || lp == requestStatus || lp == unlockStatus || lp == kpiTitle[0] || lp == kpiTitle[1] || lp == kpiTitle[2] || lp == kpiHint[0] || lp == kpiHint[1] || lp == kpiHint[2] {
+		if lp == subtitleLabel || lp == deviceMetaLabel || lp == requestStatus || lp == unlockStatus || lp == unlockHelp || lp == requestHint || lp == kpiTitle[0] || lp == kpiTitle[1] || lp == kpiTitle[2] || lp == kpiHint[0] || lp == kpiHint[1] || lp == kpiHint[2] {
 			call(gdi32, "SetTextColor", wp, rgb(156, 163, 175))
 		}
 		if lp == versionLabel || lp == modeLabel {
@@ -842,41 +901,35 @@ func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 			showTab(tabActivity)
 		case idTabRequest:
 			showTab(tabRequest)
-			openRequestWizard()
 		case idTabUnlock:
 			showTab(tabUnlock)
 		case idTabPolicy:
 			showTab(tabPolicy)
-		case idFilterAll:
+		case idFilterAll, idActivityFilterAll:
 			filter = "all"
 			fillActivity(latest)
-		case idFilterBlocked:
+		case idFilterBlocked, idActivityFilterBlocked:
 			filter = "blocked"
 			fillActivity(latest)
-		case idFilterAllowed:
+		case idFilterAllowed, idActivityFilterAllowed:
 			filter = "allowed"
 			fillActivity(latest)
-		case idDur15:
-			requestMinutes = 15
-		case idDur30:
-			requestMinutes = 30
-		case idDur60:
-			requestMinutes = 60
-		case idDur4h:
-			requestMinutes = 240
-		case idSubmitRequest:
-			submitRequest()
-		case idApplyUnlock:
+		case idApplyUnlockPage:
 			applyUnlock()
-		case idOpenWizard:
+		case idOpenWizard, idRequestOpen:
 			openRequestWizard()
 		case idSearch:
 			if notify == enChange {
 				searchQuery = getText(searchEdit)
 				fillActivity(latest)
 			}
+		case idActivitySearch:
+			if notify == enChange {
+				searchQuery = getText(activitySearch)
+				fillActivity(latest)
+			}
 		}
-		for _, hwnd := range []uintptr{findButton(idDur15), findButton(idDur30), findButton(idDur60), findButton(idDur4h), findButton(idFilterAll), findButton(idFilterBlocked), findButton(idFilterAllowed)} {
+		for _, hwnd := range []uintptr{findButton(idFilterAll), findButton(idFilterBlocked), findButton(idFilterAllowed), findButton(idActivityFilterAll), findButton(idActivityFilterBlocked), findButton(idActivityFilterAllowed)} {
 			call(user32, "InvalidateRect", hwnd, 0, 1)
 		}
 		return 0

@@ -69,6 +69,7 @@ type TrayGrant struct {
 
 // TrayRequest is a local record of a just-in-time access request submitted from this computer.
 type TrayRequest struct {
+	ID          string `json:"id,omitempty"`
 	SubmittedAt string `json:"submittedAt"`
 	Name        string `json:"name,omitempty"`
 	VendorID    string `json:"vendorId,omitempty"`
@@ -77,6 +78,7 @@ type TrayRequest struct {
 	Class       string `json:"class,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 	Minutes     int    `json:"minutes,omitempty"`
+	Access      string `json:"access,omitempty"`
 	Status      string `json:"status,omitempty"`
 }
 
@@ -111,6 +113,8 @@ type Response struct {
 	UpdateStatus   string        `json:"updateStatus,omitempty"`
 	TargetVersion  string        `json:"targetVersion,omitempty"`
 	StopToken      string        `json:"stopToken,omitempty"`
+	RequestID      string        `json:"requestId,omitempty"`
+	SubmittedAt    string        `json:"submittedAt,omitempty"`
 	RebootRequired bool          `json:"rebootRequired,omitempty"`
 	RebootDetail   string        `json:"rebootDetail,omitempty"`
 	MaxDeferrals   int           `json:"maxDeferrals,omitempty"`

@@ -2002,7 +2002,23 @@ export class Service {
   approvalsMine(tenantId: string, actor: Actor) {
     this.requireTenant(tenantId);
     const names = new Map(this.store.listEndpoints(tenantId).map((row) => [row.id, row.hostname]));
-    return this.store.listGrants(tenantId).filter((grant) => this.isManager(actor, grant)).map((grant) => ({ ...publicGrant(grant), hostname: names.get(grant.endpointId) || "" }));
+    return this.store.listGrants(tenantId).filter((grant) => this.canSeeApproval(actor, grant)).map((grant) => ({ ...publicGrant(grant), hostname: names.get(grant.endpointId) || "" }));
+  }
+
+  private canSeeApproval(actor: Actor, grant: Grant): boolean {
+    if (this.isManager(actor, grant)) return true;
+    if (!this.isSecurityApprover(actor)) return false;
+    return this.isSecurityRouted(grant);
+  }
+
+  private isSecurityApprover(actor: Actor): boolean {
+    return actor.role === "admin" || actor.role === "approver";
+  }
+
+  private isSecurityRouted(grant: Grant): boolean {
+    const route = grant.approvalRoute || "security";
+    if (route === "security") return true;
+    return !grant.managerUpn && !grant.managerObjectId;
   }
 
   myAccess(tenantId: string, actor: Actor) {

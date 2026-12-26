@@ -52,7 +52,7 @@ func TestStatusReportsLastSyncPolicyAndActivity(t *testing.T) {
 		Type: "device.blocked", Decision: "block", RuleID: "r1", Detail: "usb rule",
 		Device: policy.Device{Name: "Stick", VendorID: "1111", ProductID: "2222", Class: "storage"},
 	}}, "pol_lab", "Office", true, time.Now().UTC())
-	RecordRequest(dir, ipc.TrayRequest{Name: "Stick", Reason: "Need files", Minutes: 30, VendorID: "1111", ProductID: "2222", Class: "storage"})
+	RecordRequest(dir, ipc.TrayRequest{Name: "Stick", Reason: "Need files", Minutes: 30, VendorID: "1111", ProductID: "2222", Class: "storage", Access: "write"})
 	resp := LocalHandler(dir)(ipc.Peer{OK: true, PID: 1}, ipc.Request{Op: "status"})
 	if !resp.OK || resp.SyncStatus == "" || resp.SyncStatus == "unknown" {
 		t.Fatalf("%#v", resp)

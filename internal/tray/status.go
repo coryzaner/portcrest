@@ -36,6 +36,7 @@ type View struct {
 	UpdateStatus   string
 	RebootRequired bool
 	RebootDetail   string
+	Reconnecting   bool
 }
 
 func FromResponse(resp ipc.Response, err error, console string) View {

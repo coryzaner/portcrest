@@ -466,7 +466,7 @@ func (c *Client) DownloadUpdate(path string) ([]byte, error) {
 	return c.doLimited(http.MethodGet, path, nil, true, UpdateDownloadLimit)
 }
 
-func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser, access string) error {
+func (c *Client) Request(reason string, minutes int, device policy.Device, user policy.AccessUser, access string) (string, error) {
 	if access != "read" {
 		access = "write"
 	}
@@ -477,16 +477,17 @@ func (c *Client) Request(reason string, minutes int, device policy.Device, user 
 	})
 	response, err := c.do(http.MethodPost, "/api/v1/agent/access", body, true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var payload struct {
+		ID    string `json:"id"`
 		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(response, &payload)
 	if payload.Error != "" {
-		return fmt.Errorf("%s", payload.Error)
+		return "", fmt.Errorf("%s", payload.Error)
 	}
-	return nil
+	return payload.ID, nil
 }
 
 func (c *Client) ReportUnlock(code string, device policy.Device) error {
