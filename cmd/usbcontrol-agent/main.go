@@ -172,6 +172,11 @@ func runAgentContext(ctx context.Context, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if logger, err := logfile.Open(logfile.AgentLogPath(), logfile.DefaultMaxBytes, logfile.DefaultKeep); err == nil {
+		agentLog = logger
+		defer logger.Close()
+		logAgent("agent service started")
+	}
 	dryRun := *dry
 	if *enforce {
 		dryRun = false
@@ -181,6 +186,10 @@ func runAgentContext(ctx context.Context, args []string) error {
 	}
 	state, err := agent.Load(*data)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		logAgent("agent state unavailable: %s", err.Error())
 		return err
 	}
 	if *server != "" {
@@ -207,11 +216,6 @@ func runAgentContext(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if logger, err := logfile.Open(logfile.AgentLogPath(), logfile.DefaultMaxBytes, logfile.DefaultKeep); err == nil {
-		agentLog = logger
-		defer logger.Close()
-		logAgent("agent service started")
-	}
 	if stop, err := ipc.Start(ctx, ipc.DefaultPath(), agent.LocalHandler(*data, enforcer)); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		logAgent("ipc start failed: %s", err.Error())
@@ -219,19 +223,15 @@ func runAgentContext(ctx context.Context, args []string) error {
 		defer stop()
 	}
 	wake := make(chan struct{}, 1)
-	_ = enforcer.Watch(ctx, wake)
-	for {
-		if err := agent.RunOnce(*data, enforcer); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
-			logAgent("run failed: %s", err.Error())
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-wake:
-		case <-time.After(5 * time.Second):
-		}
-	}
+	go func() {
+		defer agent.RecoverPanic(logAgent, "usb watch")
+		_ = enforcer.Watch(ctx, wake)
+	}()
+	return agent.RunLoop(ctx, *data, enforcer, agent.LoopOptions{
+		Interval: 5 * time.Second,
+		Wake:     wake,
+		Log:      logAgent,
+	})
 }
 
 func status(args []string) error {

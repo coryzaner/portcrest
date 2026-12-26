@@ -25,6 +25,7 @@ type rebootState struct {
 }
 
 func syncPatches(dir string, remote *client.Client, jobs []client.PatchJob) {
+	defer RecoverPanic(nil, "patch inventory")
 	if remote == nil {
 		return
 	}

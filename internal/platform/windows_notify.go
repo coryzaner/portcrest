@@ -53,6 +53,9 @@ func watchDeviceChanges(ctx context.Context, wake chan<- struct{}) error {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		defer func() {
+			_ = recover()
+		}()
 		pumpDeviceWindow(ctx, wake)
 	}()
 	return nil
@@ -89,6 +92,7 @@ func pumpDeviceWindow(ctx context.Context, wake chan<- struct{}) {
 	threadID, _, _ := kernel.NewProc("GetCurrentThreadId").Call()
 	postThread := kernel.NewProc("PostThreadMessageW")
 	go func() {
+		defer func() { _ = recover() }()
 		<-ctx.Done()
 		postThread.Call(threadID, 0x0012, 0, 0)
 	}()

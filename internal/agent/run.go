@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"usbcontrol.dev/agent/internal/brand"
@@ -13,6 +14,13 @@ import (
 	"usbcontrol.dev/agent/internal/policy"
 	"usbcontrol.dev/agent/internal/scan"
 )
+
+var lastCycleWarning string
+
+// LastCycleWarning is the most recent non-fatal enforcement verification message.
+func LastCycleWarning() string {
+	return lastCycleWarning
+}
 
 type accessSetter interface {
 	SetAccess(subjects []policy.AccessUser, endpointID, hostname, keyboard, compliance string, scan policy.ScanSettings)
@@ -23,7 +31,10 @@ type groupSetter interface {
 }
 
 func RunOnce(dir string, enforcer platform.Enforcer) error {
+	lastCycleWarning = ""
 	scan.SetActiveSignatureDir(scan.ResolveSignatureDir(dir))
+	_ = platform.LoadSeenDevices(seenDevicesPath(dir))
+	defer func() { _ = platform.SaveSeenDevices(seenDevicesPath(dir)) }()
 	detach := client.AttachSurface(dir)
 	defer detach()
 	var extra []platform.Event
@@ -179,12 +190,30 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 	if err != nil {
 		return err
 	}
-	for _, effect := range platform.Effects(doc, grants, checked, time.Now(), subjects, computer) {
-		if effect.Deauthorize && (effect.Device.Class == "storage" || effect.Device.Class == "volume") && effect.Device.Authorized != "0" {
-			return fmt.Errorf("storage device %s is still authorized", effect.Device.Instance)
-		}
-	}
+	lastCycleWarning = enforcementWarning(dir, doc, grants, checked, subjects, computer)
 	return nil
+}
+
+func seenDevicesPath(dir string) string {
+	return filepath.Join(dir, "seen-devices.json")
+}
+
+func enforcementWarning(dir string, doc policy.Document, grants []policy.Grant, devices []platform.Observed, subjects []policy.AccessUser, computer policy.AccessComputer) string {
+	if LoadRuntime(dir).DryRun {
+		return ""
+	}
+	for _, effect := range platform.Effects(doc, grants, devices, time.Now(), subjects, computer) {
+		if !effect.Deauthorize || (effect.Device.Class != "storage" && effect.Device.Class != "volume") {
+			continue
+		}
+		// Windows never reports the Linux sysfs authorized flag. An empty value
+		// means the device is still present, which is expected until disable completes.
+		if effect.Device.Authorized == "" || effect.Device.Authorized == "0" {
+			continue
+		}
+		return fmt.Sprintf("storage device %s is still authorized", effect.Device.Instance)
+	}
+	return ""
 }
 
 func reportSignatureSync(err error) error {

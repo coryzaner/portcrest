@@ -23,7 +23,7 @@ func TestDryRunStatus(t *testing.T) {
 	if !strings.Contains(view.Tooltip, "Dry-Run") || !strings.Contains(view.Detail, "lab-win11") {
 		t.Fatalf("%#v", view)
 	}
-	if view.LastSyncLabel != "2026-12-25 17:04 UTC" || strings.Contains(view.Detail, "unknown") {
+	if view.LastSyncLabel != FormatSyncTime("2026-12-25T17:04:05Z") || strings.Contains(view.Detail, "unknown") || strings.Contains(view.LastSyncLabel, "UTC") {
 		t.Fatalf("%#v", view)
 	}
 	if !strings.Contains(view.Tooltip, "2612.7") || !strings.Contains(view.Detail, "2612.7") {

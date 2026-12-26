@@ -263,7 +263,23 @@ func FormatSyncTime(value string) string {
 	if err != nil {
 		return value
 	}
-	return when.UTC().Format("2006-01-02 15:04 UTC")
+	return when.Local().Format("2006-01-02 15:04")
+}
+
+// FormatLocalDateTime renders an RFC3339 timestamp in the computer's local timezone.
+func FormatLocalDateTime(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "—"
+	}
+	when, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		when, err = time.Parse(time.RFC3339Nano, value)
+	}
+	if err != nil {
+		return value
+	}
+	return when.Local().Format("2006-01-02 15:04:05")
 }
 
 func FilterEvents(events []ipc.TrayEvent, filter string) []ipc.TrayEvent {
