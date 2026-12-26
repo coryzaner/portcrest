@@ -6,25 +6,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
-var (
-	ole32            = windows.NewLazySystemDLL("ole32.dll")
-	procCoInitialize = ole32.NewProc("CoInitializeEx")
-	procCoCreate     = ole32.NewProc("CoCreateInstance")
+const (
+	coinitApartmentThreaded = 0x2
+	rpcEChangedMode         = 0x80010106
+	sFalse                  = 1
 )
 
 var (
-	clsidShellLink  = windows.GUID{Data1: 0x00021401, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
-	iidIShellLinkW  = windows.GUID{Data1: 0x000214F9, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
-	iidIPersistFile = windows.GUID{Data1: 0x0000010B, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
-	iidIPropertyStore = windows.GUID{Data1: 0x886D8EEB, Data2: 0x8CF2, Data3: 0x4446, Data4: [8]byte{0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99}}
+	ole32              = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize = ole32.NewProc("CoUninitialize")
+	procCoCreate       = ole32.NewProc("CoCreateInstance")
+)
+
+var (
+	clsidShellLink     = windows.GUID{Data1: 0x00021401, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIShellLinkW     = windows.GUID{Data1: 0x000214F9, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIPersistFile    = windows.GUID{Data1: 0x0000010B, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIPropertyStore  = windows.GUID{Data1: 0x886D8EEB, Data2: 0x8CF2, Data3: 0x4446, Data4: [8]byte{0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99}}
 	pkeyAppUserModelID = propertyKey{Fmtid: windows.GUID{Data1: 0x9F4C2855, Data2: 0x9F79, Data3: 0x4B39, Data4: [8]byte{0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, Pid: 5}
 )
 
@@ -42,14 +49,16 @@ type propVariant struct {
 	pad        uintptr
 }
 
-func registerDesktopIntegration() error {
-	exe, err := os.Executable()
+func registerDesktopIntegrationFor(trayExePath string) error {
+	exe, err := filepath.Abs(strings.TrimSpace(trayExePath))
 	if err != nil {
 		return err
 	}
-	exe, err = filepath.Abs(exe)
-	if err != nil {
-		return err
+	if exe == "" || strings.ContainsAny(exe, "\"\n\r") {
+		return fmt.Errorf("tray path was rejected")
+	}
+	if !strings.EqualFold(filepath.Base(exe), "PortCrest-Tray.exe") {
+		return fmt.Errorf("desktop integration requires PortCrest-Tray.exe")
 	}
 	if err := registerProtocol(exe); err != nil {
 		return err
@@ -70,9 +79,6 @@ func toastDeliveryReady() bool {
 }
 
 func registerProtocol(exe string) error {
-	if strings.ContainsAny(exe, "\"\n\r") {
-		return fmt.Errorf("tray path was rejected")
-	}
 	root, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\portcrest`, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -99,7 +105,7 @@ func protocolRegistered() bool {
 	}
 	defer key.Close()
 	value, _, err := key.GetStringValue("")
-	return err == nil && strings.Contains(value, "%1") && strings.Contains(strings.ToLower(value), ".exe")
+	return err == nil && ProtocolTargetsTray(value)
 }
 
 func startMenuShortcutPath() (string, error) {
@@ -115,11 +121,44 @@ func startMenuShortcutPath() (string, error) {
 }
 
 func writeStartMenuShortcut(exe string) error {
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		errCh <- writeStartMenuShortcutSTA(exe)
+	}()
+	return <-errCh
+}
+
+func initSTA() (uninit bool, err error) {
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	switch hr {
+	case 0:
+		return true, nil
+	case sFalse:
+		return false, nil
+	case rpcEChangedMode:
+		return false, fmt.Errorf("CoInitializeEx failed: RPC_E_CHANGED_MODE")
+	default:
+		if hr != 0 {
+			return false, fmt.Errorf("CoInitializeEx failed: 0x%x", hr)
+		}
+		return true, nil
+	}
+}
+
+func writeStartMenuShortcutSTA(exe string) error {
 	path, err := startMenuShortcutPath()
 	if err != nil {
 		return err
 	}
-	_, _, _ = procCoInitialize.Call(2)
+	uninit, err := initSTA()
+	if err != nil {
+		return err
+	}
+	if uninit {
+		defer procCoUninitialize.Call()
+	}
 	var link uintptr
 	hr, _, _ := procCoCreate.Call(uintptr(unsafe.Pointer(&clsidShellLink)), 0, 0x17, uintptr(unsafe.Pointer(&iidIShellLinkW)), uintptr(unsafe.Pointer(&link)))
 	if hr != 0 || link == 0 {
@@ -158,9 +197,3 @@ func writeStartMenuShortcut(exe string) error {
 	}
 	return nil
 }
-
-func protocolCommandLine(exe string) string {
-	return `"` + exe + `" "%1"`
-}
-
-var _ = syscall.Errno(0)

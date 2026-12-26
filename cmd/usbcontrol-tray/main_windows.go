@@ -146,8 +146,6 @@ func runTray() {
 		}
 		return
 	}
-	tray.InitToastRuntime()
-	_ = tray.RegisterDesktopIntegration()
 	instance := call(kernel, "GetModuleHandleW", 0)
 	icon = loadBrandIcon(instance, 32)
 	iconSmall = loadBrandIcon(instance, 16)
@@ -169,6 +167,10 @@ func runTray() {
 		defer logger.Close()
 		trayLog.Write("tray started")
 	}
+	if err := tray.RegisterDesktopIntegration(); err != nil {
+		logTray("desktop integration failed: %s", err.Error())
+	}
+	tray.InitToastRuntime()
 	createMainWindow(instance)
 	addIcon()
 	if wantsRequestException() {

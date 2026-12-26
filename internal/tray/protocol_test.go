@@ -31,6 +31,18 @@ func TestParseRequestURIRejectsInjectionAndUnknownHosts(t *testing.T) {
 	}
 }
 
+func TestProtocolTargetsTrayRejectsSetup(t *testing.T) {
+	if !ProtocolTargetsTray(`"C:\Program Files\USB Control\PortCrest-Tray.exe" "%1"`) {
+		t.Fatal("tray protocol command was rejected")
+	}
+	if ProtocolTargetsTray(`"C:\Temp\PortCrest-Setup.exe" "%1"`) {
+		t.Fatal("setup protocol command was accepted")
+	}
+	if ProtocolTargetsTray(`"C:\Program Files\USB Control\PortCrest-Tray.exe"`) {
+		t.Fatal("protocol command without %1 was accepted")
+	}
+}
+
 func TestBuildRequestURIRoundTrip(t *testing.T) {
 	event := ipc.TrayEvent{VendorID: "046d", ProductID: "c52b", Serial: "RX-1", Class: "hid", Name: "Logitech Unifying Receiver"}
 	uri := BuildRequestURI(event)
