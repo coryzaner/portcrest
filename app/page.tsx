@@ -47,12 +47,12 @@ export default async function HomePage() {
         </section>
       ) : null}
       <section className="grid stats">
-        <article className="card stat"><strong>{ops.coverage.enrolled} / {ops.coverage.directoryDevices}</strong><span>Fleet coverage · {ops.coverage.coveragePct}%</span></article>
-        <article className="card stat"><strong>{ops.coverage.missing}</strong><span>Missing agents</span></article>
-        <article className="card stat"><strong>{blockedAttempts}</strong><span>Blocked attempts · 30 days</span></article>
-        <article className="card stat"><strong>{home.counts.waiting}</strong><span>Pending approvals</span></article>
+        <article className="card stat"><strong>{ops.fleet.activeEndpoints}</strong><span>Active endpoints</span></article>
+        <article className="card stat"><strong>{ops.fleet.agentsBehind}</strong><span>Agents behind {ops.fleet.latestVersion}</span></article>
+        <article className="card stat"><strong>{ops.fleet.pendingJit}</strong><span>Pending JIT grants</span></article>
+        <article className="card stat"><strong>{ops.fleet.activeJit}</strong><span>Active JIT grants</span></article>
       </section>
-      <p className="note">Health: {ops.health.online} online · {ops.health.stale} stale · {ops.health.offline} offline · {ops.drift} agents behind {ops.latestVersion} · {ops.detections7d} detections in 7 days · {home.counts.computers} enrolled</p>
+      <p className="note">Health: {ops.health.online} online · {ops.health.stale} stale · {ops.health.offline} offline · {ops.drift} agents behind {ops.latestVersion} · {ops.detections7d} detections in 7 days · coverage {ops.coverage.enrolled} / {ops.coverage.directoryDevices} ({ops.coverage.coveragePct}%) · {blockedAttempts} blocked in 30 days</p>
       <section className="grid gap-3 lg:grid-cols-3">
         <Card><CardHeader><CardTitle>Exception age burn-down</CardTitle></CardHeader><CardContent><ExceptionAgeChart rows={summary.standing} /></CardContent></Card>
         <Card><CardHeader><CardTitle>JIT vs standing access</CardTitle></CardHeader><CardContent><JitRatioChart jit={summary.jit} standing={summary.standingTotal} /></CardContent></Card>

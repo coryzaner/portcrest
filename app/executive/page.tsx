@@ -23,6 +23,12 @@ export default async function ExecutivePage({ searchParams }: { searchParams: Pr
         <RangeSelect value={range === "24h" || range === "7d" || range === "90d" ? range : "30d"} />
       </div>
       <section className="grid stats">
+        <article className="card stat"><strong>{summary.fleet.activeEndpoints}</strong><span>Active endpoints</span></article>
+        <article className="card stat"><strong>{summary.fleet.agentsBehind}</strong><span>Agents behind {summary.fleet.latestVersion}</span></article>
+        <article className="card stat"><strong>{summary.fleet.pendingJit}</strong><span>Pending JIT grants</span></article>
+        <article className="card stat"><strong>{summary.fleet.activeJit}</strong><span>Active JIT grants</span></article>
+      </section>
+      <section className="grid stats">
         <article className="card stat"><strong>{summary.standingTotal}</strong><span>Standing exceptions</span></article>
         <article className="card stat"><strong>{summary.jit}</strong><span>JIT requests in range</span></article>
         <article className="card stat"><strong>{Math.round(summary.jitRatio * 100)}%</strong><span>JIT share of access</span></article>

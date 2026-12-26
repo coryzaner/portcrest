@@ -1,57 +1,77 @@
+import { USB_IDS_PACKED } from "./usb-ids-db.js";
+
 export type UsbIdentity = { vendor: string; product: string; label: string };
 
-const VENDORS: Record<string, string> = {
-  "046d": "Logitech",
-  "8087": "Intel",
-  "0a12": "Cambridge Silicon Radio",
-  "18a5": "Verbatim",
-  "0451": "Texas Instruments",
-  "0781": "SanDisk",
-  "0951": "Kingston",
-  "04e8": "Samsung",
-  "05ac": "Apple",
-  "413c": "Dell",
-  "045e": "Microsoft",
-  "0bda": "Realtek",
-  "0930": "Toshiba",
-  "058f": "Alcor Micro",
-  "8564": "Transcend",
-  "090c": "Silicon Motion",
-  "13fe": "Kingston / Phison",
-  "abcd": "Sample vendor",
-  "0b0d": "Sample storage",
-};
+type UsbTables = { vendors: Map<string, string>; products: Map<string, string> };
 
-const PRODUCTS: Record<string, string> = {
-  "046d:c52b": "Unifying receiver",
-  "046d:c534": "Nano receiver",
-  "046d:c31c": "Keyboard",
-  "046d:c077": "Mouse",
-  "0781:5581": "Ultra USB 3.0",
-  "0781:5567": "Cruzer Blade",
-  "0951:1666": "DataTraveler",
-  "090c:1000": "USB flash drive",
-  "05ac:12a8": "iPhone",
-  "04e8:6860": "Galaxy phone",
-  "045e:07fd": "Nano transceiver",
-  "0bda:8153": "USB Ethernet",
-  "8087:0029": "AX200 Bluetooth",
-  "0a12:0001": "Bluetooth adapter",
-};
+let tables: UsbTables | undefined;
+
+function loadTables(): UsbTables {
+  if (tables) return tables;
+  const vendors = new Map<string, string>();
+  const products = new Map<string, string>();
+  for (const line of USB_IDS_PACKED.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const split = trimmed.indexOf(" ");
+    if (split <= 0) continue;
+    const key = trimmed.slice(0, split).toLowerCase();
+    const name = trimmed.slice(split + 1).trim();
+    if (!name) continue;
+    if (key.includes(":")) products.set(key, name);
+    else vendors.set(key, name);
+  }
+  tables = { vendors, products };
+  return tables;
+}
 
 export function usbVendorName(vendorId: string): string {
-  return VENDORS[norm(vendorId)] || "";
+  const id = hexId(vendorId);
+  if (!id) return "";
+  return loadTables().vendors.get(id) || "";
 }
 
 export function usbProductName(vendorId: string, productId: string): string {
-  return PRODUCTS[`${norm(vendorId)}:${norm(productId)}`] || "";
+  const vendor = hexId(vendorId);
+  const product = hexId(productId);
+  if (!vendor || !product) return "";
+  return loadTables().products.get(`${vendor}:${product}`) || "";
+}
+
+export function usbIdPair(vendorId: string, productId: string): string {
+  const vendor = hexId(vendorId);
+  const product = hexId(productId);
+  if (vendor && product) return `${vendor}:${product}`;
+  if (vendor) return vendor;
+  if (product) return product;
+  return "—";
+}
+
+export function usbChartLabel(input: { vendorId?: string; productId?: string; name?: string; className?: string }): string {
+  const vendor = usbVendorName(input.vendorId || "");
+  const product = usbProductName(input.vendorId || "", input.productId || "");
+  if (vendor && product) return `${vendor} ${product}`;
+  const deviceName = (input.name || "").trim();
+  if (deviceName && deviceName.toLowerCase() !== "unknown") return deviceName;
+  if (vendor) return vendor;
+  const pair = usbIdPair(input.vendorId || "", input.productId || "");
+  if (pair !== "—") return pair;
+  const klass = classLabel(input.className || "");
+  return klass && klass !== "Other" ? klass : "USB device";
 }
 
 export function usbFriendlyName(input: { vendorId: string; productId: string; name?: string; className?: string }): UsbIdentity {
-  const vendor = usbVendorName(input.vendorId) || (input.vendorId ? `VID ${norm(input.vendorId)}` : "Unknown vendor");
-  const product = (input.name || "").trim() || usbProductName(input.vendorId, input.productId) || (input.productId ? `PID ${norm(input.productId)}` : "USB device");
+  const vendorId = hexId(input.vendorId);
+  const productId = hexId(input.productId);
+  const vendor = usbVendorName(input.vendorId) || (vendorId ? `VID ${vendorId}` : "Unknown vendor");
+  const named = (input.name || "").trim();
+  const product = (named && named.toLowerCase() !== "unknown" ? named : "") || usbProductName(input.vendorId, input.productId) || (productId ? `PID ${productId}` : "USB device");
   const klass = classLabel(input.className || "");
-  return { vendor, product, label: `${vendor} ${product}${klass ? ` · ${klass}` : ""}`.trim() };
+  const ids = usbIdPair(input.vendorId, input.productId);
+  const label = vendorId || productId
+    ? `${vendor} ${product}${klass ? ` · ${klass}` : ""}`.trim()
+    : (named || klass || "USB device");
+  return { vendor, product, label: ids === "—" && !named ? (klass || "USB device") : label };
 }
 
 export function serialLabel(serial: string | undefined): string {
@@ -96,6 +116,8 @@ export const DEVICE_TYPE_CLASSES = [
   "Other",
 ] as const;
 
-function norm(value: string): string {
-  return (value || "").trim().toLowerCase().replace(/^0x/, "").padStart(4, "0");
+function hexId(value: string): string {
+  const raw = (value || "").trim().toLowerCase().replace(/^0x/, "");
+  if (!raw || !/^[0-9a-f]{1,4}$/.test(raw)) return "";
+  return raw.padStart(4, "0");
 }

@@ -4,6 +4,7 @@ import { completePolicy } from "./policy.js";
 import type { DirectoryGroup, DirectorySnapshot, DirectoryUser } from "./store.js";
 import type { DlpSettings, PolicyDocument, ScanException } from "./types.js";
 import type { UsageRow } from "./usage.js";
+import { usbChartLabel } from "./usb-ids.js";
 
 export type ScanEventRow = {
   id: string;
@@ -197,6 +198,9 @@ export type TopDevice = {
   serial: string;
   vendorId: string;
   productId: string;
+  name: string;
+  className: string;
+  label: string;
   primaryUser: string;
   lastSeen: string;
   mounts: number;
@@ -318,9 +322,12 @@ function memberUpns(group: DirectoryGroup | undefined, users: DirectoryUser[]): 
 
 export function topDevices(devices: InsightDevice[], usage: UsageRow[], events: LogEvent[], names: Map<string, string>, start: number, now: number): TopDevice[] {
   const map = new Map<string, TopDevice & { users: Map<string, number> }>();
-  const slot = (serial: string, vendorId: string, productId: string) => {
-    const key = `${vendorId}:${productId}:${serial}`;
-    const current = map.get(key) || { serial: serial || "unknown", vendorId, productId, primaryUser: "", lastSeen: "", mounts: 0, bytes: 0, blocks: 0, users: new Map() };
+  const slot = (serial: string, vendorId: string, productId: string, name = "", className = "") => {
+    const cleanSerial = serialLabelValue(serial);
+    const key = `${vendorId}:${productId}:${cleanSerial || name || className || "device"}`;
+    const current = map.get(key) || { serial: cleanSerial, vendorId, productId, name, className, label: "", primaryUser: "", lastSeen: "", mounts: 0, bytes: 0, blocks: 0, users: new Map() };
+    if (!current.name && name) current.name = name;
+    if (!current.className && className) current.className = className;
     map.set(key, current);
     return current;
   };
@@ -334,8 +341,8 @@ export function topDevices(devices: InsightDevice[], usage: UsageRow[], events: 
   }
   for (const event of events) {
     if (!inRange(event.observedAt || event.recordedAt || "", start, now)) continue;
-    if (!event.serial && !event.vendorId) continue;
-    const item = slot(event.serial || "", event.vendorId || "", event.productId || "");
+    if (!event.serial && !event.vendorId && !event.productId && !event.deviceName) continue;
+    const item = slot(event.serial || "", event.vendorId || "", event.productId || "", event.deviceName || "");
     if (event.type === "device.blocked") item.blocks += 1;
     if (event.type === "device.allowed" || event.type === "storage.used") item.mounts += 1;
     const who = userOf(event);
@@ -345,15 +352,25 @@ export function topDevices(devices: InsightDevice[], usage: UsageRow[], events: 
   }
   for (const device of devices) {
     if (!inRange(device.lastSeenAt, start, now)) continue;
-    const item = slot(device.serial, device.vendorId, device.productId);
+    const item = slot(device.serial, device.vendorId, device.productId, device.name || "", device.className || "");
     if (device.lastSeenAt > item.lastSeen) item.lastSeen = device.lastSeenAt;
     const host = names.get(device.endpointId);
     if (host && item.users.size === 0) item.users.set(host, 1);
   }
-  return [...map.values()].map((item) => {
+  const ranked = [...map.values()].map((item) => {
     const primary = [...item.users.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
-    return { serial: item.serial, vendorId: item.vendorId, productId: item.productId, primaryUser: primary?.[0] || "", lastSeen: item.lastSeen, mounts: item.mounts, bytes: item.bytes, blocks: item.blocks };
-  }).sort((a, b) => (b.mounts + b.blocks) - (a.mounts + a.blocks) || b.bytes - a.bytes || a.serial.localeCompare(b.serial)).slice(0, 10);
+    const label = usbChartLabel({ vendorId: item.vendorId, productId: item.productId, name: item.name, className: item.className });
+    return { serial: item.serial, vendorId: item.vendorId, productId: item.productId, name: item.name, className: item.className, label, primaryUser: primary?.[0] || "", lastSeen: item.lastSeen, mounts: item.mounts, bytes: item.bytes, blocks: item.blocks };
+  }).sort((a, b) => (b.mounts + b.blocks) - (a.mounts + a.blocks) || b.bytes - a.bytes || a.label.localeCompare(b.label)).slice(0, 10);
+  const counts = new Map<string, number>();
+  for (const row of ranked) counts.set(row.label, (counts.get(row.label) || 0) + 1);
+  return ranked.map((row) => counts.get(row.label)! > 1 && row.serial ? { ...row, label: `${row.label} · ${row.serial}` } : row);
+}
+
+function serialLabelValue(serial: string): string {
+  const value = (serial || "").trim();
+  if (!value || value.toLowerCase() === "unknown") return "";
+  return value;
 }
 
 function detectAnomalies(input: {

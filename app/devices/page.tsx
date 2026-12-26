@@ -5,7 +5,7 @@ import { consoleLock, loadConsole, ready } from "../lib/context";
 import { actionLabel } from "../lib/text";
 import { pageOf } from "../../src/paging";
 import { completePolicy, ruleCovers } from "../../src/policy";
-import { serialLabel, usbFriendlyName } from "../../src/usb-ids";
+import { serialLabel, usbFriendlyName, usbIdPair } from "../../src/usb-ids";
 
 export default async function DevicesPage({ searchParams }: { searchParams: Promise<{ q?: string; cursor?: string }> }) {
   const ctx = await loadConsole();
@@ -46,7 +46,7 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                 <tr key={row.id}>
                   <td>{usbFriendlyName({ vendorId: row.vendorId, productId: row.productId, name: row.name, className: row.className }).label}<div className="note">{row.name || "USB device"}</div></td>
                   <td>{row.hostname}</td>
-                  <td className="mono">{row.vendorId}:{row.productId}<div className="note">{serialLabel(row.serial)}</div></td>
+                  <td className="mono">{usbIdPair(row.vendorId, row.productId)}<div className="note">{serialLabel(row.serial)}</div></td>
                   <td>{row.encrypted === true ? "Encrypted" : row.encrypted === false ? "Not encrypted" : "Unknown"}</td>
                   <td><span className={row.lastDecision === "block" ? "pill stop" : "pill"}>{actionLabel(row.lastDecision)}</span><div className="note"><a href={`/investigations?device=${encodeURIComponent(row.serial)}&endpoint=${encodeURIComponent(row.endpointId)}`}>Activity</a></div></td>
                   <td>

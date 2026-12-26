@@ -1,10 +1,11 @@
 import { Button } from "../../components/ui/button";
 import { InvestigationsBoard, type InvestigationRecord } from "../../components/ops/queues";
+import { InvestigationTypeFilter } from "../../components/ops/type-filter";
 import { consoleLock, loadConsole, ready } from "../lib/context";
 import { INVESTIGATION_TYPES } from "../../src/event-labels";
 import { ServiceError } from "../../src/service";
 
-export default async function InvestigationsPage({ searchParams }: { searchParams: Promise<{ user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string | string[]; q?: string; cursor?: string }> }) {
+export default async function InvestigationsPage({ searchParams }: { searchParams: Promise<{ user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string | string[]; q?: string; cursor?: string; archived?: string }> }) {
   const ctx = await loadConsole();
   if (!ready(ctx)) return null;
   const locked = consoleLock(ctx, "operator");
@@ -14,7 +15,7 @@ export default async function InvestigationsPage({ searchParams }: { searchParam
   let page;
   let error = "";
   try {
-    page = ctx.service.investigations(ctx.tenant.id, { user: query.user, device: query.device, endpoint: query.endpoint, from: query.from, to: query.to, cursor: query.cursor, q: query.q, types: selected, limit: 50 });
+    page = ctx.service.investigations(ctx.tenant.id, { user: query.user, device: query.device, endpoint: query.endpoint, from: query.from, to: query.to, cursor: query.cursor, q: query.q, types: selected, limit: 50, includeHidden: query.archived === "1" });
   } catch (caught) {
     error = caught instanceof ServiceError ? caught.message : "The date range could not be used.";
     page = { total: 0, next: "", events: [], csv: "", logEmpty: ctx.service.eventCount(ctx.tenant.id) === 0 };
@@ -39,17 +40,13 @@ export default async function InvestigationsPage({ searchParams }: { searchParam
         <label className="field">Computer
           <select name="endpoint" defaultValue={query.endpoint || ""}>
             <option value="">Any</option>
-            {ctx.service.endpoints(ctx.tenant.id).map((row) => <option key={row.id} value={row.id}>{row.hostname}</option>)}
+            {ctx.service.endpoints(ctx.tenant.id).filter((row) => query.archived === "1" || (!row.revoked && !row.archived)).map((row) => <option key={row.id} value={row.id}>{row.hostname}</option>)}
           </select>
         </label>
         <label className="field">From<input type="date" name="from" defaultValue={query.from || ""} /></label>
         <label className="field">To<input type="date" name="to" defaultValue={query.to || ""} /></label>
-        <fieldset className="field">
-          <legend>Event types</legend>
-          {INVESTIGATION_TYPES.map((item) => (
-            <label key={item.value} className="check"><input type="checkbox" name="types" value={item.value} defaultChecked={selected.includes(item.value)} /> {item.label}</label>
-          ))}
-        </fieldset>
+        <InvestigationTypeFilter options={INVESTIGATION_TYPES} selected={selected} />
+        <label className="check"><input type="checkbox" name="archived" value="1" defaultChecked={query.archived === "1"} /> Show archived / revoked computers</label>
         <div className="field"><span>Query the log</span><Button type="submit">Show</Button></div>
       </form>
       {error ? <p className="error">{error}</p> : null}
@@ -57,7 +54,7 @@ export default async function InvestigationsPage({ searchParams }: { searchParam
       {page.logEmpty ? <div className="empty"><h2>The log is empty</h2><p>Enroll a computer or change a policy and the first row will appear here.</p></div>
         : page.total === 0 ? <div className="empty"><h2>No matches</h2><p>The log has rows, but none match this query.</p></div>
         : <InvestigationsBoard rows={rows} />}
-      {page.next ? <p><a href={`/investigations?user=${encodeURIComponent(query.user || "")}&device=${encodeURIComponent(query.device || "")}&endpoint=${encodeURIComponent(query.endpoint || "")}&from=${encodeURIComponent(query.from || "")}&to=${encodeURIComponent(query.to || "")}&types=${encodeURIComponent(selected.join(","))}&q=${encodeURIComponent(query.q || "")}&cursor=${page.next}`}>Next page</a></p> : null}
+      {page.next ? <p><a href={`/investigations?user=${encodeURIComponent(query.user || "")}&device=${encodeURIComponent(query.device || "")}&endpoint=${encodeURIComponent(query.endpoint || "")}&from=${encodeURIComponent(query.from || "")}&to=${encodeURIComponent(query.to || "")}&types=${encodeURIComponent(selected.join(","))}&q=${encodeURIComponent(query.q || "")}&archived=${query.archived === "1" ? "1" : ""}&cursor=${page.next}`}>Next page</a></p> : null}
     </div>
   );
 }

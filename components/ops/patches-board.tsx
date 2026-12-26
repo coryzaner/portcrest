@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { formatInstalledDate } from "../../src/installed-date";
 import { Button } from "../ui/button";
 import { PackageLibrary, type CatalogRow } from "./package-library";
 
@@ -102,7 +103,7 @@ export function PatchesBoard({
           <thead><tr><th>Computer</th><th>Product</th><th>Version</th><th>Publisher</th><th>Installed</th></tr></thead>
           <tbody>
             {filtered.slice(0, 200).map((row) => (
-              <tr key={`${row.endpointId}-${row.name}-${row.version}`}><td>{row.hostname}</td><td>{row.name}</td><td>{row.version}</td><td>{row.publisher}</td><td>{row.installedAt || "—"}</td></tr>
+              <tr key={`${row.endpointId}-${row.name}-${row.version}`}><td>{row.hostname}</td><td>{row.name}</td><td>{row.version}</td><td>{row.publisher}</td><td>{formatInstalledDate(row.installedAt)}</td></tr>
             ))}
           </tbody>
         </table>

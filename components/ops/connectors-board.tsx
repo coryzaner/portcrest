@@ -12,7 +12,7 @@ import {
   ActiveDirectoryIcon, ClamavIcon, DefenderIcon, IntuneIcon, MicrosoftIcon, PurviewIcon, SiemIcon, WebhookIcon,
 } from "./connector-icons";
 
-export type ConnectorBadge = "Connected" | "Ready" | "Not configured";
+export type ConnectorBadge = "Connected" | "Ready" | "Not configured" | "Needs sync" | "No labels synced";
 
 export type ConnectorsView = {
   microsoft: {
@@ -51,7 +51,7 @@ const CATEGORIES = [
 
 function tone(badge: ConnectorBadge) {
   if (badge === "Connected") return "default" as const;
-  if (badge === "Ready") return "warning" as const;
+  if (badge === "Ready" || badge === "Needs sync" || badge === "No labels synced") return "warning" as const;
   return "secondary" as const;
 }
 

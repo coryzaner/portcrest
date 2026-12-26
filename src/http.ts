@@ -289,6 +289,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requireRole(viewer, "approver");
     const types = (url.searchParams.get("types") || "").split(",").map((item) => item.trim()).filter(Boolean);
     const page = service.investigations(tenantIdFor(tenantOf(request, url)), {
+      includeHidden: url.searchParams.get("archived") === "1",
       user: url.searchParams.get("user") || "",
       device: url.searchParams.get("device") || "",
       endpoint: url.searchParams.get("endpoint") || "",
@@ -358,7 +359,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   const body = await readBody(request);
   const requestedTenant = String(body.tenantId || tenantOf(request, url) || "");
   const tenantId = url.pathname === "/api/v1/tenants" ? "" : tenantIdFor(requestedTenant);
-  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/policies", "/api/v1/policies/save", "/api/v1/policies/template", "/api/v1/policies/rules", "/api/v1/policies/rules/delete", "/api/v1/policies/archive", "/api/v1/exceptions", "/api/v1/exceptions/delete", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/endpoints/revoke", "/api/v1/endpoints/archive", "/api/v1/endpoints/restore", "/api/v1/endpoints/archive-policy", "/api/v1/endpoints/policy", "/api/v1/quick/device", "/api/v1/quick/endpoint", "/api/v1/quick/policy", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/scan-exceptions", "/api/v1/scan-exceptions/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/dlp/save", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
     requireRole(viewer, "admin");
   }
   if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver");
@@ -672,7 +673,22 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     }
     case "/api/v1/endpoints/revoke": {
       const revoked = service.revokeEndpoint(tenantId, String(body.endpointId || ""), actor);
-      return done(request, "/devices", { revoked });
+      return done(request, "/endpoints", { revoked });
+    }
+    case "/api/v1/endpoints/archive": {
+      const archived = service.archiveEndpoint(tenantId, String(body.endpointId || ""), actor);
+      return done(request, "/endpoints", { archived });
+    }
+    case "/api/v1/endpoints/restore": {
+      const restored = service.restoreEndpoint(tenantId, String(body.endpointId || ""), actor);
+      return done(request, "/endpoints?archived=1", { restored });
+    }
+    case "/api/v1/endpoints/archive-policy": {
+      const policy = service.setArchiveSettings(tenantId, {
+        autoArchiveRevoked: body.autoArchiveRevoked === true || body.autoArchiveRevoked === "1" || body.autoArchiveRevoked === "on",
+        autoArchiveStaleDays: body.autoArchiveStaleDays === undefined ? undefined : Number(body.autoArchiveStaleDays),
+      }, actor);
+      return done(request, "/endpoints", { policy });
     }
     default:
       return json({ error: "Not found." }, 404);

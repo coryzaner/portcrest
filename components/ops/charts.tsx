@@ -70,7 +70,7 @@ export function JitRatioChart({ jit, standing }: { jit: number; standing: number
   );
 }
 
-export function TopDevicesChart({ rows }: { rows: { label: string; value: number }[] }) {
+export function TopDevicesChart({ rows }: { rows: { label: string; mounts: number; blocks: number }[] }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">No device activity in this window.</p>;
   return (
     <div className="h-80 w-full min-w-0">
@@ -78,12 +78,11 @@ export function TopDevicesChart({ rows }: { rows: { label: string; value: number
         <BarChart data={rows} layout="vertical" margin={{ top: 8, right: 28, left: 8, bottom: 0 }}>
           <CartesianGrid stroke="#222732" horizontal={false} />
           <XAxis type="number" allowDecimals={false} tick={tick} />
-          <YAxis type="category" dataKey="label" width={132} interval={0} tick={tick} />
+          <YAxis type="category" dataKey="label" width={168} interval={0} tick={tick} />
           <Tooltip contentStyle={tooltipStyle} />
           <Legend wrapperStyle={{ color: "#F3F4F6", fontSize: 12 }} />
-          <Bar dataKey="value" name="Mounts" fill="#E5B84B" radius={[0, 2, 2, 0]} isAnimationActive={false}>
-            <LabelList dataKey="value" position="right" fill="#F3F4F6" fontSize={10} />
-          </Bar>
+          <Bar dataKey="mounts" name="Mounts / Allows" stackId="usage" fill="#E5B84B" radius={[0, 0, 0, 0]} isAnimationActive={false} />
+          <Bar dataKey="blocks" name="Blocks" stackId="usage" fill="#E06D49" radius={[0, 2, 2, 0]} isAnimationActive={false} />
         </BarChart>
       </ResponsiveContainer>
     </div>

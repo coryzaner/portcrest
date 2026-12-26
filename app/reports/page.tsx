@@ -1,3 +1,4 @@
+import { ReportsExportBar } from "../../components/ops/reports-export";
 import { consoleLock, loadConsole, ready } from "../lib/context";
 import { ago } from "../lib/text";
 
@@ -40,21 +41,15 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <h1>Reports</h1>
           <p className="lede">Blocks, scans, exceptions, temporary access, and policy changes are in the log. Explicit deny wins, then an exception that allows access, then a group rule, then the default.</p>
         </div>
-        <div className="row">
-          <a className="button" href={`/api/v1/reports.csv?${query}`}>Export CSV</a>
-          <a className="button ghost" href={`/api/v1/reports.pdf?${query}`}>Report PDF</a>
-          <a className="button ghost" href={`/api/v1/evidence.csv?${query}`}>Evidence CSV</a>
-          <a className="button ghost" href={`/api/v1/evidence.pdf?${query}`}>Evidence PDF</a>
-          <a className="button ghost" href={`/api/v1/evidence/pack.json?${query}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`}>Evidence pack (JSON)</a>
-          <a className="button ghost" href={`/api/v1/evidence/pack.pdf?${query}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`}>Evidence pack (PDF)</a>
-          <a className="button ghost" href="/scans">AV scans</a>
-          <a className="button ghost" href="/insights">Usage insights</a>
-          <a className="button ghost" href="/dlp">DLP events</a>
-          <a className="button ghost" href="/reports/coverage">Coverage</a>
-          <a className="button ghost" href="/reports/device-types">Device types</a>
-          <a className="button ghost" href={`/api/v1/forensics.csv?tenant=${encodeURIComponent(ctx.tenant.id)}`}>File forensics CSV</a>
-        </div>
+        <ReportsExportBar query={query} tenantId={ctx.tenant.id} />
       </div>
+      <form className="fields" method="get">
+        <label className="field">From<input type="date" name="from" defaultValue={from} /></label>
+        <label className="field">To<input type="date" name="to" defaultValue={to} /></label>
+        <label className="field">Search<input name="q" defaultValue={queryParams.q || ""} placeholder="person, device, or event" /></label>
+        <div className="field"><span>Filter</span><button className="button" type="submit">Show</button></div>
+      </form>
+      {rangeError ? <p className="error">{rangeError}</p> : null}
       <section className="card stack">
         <h2>File forensics</h2>
         <p className="note">SHA-256, filename, size, user, device serial, and time for files written to allowed removable media. Shadow copies stay bounded on the endpoint.</p>
@@ -83,13 +78,6 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <article className={chain.intact ? "okbox" : "error"}>
         {chain.intact ? `The log checks out. ${chain.checked} rows, and each one matches the hash of the row before it.` : `The log does not check out at row ${chain.brokenAt}. ${chain.reason}`}
       </article>
-      <form className="fields" method="get">
-        <label className="field">From<input type="date" name="from" defaultValue={from} /></label>
-        <label className="field">To<input type="date" name="to" defaultValue={to} /></label>
-        <label className="field">Search<input name="q" defaultValue={queryParams.q || ""} placeholder="person, device, or event" /></label>
-        <div className="field"><span>Filter</span><button className="button" type="submit">Show</button></div>
-      </form>
-      {rangeError ? <p className="error">{rangeError}</p> : null}
       {eventCount === 0 ? (
         <div className="empty"><h2>The log is empty</h2><p>Enroll a computer or change a policy and the first row will appear here.</p></div>
       ) : filtered.length === 0 ? (

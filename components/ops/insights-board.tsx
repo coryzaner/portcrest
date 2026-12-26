@@ -11,7 +11,7 @@ import { TopDevicesChart } from "./charts";
 import { OpsTable } from "./ops-table";
 
 export type UnusedRow = { id: string; kind: string; name: string; access: string; source: string; policyId: string; policyName: string; exceptionId: string };
-export type TopRow = { serial: string; vendorId: string; productId: string; primaryUser: string; lastSeen: string; mounts: number; bytes: number; blocks: number };
+export type TopRow = { serial: string; vendorId: string; productId: string; name?: string; className?: string; label?: string; primaryUser: string; lastSeen: string; mounts: number; bytes: number; blocks: number };
 export type AnomalyRow = { id: string; severity: string; kind: string; title: string; explanation: string; status: string; subject: string; at: string };
 
 const unusedColumns: ColumnDef<UnusedRow, unknown>[] = [
@@ -23,8 +23,14 @@ const unusedColumns: ColumnDef<UnusedRow, unknown>[] = [
 ];
 
 const deviceColumns: ColumnDef<TopRow, unknown>[] = [
-  { accessorKey: "serial", header: "Serial" },
-  { id: "vid", header: "VID:PID", cell: ({ row }) => `${row.original.vendorId}:${row.original.productId}` },
+  { id: "device", header: "Device", cell: ({ row }) => row.original.label || row.original.name || "USB device" },
+  { accessorKey: "serial", header: "Serial", cell: ({ row }) => row.original.serial || "No serial" },
+  { id: "vid", header: "VID:PID", cell: ({ row }) => {
+    const vendor = (row.original.vendorId || "").trim();
+    const product = (row.original.productId || "").trim();
+    if (vendor && product) return `${vendor}:${product}`;
+    return vendor || product || "—";
+  } },
   { accessorKey: "primaryUser", header: "Primary user" },
   { accessorKey: "mounts", header: "Mounts" },
   { accessorKey: "bytes", header: "Bytes" },
@@ -106,8 +112,8 @@ export function InsightsBoard({ tenantId, readOnly, windowDays, unused, unusedSt
       </section>
       <section className="card stack">
         <h2>Top 10 devices</h2>
-        <TopDevicesChart rows={top.map((row) => ({ label: row.serial || `${row.vendorId}:${row.productId}`, value: row.mounts + row.blocks }))} />
-        <OpsTable data={top} columns={deviceColumns} search={(row) => `${row.serial} ${row.primaryUser} ${row.vendorId}`} getRowId={(row) => `${row.vendorId}:${row.productId}:${row.serial}`} emptyTitle="No device activity" emptyBody="Mounts, transfers, and blocks will rank devices here." />
+        <TopDevicesChart rows={top.map((row) => ({ label: row.label || row.name || "USB device", mounts: row.mounts, blocks: row.blocks }))} />
+        <OpsTable data={top} columns={deviceColumns} search={(row) => `${row.label || ""} ${row.serial} ${row.primaryUser} ${row.vendorId}`} getRowId={(row) => `${row.vendorId}:${row.productId}:${row.serial}:${row.label || ""}`} emptyTitle="No device activity" emptyBody="Mounts, transfers, and blocks will rank devices here." />
       </section>
       <section className="card stack">
         <h2>Usage anomalies</h2>

@@ -30,10 +30,13 @@ export default async function DirectoryPage({ searchParams }: { searchParams: Pr
       <ConnectorStatusPill label="Microsoft 365" badge={connectors.microsoft.badge} />
       <p className="note">Connector status: {status.status.replace("_", " ")}. {status.status === "sample" ? "This view is sample data until a real directory is connected and synced." : status.status === "not_configured" ? "No Entra or Active Directory connector is configured." : status.status === "failing" ? (status.lastError || "The last directory sync failed.") : "This view was read from the directories that are configured."}</p>
       {snapshot?.riskStatus === "unknown" ? <p className="error">{snapshot.riskWarning || "User risk is unknown. USB policy will follow the unknown-risk setting and will not assume the user is safe."}</p> : null}
-      {ctx.entra ? <a href="/api/v1/auth/entra/start">Sign in with Microsoft</a> : <p className="note">Microsoft sign-in appears here after ENTRA_CLIENT_ID, ENTRA_CLIENT_SECRET, and ENTRA_REDIRECT_URI are set for the server.</p>}
       {ctx.viewer.mode === "entra" ? (
         <form method="post" action="/api/v1/auth/entra/logout"><button className="button ghost" type="submit">Sign out of Microsoft</button></form>
-      ) : null}
+      ) : ctx.entra ? (
+        <a href="/api/v1/auth/entra/start">Sign in with Microsoft</a>
+      ) : (
+        <p className="note">Microsoft sign-in appears here after ENTRA_CLIENT_ID, ENTRA_CLIENT_SECRET, and ENTRA_REDIRECT_URI are set for the server.</p>
+      )}
       {!snapshot ? (
         <div className="empty"><h2>No directory yet</h2><p>Open Connectors to connect a directory, then sync.</p></div>
       ) : (

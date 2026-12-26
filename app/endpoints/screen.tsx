@@ -3,7 +3,7 @@ import { managementLabel } from "../lib/text";
 import { ConnectorStatusPill } from "../../components/ops/connector-status-pill";
 import { EndpointsBoard, type EndpointRecord } from "../../components/ops/endpoints-board";
 
-export async function EndpointsScreen({ heading, lede, open }: { heading: string; lede: string; open?: string }) {
+export async function EndpointsScreen({ heading, lede, open, showHidden = false }: { heading: string; lede: string; open?: string; showHidden?: boolean }) {
   const ctx = await loadConsole();
   if (!ready(ctx)) return null;
   const locked = consoleLock(ctx);
@@ -33,6 +33,12 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
       consoleUser: row.consoleUser,
       scanner: row.scanner,
       revoked: row.revoked,
+      archived: row.archived,
+      archivedAt: row.archivedAt,
+      heartbeatAge: row.heartbeatAge,
+      heartbeatStale: row.heartbeatStale,
+      versionBehind: row.versionBehind,
+      versionLabel: row.versionLabel,
       appliedPolicyVersion: row.appliedPolicyVersion,
       appliedPolicyHash: row.appliedPolicyHash,
       expectedPolicyVersion: row.expectedPolicyVersion,
@@ -58,6 +64,8 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
   });
   const updatePolicy = ctx.service.updatePolicy(ctx.tenant.id);
   const connectors = ctx.service.connectorsView(ctx.tenant.id, ctx.viewer.stage);
+  const fleet = ctx.service.fleetView(ctx.tenant.id);
+  const archivePolicy = ctx.service.archiveSettings(ctx.tenant.id);
   return (
     <div className="stack">
     <ConnectorStatusPill label="Microsoft 365" badge={connectors.microsoft.badge} />
@@ -71,6 +79,9 @@ export async function EndpointsScreen({ heading, lede, open }: { heading: string
       heading={heading}
       lede={lede}
       updatePolicy={updatePolicy}
+      showHidden={showHidden}
+      archivePolicy={archivePolicy}
+      fleet={fleet}
     />
     </div>
   );
