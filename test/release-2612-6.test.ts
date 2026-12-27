@@ -6,8 +6,8 @@ import { memoryDemo } from "../src/store.js";
 import { Service } from "../src/service.js";
 import { loadProduct } from "../src/product.js";
 
-test("the product version is the 2612.12 query-performance release", () => {
-  assert.equal(loadProduct().version, "2612.12");
+test("the product version is the 2612.13 query-performance release", () => {
+  assert.equal(loadProduct().version, "2612.13");
 });
 
 test("only breakGlass true grants match every signed-in user", () => {

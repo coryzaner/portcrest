@@ -302,8 +302,8 @@ function digest(bytes: Buffer): string {
 function seedPatchInventory(store: Store) {
   const collectedAt = nowIso();
   const samples = [
-    { id: "ep_lab_win", tenantId: SAMPLE_LAB, hostname: "lab-win11", apps: [{ name: "PortCrest Agent", version: "2612.12", publisher: "PortCrest", installedAt: "20261201", productCode: "", uninstall: "" }, { name: "Mozilla Firefox", version: "133.0", publisher: "Mozilla", installedAt: "20261112", productCode: "", uninstall: "" }], osUpdates: [{ kb: "KB5034123", title: "2026-12 Cumulative Update", severity: "Critical" as const, rebootRequired: true, publishedAt: "2026-12-10T00:00:00Z" }], winget: [{ id: "Mozilla.Firefox", name: "Firefox", version: "133.0", available: "134.0" }], rebootPending: true },
-    { id: "ep_lab_linux", tenantId: SAMPLE_LAB, hostname: "lab-linux", apps: [{ name: "PortCrest Agent", version: "2612.12", publisher: "PortCrest", installedAt: "20261201", productCode: "", uninstall: "" }], osUpdates: [], winget: [], rebootPending: false },
+    { id: "ep_lab_win", tenantId: SAMPLE_LAB, hostname: "lab-win11", apps: [{ name: "PortCrest Agent", version: "2612.13", publisher: "PortCrest", installedAt: "20261201", productCode: "", uninstall: "" }, { name: "Mozilla Firefox", version: "133.0", publisher: "Mozilla", installedAt: "20261112", productCode: "", uninstall: "" }], osUpdates: [{ kb: "KB5034123", title: "2026-12 Cumulative Update", severity: "Critical" as const, rebootRequired: true, publishedAt: "2026-12-10T00:00:00Z" }], winget: [{ id: "Mozilla.Firefox", name: "Firefox", version: "133.0", available: "134.0" }], rebootPending: true },
+    { id: "ep_lab_linux", tenantId: SAMPLE_LAB, hostname: "lab-linux", apps: [{ name: "PortCrest Agent", version: "2612.13", publisher: "PortCrest", installedAt: "20261201", productCode: "", uninstall: "" }], osUpdates: [], winget: [], rebootPending: false },
   ] as Array<PatchInventoryInput & { id: string; tenantId: string; hostname: string }>;
   for (const sample of samples) {
     const inventory = { ...normalizeInventory(sample, Date.parse(collectedAt)), endpointId: sample.id, hostname: sample.hostname, collectedAt };
@@ -328,8 +328,8 @@ function paintSync(store: Store) {
       endpoint.appliedSyncGeneration = 1;
       endpoint.syncRequestedAt = recent;
       endpoint.lastSyncAt = earlier;
-      endpoint.agentVersion = "2612.12";
-      endpoint.trayVersion = "2612.12";
+      endpoint.agentVersion = "2612.13";
+      endpoint.trayVersion = "2612.13";
     } else if (endpoint.id === "ep_lab_jump") {
       endpoint.appliedPolicyHash = "stale-sample";
       endpoint.syncRequestedAt = earlier;
@@ -354,8 +354,8 @@ function paintSync(store: Store) {
       endpoint.appliedSyncGeneration = generation;
       endpoint.syncRequestedAt = earlier;
       endpoint.lastSyncAt = recent;
-      endpoint.agentVersion = "2612.12";
-      endpoint.trayVersion = "2612.12";
+      endpoint.agentVersion = "2612.13";
+      endpoint.trayVersion = "2612.13";
     }
     store.updateEndpoint(endpoint);
   }
@@ -421,7 +421,7 @@ function exception(partial: Partial<AccessException> & Pick<AccessException, "id
 
 function ep(id: string, tenantId: string, hostname: string, os: string, osVersion: string, unlockKey: string, lastSeenAt: string, entraDeviceId: string, groupIds: string[], intune: Endpoint["intune"], sample: boolean, consoleUser = "", scanner = ""): Endpoint {
   return {
-    id, tenantId, hostname, os, osVersion, agentVersion: "2612.12", trayVersion: "2612.12", tokenHash: "", certFingerprint: "", unlockKey,
+    id, tenantId, hostname, os, osVersion, agentVersion: "2612.13", trayVersion: "2612.13", tokenHash: "", certFingerprint: "", unlockKey,
     lastSeenAt, createdAt: nowIso(), entraDeviceId, groupIds, reportedAdGroups: [], intune, sample,
     tokenExpiresAt: "", revokedAt: "", consoleUser, scanner,
   };
