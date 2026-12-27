@@ -99,7 +99,7 @@
         <div class="logo">P</div>
         <div>
           <h1>PortCrest</h1>
-          <span class="badge" id="versionBadge">2612.13</span>
+          <span class="badge" id="versionBadge">2612.14</span>
         </div>
       </div>
       <nav>
@@ -360,7 +360,7 @@
     }
     function render() {
       const data = snapshot;
-      text("versionBadge", data.agentVersion || data.trayVersion || "2612.13");
+      text("versionBadge", data.agentVersion || data.trayVersion || "2612.14");
       text("hostName", data.hostname || "this computer");
       const endpoint = data.endpointId || "not enrolled";
       $("endpointId").textContent = endpoint;
