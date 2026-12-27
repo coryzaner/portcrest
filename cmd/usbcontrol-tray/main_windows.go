@@ -60,6 +60,7 @@ var (
 	shell32          = windows.NewLazySystemDLL("shell32.dll")
 	kernel           = windows.NewLazySystemDLL("kernel32.dll")
 	gdi32            = windows.NewLazySystemDLL("gdi32.dll")
+	ole32            = windows.NewLazySystemDLL("ole32.dll")
 	hwnd             uintptr
 	icon             uintptr
 	iconSmall        uintptr
@@ -137,6 +138,25 @@ func call(d *windows.LazyDLL, name string, args ...uintptr) uintptr {
 }
 func ptr(p *uint16) uintptr { return uintptr(unsafe.Pointer(p)) }
 
+const (
+	coinitApartmentThreaded = 0x2
+	rpcEChangedMode         = 0x80010106
+)
+
+func initMainUIThreadSTA() {
+	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, coinitApartmentThreaded)
+	switch hr {
+	case 0, 1: // S_OK, S_FALSE
+		logTray("main UI thread initialized as STA")
+	case rpcEChangedMode:
+		logTray("main UI thread COM apartment is already MTA; WebView2 requires STA")
+	default:
+		if hr != 0 {
+			logTray("CoInitializeEx STA failed: 0x%x", hr)
+		}
+	}
+}
+
 func runTray() {
 	runtime.LockOSThread()
 	applyLaunchPrefill()
@@ -167,6 +187,7 @@ func runTray() {
 		defer logger.Close()
 		trayLog.Write("tray started")
 	}
+	initMainUIThreadSTA()
 	if err := tray.RegisterDesktopIntegration(); err != nil {
 		logTray("desktop integration failed: %s", err.Error())
 	}
@@ -180,9 +201,6 @@ func runTray() {
 	go poll()
 	var m message
 	for int32(call(user32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
-		if mainHwnd != 0 && call(user32, "IsDialogMessageW", mainHwnd, uintptr(unsafe.Pointer(&m))) != 0 {
-			continue
-		}
 		call(user32, "TranslateMessage", uintptr(unsafe.Pointer(&m)))
 		call(user32, "DispatchMessageW", uintptr(unsafe.Pointer(&m)))
 	}

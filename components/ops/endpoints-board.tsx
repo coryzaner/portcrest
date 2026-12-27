@@ -74,7 +74,7 @@ function short(value: string) {
   return value ? value.slice(0, 12) : "—";
 }
 
-export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy, showHidden = false, archivePolicy, fleet, listPath = "/endpoints" }: {
+export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, initialOpen, heading, lede, updatePolicy, showHidden = false, behindOnly = false, archivePolicy, fleet, listPath = "/endpoints" }: {
   rows: EndpointRecord[];
   tenantId: string;
   readOnly: boolean;
@@ -85,13 +85,15 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
   lede: string;
   updatePolicy?: { autoUpdateEnabled: boolean; paused: boolean; targetVersion: string; serverVersion: string };
   showHidden?: boolean;
+  behindOnly?: boolean;
   archivePolicy?: { autoArchiveRevoked: boolean; autoArchiveStaleDays: number };
   fleet?: { activeEndpoints: number; agentsBehind: number; pendingJit: number; activeJit: number; latestVersion: string };
   listPath?: string;
 }) {
   const [openId, setOpenId] = useState(initialOpen || "");
   useEffect(() => { if (initialOpen) setOpenId(initialOpen); }, [initialOpen]);
-  const visible = showHidden ? rows : rows.filter((row) => !row.revoked && !row.archived);
+  const live = showHidden ? rows : rows.filter((row) => !row.revoked && !row.archived);
+  const visible = behindOnly ? live.filter((row) => row.versionBehind) : live;
   const open = rows.find((row) => row.id === openId) || null;
   const current = visible.filter((row) => row.updateStatus === "Up to date").length;
   const metrics = fleet || { activeEndpoints: visible.length, agentsBehind: visible.filter((row) => row.versionBehind).length, pendingJit: 0, activeJit: 0, latestVersion: visible[0]?.latestAgentVersion || "" };
@@ -132,7 +134,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
       </section>
       <section className="card stack">
         <div className="spread">
-          <p className="note">{showHidden ? "Showing archived and revoked computers." : "Archived and revoked computers are hidden from live fleet views."}</p>
+          <p className="note">{behindOnly ? "Showing computers whose agent is behind the current release." : showHidden ? "Showing archived and revoked computers." : "Archived and revoked computers are hidden from live fleet views."}</p>
           <a className="button ghost small" href={showHidden ? listPath : `${listPath}?archived=1`}>{showHidden ? "Hide archived / revoked" : "Show archived / revoked"}</a>
         </div>
         {canAdmin ? (
