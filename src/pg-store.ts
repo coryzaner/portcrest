@@ -170,6 +170,7 @@ class PostgresStore implements Store {
     return rows[0] ? read<EnrollToken>(rows[0].json) : undefined;
   }
   listMemberships(memberId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE member_id = $1", memberId); }
+  listTenantMemberships(tenantId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE tenant_id = $1", tenantId); }
   membership(tenantId: string, memberId: string) { return this.one<Membership>("SELECT json FROM memberships WHERE tenant_id = $1 AND member_id = $2", tenantId, memberId); }
   insertMembership(row: Membership) {
     if (this.membership(row.tenantId, row.memberId)) {

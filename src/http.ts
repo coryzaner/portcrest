@@ -1,5 +1,5 @@
 import { allowAllTenantUsers, resolveViewer, roleAllows, sameOriginWrite, type Viewer } from "./auth.js";
-import { type Permission } from "./rbac.js";
+import { type EffectiveAccess, type Permission, type ScopeTarget } from "./rbac.js";
 import { authLimiter, bodyLimit, enrollLimiter, unlockLimiter, type Limiter } from "./limit.js";
 import { publicKey } from "./signing.js";
 import { signCsr } from "./certs.js";
@@ -182,19 +182,27 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     headers.append("set-cookie", setCookie("usbc_session", "", request, 0));
     return new Response(null, { status: 303, headers });
   }
-  requireRequesterConsole(viewer, request.method, url.pathname);
-  if (url.pathname.startsWith("/api/v1/av/signatures")) return signatureApi(request, url, viewer, service, actor, tenantIdFor);
-  if (url.pathname.startsWith("/api/v1/patches")) return patchApi(request, url, viewer, service, actor, tenantIdFor);
+  let access: EffectiveAccess | undefined;
+  try {
+    const tenantId = tenantIdFor(tenantOf(request, url));
+    access = service.accessFor(tenantId, actor);
+    actor.role = access.role as Actor["role"];
+  } catch {
+    access = undefined;
+  }
+  requireRequesterConsole(viewer, request.method, url.pathname, access);
+  if (url.pathname.startsWith("/api/v1/av/signatures")) return signatureApi(request, url, viewer, service, actor, tenantIdFor, access);
+  if (url.pathname.startsWith("/api/v1/patches")) return patchApi(request, url, viewer, service, actor, tenantIdFor, access);
   if (request.method === "GET" && url.pathname === "/api/v1/setup/download") {
     return json({ error: "Download a tokenized setup package with POST." }, 405);
   }
   if (request.method === "GET" && url.pathname === "/api/v1/tokens") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json({ tokens: service.listTokens(tenantIdFor(tenantOf(request, url))) });
   }
   if (request.method === "POST" && url.pathname === "/api/v1/setup/download") {
     if (!sameOriginWrite(request)) return fail(request, 403, "This action was refused.");
-    if (viewer.role !== "admin") return fail(request, 403, "Only an administrator can download a tokenized setup package.");
+    if (!(access?.bootstrapAdmin || access?.role === "admin" || viewer.role === "admin")) return fail(request, 403, "Only an administrator can download a tokenized setup package.");
     const body = await readBody(request);
     const tenantId = tenantIdFor(String(body.tenantId || tenantOf(request, url)));
     const binary = setupBinaryCandidates().find((path) => existsSync(path));
@@ -233,17 +241,17 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     return file(renderPdf(`${product.name} evidence`, lines), "application/pdf", "usb-control-evidence.pdf");
   }
   if (request.method === "GET" && (url.pathname === "/api/v1/evidence/pack.json" || url.pathname === "/api/v1/evidence/pack.pdf")) {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     const pack = service.evidencePack(tenantIdFor(tenantOf(request, url)), url.searchParams.get("from") || "", url.searchParams.get("to") || "");
     if (url.pathname.endsWith(".json")) return json(pack);
     return file(renderPdf(`${product.name} evidence pack`, evidenceLines(pack)), "application/pdf", "usb-control-evidence-pack.pdf");
   }
   if (request.method === "GET" && url.pathname === "/api/v1/siem/status") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json(service.siemStatus(tenantIdFor(tenantOf(request, url))));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/connectors") {
-    if (viewer.role === "requester" || viewer.role === "manager") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+    if ((access?.role || viewer.role) === "requester" || (access?.role || viewer.role) === "manager") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
     const payload = service.connectorsView(tenantIdFor(tenantOf(request, url)), viewer.stage);
     const text = JSON.stringify(payload).toLowerCase();
     if (text.includes("ad_bind_password") || /"password"\s*:/.test(JSON.stringify(payload))) {
@@ -252,40 +260,40 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     return json(payload);
   }
   if (request.method === "GET" && url.pathname === "/api/v1/reports/coverage") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return json(service.coverageView(tenantIdFor(tenantOf(request, url))));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/reports/coverage.csv") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return file(service.coverageCsv(tenantIdFor(tenantOf(request, url))), "text/csv; charset=utf-8", "portcrest-coverage.csv");
   }
   if (request.method === "GET" && url.pathname === "/api/v1/reports/device-types") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return json(service.deviceTypeView(tenantIdFor(tenantOf(request, url)), url.searchParams.get("class") || ""));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/reports/device-types.csv") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return file(service.deviceTypeCsv(tenantIdFor(tenantOf(request, url)), url.searchParams.get("class") || ""), "text/csv; charset=utf-8", "portcrest-device-types.csv");
   }
   if (request.method === "GET" && url.pathname === "/api/v1/reports/compliance.json") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     const tenantId = tenantIdFor(tenantOf(request, url));
     return json({ coverage: service.coverageView(tenantId), operations: service.operationsDashboard(tenantId), devices: service.deviceTypeView(tenantId) });
   }
   if (request.method === "GET" && url.pathname === "/api/v1/settings/sso") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json(service.publicSso(tenantIdFor(tenantOf(request, url)), requestOrigin(request)));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/settings/pin") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json(service.pinState(tenantIdFor(tenantOf(request, url)), url.searchParams.get("endpointId") || ""));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/forensics") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return json({ records: service.forensicsView(tenantIdFor(tenantOf(request, url))) });
   }
   if (request.method === "GET" && url.pathname === "/api/v1/forensics.csv") {
-    requireRole(viewer, "approver");
+    requireRole(viewer, "approver", access);
     return file(service.forensicsCsv(tenantIdFor(tenantOf(request, url))), "text/csv; charset=utf-8", "portcrest-forensics.csv");
   }
   if (request.method === "GET" && url.pathname === "/api/v1/investigations") {
@@ -307,7 +315,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     return json(page);
   }
   if (request.method === "GET" && url.pathname === "/api/v1/executive/summary") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json(service.executive(tenantIdFor(tenantOf(request, url)), url.searchParams.get("range") || "30d"));
   }
   if (request.method === "GET" && url.pathname === "/api/v1/policies/versions") {
@@ -342,6 +350,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   }
   if (request.method === "GET" && ["/api/v1/scans", "/api/v1/insights", "/api/v1/dlp", "/api/v1/purview/labels", "/api/v1/onboarding/preview", "/api/v1/insights/unused.csv", "/api/v1/insights/unused.json", "/api/v1/dlp/events.csv"].includes(url.pathname)) {
     const packTenant = tenantIdFor(tenantOf(request, url));
+    requirePermission(service, packTenant, actor, "audit:read");
     if (url.pathname === "/api/v1/insights/unused.csv" || url.pathname === "/api/v1/insights/unused.json") {
       const view = service.insightView(packTenant, windowDays(url.searchParams.get("window")));
       if (url.pathname.endsWith(".json")) return file(unusedJson(view.unused), "application/json; charset=utf-8", "usb-control-unused.json");
@@ -387,16 +396,21 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
   const body = await readBody(request);
   const requestedTenant = String(body.tenantId || tenantOf(request, url) || "");
   const tenantId = url.pathname === "/api/v1/tenants" ? "" : tenantIdFor(requestedTenant);
-  if (tenantId) enforceMutationPermission(service, tenantId, actor, url.pathname);
-  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
-    requireRole(viewer, "admin");
+  if (tenantId) {
+    access = service.accessFor(tenantId, actor);
+    actor.role = access.role as Actor["role"];
+    enforceMutationPermission(service, tenantId, actor, url.pathname, scopeTargetFromBody(service, tenantId, body));
   }
-  if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver");
-  if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer);
-  if (["/api/v1/grants/issue", "/api/v1/reviews/decide", "/api/v1/policy/simulate"].includes(url.pathname)) requireRole(viewer, "approver");
+  if (url.pathname === "/api/v1/onboarding/ad") requirePermission(service, tenantId, actor, "endpoints:manage");
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
+    requireRole(viewer, "admin", access);
+  }
+  if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver", access);
+  if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer, access);
+  if (["/api/v1/grants/issue", "/api/v1/reviews/decide", "/api/v1/policy/simulate"].includes(url.pathname)) requireRole(viewer, "approver", access);
   switch (url.pathname) {
     case "/api/v1/tenants": {
-      requireRole(viewer, "admin");
+      requireRole(viewer, "admin", access);
       const tenant = service.createTenant(String(body.name || ""), actor);
       return done(request, "/setup", { tenant }, { "set-cookie": setCookie("usbc_tenant", tenant.id, request, 365 * 24 * 3600) });
     }
@@ -623,25 +637,25 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       return done(request, "/policies", { policyId: policy.id });
     }
     case "/api/v1/endpoints/policy": {
-      requireNotAuditor(viewer);
+      requireNotAuditor(viewer, access);
       const assigned = service.assignEndpointPolicy(tenantId, String(body.endpointId || ""), String(body.policyId || ""), actor);
       return done(request, `/endpoints/${encodeURIComponent(assigned.endpointId)}`, { assigned });
     }
     case "/api/v1/endpoints/sync": {
-      requireRole(viewer, "approver");
-      requireNotAuditor(viewer);
+      requireRole(viewer, "approver", access);
+      requireNotAuditor(viewer, access);
       const sync = service.requestSync(tenantId, String(body.endpointId || ""), actor);
       return done(request, "/endpoints", { sync });
     }
     case "/api/v1/endpoints/update": {
-      requireRole(viewer, "approver");
-      requireNotAuditor(viewer);
+      requireRole(viewer, "approver", access);
+      requireNotAuditor(viewer, access);
       const update = service.requestUpdate(tenantId, String(body.endpointId || ""), actor);
       return done(request, "/endpoints", { update });
     }
     case "/api/v1/updates/policy": {
-      requireRole(viewer, "admin");
-      requireNotAuditor(viewer);
+      requireRole(viewer, "admin", access);
+      requireNotAuditor(viewer, access);
       const policy = service.setUpdatePolicy(tenantId, {
         autoUpdateEnabled: body.autoUpdateEnabled === undefined ? undefined : body.autoUpdateEnabled === true || body.autoUpdateEnabled === "1" || body.autoUpdateEnabled === "on",
         paused: body.paused === undefined ? undefined : body.paused === true || body.paused === "1" || body.paused === "on",
@@ -712,6 +726,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       return done(request, "/dlp", result);
     }
     case "/api/v1/onboarding/ad": {
+      requirePermission(service, tenantId, actor, "endpoints:manage");
       return json(service.onboardingAd(tenantId, { url: String(body.url || ""), baseDn: String(body.baseDn || ""), bindDn: String(body.bindDn || "") }));
     }
     case "/api/v1/onboarding/device": {
@@ -970,9 +985,12 @@ export function agentGatewayPath(pathname: string): boolean {
   return path.startsWith("/api/v1/agent") || path === "/api/v1/enroll" || pathname.startsWith("/gateway/v1/") || pathname.startsWith("/v1/agent/");
 }
 
-async function patchApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
-  const tenantId = tenantIdFor(tenantOf(request, url));
-  if (request.method !== "GET" && request.method !== "HEAD") service.requirePermission(tenantId, actor, "patches:manage");
+async function patchApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string, access?: EffectiveAccess): Promise<Response> {
+  const cookieTenant = tenantIdFor(tenantOf(request, url));
+  const tenantId = cookieTenant;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    // Permission is enforced against the exact tenant being mutated after the body is read.
+  }
   if (request.method === "GET" && url.pathname === "/api/v1/patches") {
     return json(service.patchOverview(tenantId, url.searchParams.get("q") || ""));
   }
@@ -992,11 +1010,11 @@ async function patchApi(request: Request, url: URL, viewer: Viewer, service: Ser
     return json({ jobs: service.patchJobs(tenantId), history: service.patchJobHistory(tenantId, url.searchParams.get("endpointId") || "") });
   }
   if (request.method === "GET" && url.pathname === "/api/v1/patches/storage") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json({ ...service.patchStorageCard(), proxy: service.publicPatchProxy(tenantId) });
   }
   if (request.method === "GET" && url.pathname === "/api/v1/patches/proxy/test") {
-    requireRole(viewer, "admin");
+    requireRole(viewer, "admin", access);
     return json(await service.testPatchProxy(tenantId, actor));
   }
   if (request.method === "GET" && url.pathname.startsWith("/api/v1/patches/endpoints/")) {
@@ -1011,10 +1029,10 @@ async function patchApi(request: Request, url: URL, viewer: Viewer, service: Ser
   }
   if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "Not found." }, 404);
   if (url.pathname === "/api/v1/patches/catalog/import" || url.pathname === "/api/v1/patches/catalog/refresh" || url.pathname === "/api/v1/patches/catalog/deploy") {
-    requireRole(viewer, "approver");
-    requireNotAuditor(viewer);
     const catalogBody = request.method === "POST" ? await readBody(request) : {};
-    const catalogTenant = tenantIdFor(String(catalogBody.tenantId || tenantId));
+    const catalogTenant = resolveMutationTenant(tenantIdFor, cookieTenant, String(catalogBody.tenantId || ""));
+    service.requirePermission(catalogTenant, actor, "patches:manage");
+    requireNotAuditor(viewer, service.accessFor(catalogTenant, actor));
     if (url.pathname === "/api/v1/patches/catalog/deploy") {
       const job = await service.deployCatalogPackage(catalogTenant, {
         catalogId: String(catalogBody.catalogId || catalogBody.id || ""),
@@ -1029,15 +1047,18 @@ async function patchApi(request: Request, url: URL, viewer: Viewer, service: Ser
     }, actor);
     return json({ package: saved });
   }
-  service.requirePermission(tenantId, actor, "patches:manage");
-  requireNotAuditor(viewer);
   if (request.method === "POST" && url.pathname === "/api/v1/patches/packages") {
     const upload = await readPatchUpload(request);
-    const saved = await service.uploadPatchPackage(tenantIdFor(upload.tenantId || tenantId), upload, actor);
+    const uploadTenant = resolveMutationTenant(tenantIdFor, cookieTenant, upload.tenantId);
+    service.requirePermission(uploadTenant, actor, "patches:manage");
+    requireNotAuditor(viewer, service.accessFor(uploadTenant, actor));
+    const saved = await service.uploadPatchPackage(uploadTenant, upload, actor);
     return json({ package: saved });
   }
   const body = request.method === "POST" ? await readBody(request) : {};
-  const scoped = tenantIdFor(String(body.tenantId || tenantId));
+  const scoped = resolveMutationTenant(tenantIdFor, cookieTenant, String(body.tenantId || ""));
+  service.requirePermission(scoped, actor, "patches:manage");
+  requireNotAuditor(viewer, service.accessFor(scoped, actor));
   if (url.pathname === "/api/v1/patches/packages/delete") {
     return json(await service.deletePatchPackage(scoped, String(body.packageId || body.id || ""), actor));
   }
@@ -1097,27 +1118,32 @@ async function readPatchUpload(request: Request): Promise<{ tenantId: string; fi
   };
 }
 
-async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string): Promise<Response> {
+async function signatureApi(request: Request, url: URL, viewer: Viewer, service: Service, actor: Actor, tenantIdFor: (requested?: string) => string, access?: EffectiveAccess): Promise<Response> {
   if (request.method === "GET" && url.pathname === "/api/v1/av/signatures") {
     return json(service.signatureView(tenantIdFor(tenantOf(request, url))));
   }
   if (request.method === "DELETE") {
     const match = url.pathname.match(/^\/api\/v1\/av\/signatures\/([A-Za-z0-9_-]+)$/);
     if (!match) return json({ error: "Not found." }, 404);
-    requireRole(viewer, "admin");
-    requireNotAuditor(viewer);
+    requireRole(viewer, "admin", access);
+    requireNotAuditor(viewer, access);
     return json(service.deleteSignature(tenantIdFor(tenantOf(request, url)), match[1], actor));
   }
   if (request.method !== "POST") return json({ error: "Not found." }, 404);
-  requireRole(viewer, "admin");
-  requireNotAuditor(viewer);
   if (url.pathname === "/api/v1/av/signatures/upload") {
     const upload = await readSignatureUpload(request);
-    const saved = service.importSignature(tenantIdFor(upload.tenantId || tenantOf(request, url)), upload, actor);
+    const uploadTenant = resolveMutationTenant(tenantIdFor, tenantIdFor(tenantOf(request, url)), upload.tenantId);
+    const uploadAccess = service.accessFor(uploadTenant, actor);
+    requireRole(viewer, "admin", uploadAccess);
+    requireNotAuditor(viewer, uploadAccess);
+    const saved = service.importSignature(uploadTenant, upload, actor);
     return json({ signature: saved });
   }
   const body = await readBody(request);
-  const tenantId = tenantIdFor(String(body.tenantId || tenantOf(request, url) || ""));
+  const tenantId = resolveMutationTenant(tenantIdFor, tenantIdFor(tenantOf(request, url)), String(body.tenantId || ""));
+  const bodyAccess = service.accessFor(tenantId, actor);
+  requireRole(viewer, "admin", bodyAccess);
+  requireNotAuditor(viewer, bodyAccess);
   if (url.pathname === "/api/v1/av/signatures/fetch") {
     const saved = await service.fetchSignature(tenantId, { url: String(body.url || ""), sha256: String(body.sha256 || ""), engine: String(body.engine || ""), version: String(body.version || "") }, actor);
     return json({ signature: saved });
@@ -1194,19 +1220,44 @@ function toActor(viewer: Viewer): Actor {
   return { label: viewer.label, kind: viewer.kind, memberId: viewer.memberId, email: viewer.email, sid: viewer.sid, stage: viewer.stage, role: viewer.role };
 }
 
-function requireRole(viewer: Viewer, need: "admin" | "approver") {
+function requireRole(viewer: Viewer, need: "admin" | "approver", access?: EffectiveAccess) {
+  if (access) {
+    if (access.bootstrapAdmin || access.role === "admin") return;
+    if (need === "approver" && (access.role === "approver" || access.role === "operator" || access.permissions.includes("approvals:decide"))) return;
+    throw new ServiceError(403, need === "admin" ? "Missing permission: rbac:manage" : "Missing permission: approvals:decide");
+  }
   if (roleAllows(viewer.role, need)) return;
   throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
 }
 
-function requirePermission(service: Service, tenantId: string, actor: Actor, permission: Permission) {
-  service.requirePermission(tenantId, actor, permission);
+function requirePermission(service: Service, tenantId: string, actor: Actor, permission: Permission, target?: ScopeTarget) {
+  service.requirePermission(tenantId, actor, permission, target);
 }
 
-function enforceMutationPermission(service: Service, tenantId: string, actor: Actor, pathname: string) {
+function enforceMutationPermission(service: Service, tenantId: string, actor: Actor, pathname: string, target?: ScopeTarget) {
   const permission = permissionForPath(pathname);
   if (!permission) return;
-  service.requirePermission(tenantId, actor, permission);
+  service.requirePermission(tenantId, actor, permission, target);
+}
+
+function resolveMutationTenant(tenantIdFor: (requested?: string) => string, cookieTenant: string, requested: string): string {
+  const wanted = requested.trim();
+  if (wanted && wanted !== cookieTenant) throw new ServiceError(403, "The organization in this request does not match the selected organization.");
+  return tenantIdFor(wanted || cookieTenant);
+}
+
+function scopeTargetFromBody(service: Service, tenantId: string, body: Record<string, unknown>): ScopeTarget | undefined {
+  const endpointId = String(body.endpointId || "");
+  const policyId = String(body.policyId || "");
+  const grantId = String(body.grantId || "");
+  try {
+    if (endpointId) return service.scopeTargetForEndpoint(tenantId, endpointId);
+    if (policyId) return service.scopeTargetForPolicy(tenantId, policyId);
+    void grantId;
+  } catch {
+    return endpointId ? { endpointId } : policyId ? { policyGroupIds: [] } : undefined;
+  }
+  return undefined;
 }
 
 function permissionForPath(pathname: string): Permission | null {
@@ -1220,14 +1271,18 @@ function permissionForPath(pathname: string): Permission | null {
   return null;
 }
 
-function requireNotAuditor(viewer: Viewer) {
-  if (viewer.role === "auditor" || viewer.role === "requester" || viewer.role === "viewer") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
+function requireNotAuditor(viewer: Viewer, access?: EffectiveAccess) {
+  if (access?.bootstrapAdmin || access?.role === "admin" || access?.role === "operator" || access?.role === "approver") return;
+  const role = access?.role || viewer.role;
+  if (role === "auditor" || role === "requester" || role === "viewer") throw new ServiceError(403, "Your account does not have the USB Control role for this action.");
 }
 
-function requireRequesterConsole(viewer: Viewer, method: string, pathname: string) {
-  if (viewer.role !== "requester") return;
+function requireRequesterConsole(viewer: Viewer, method: string, pathname: string, access?: EffectiveAccess) {
+  const role = access?.role || viewer.role;
+  if (role !== "requester") return;
   const verb = method.toUpperCase();
   if (verb === "GET" && pathname === "/api/v1/my-access") return;
+  if (verb === "GET" && pathname === "/api/v1/rbac/me") return;
   if (verb === "POST" && pathname === "/api/v1/tenants/select") return;
   throw new ServiceError(403, "Your account can only view and follow its own USB access requests.");
 }

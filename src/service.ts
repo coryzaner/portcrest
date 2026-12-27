@@ -7,7 +7,8 @@ import { slackBlocks, teamsCard } from "./notify.js";
 import { diffPolicies, POLICY_VERSION_KIND, publicVersion, versionRecordId, type PolicyVersionRecord } from "./policy-history.js";
 import {
   assignmentId, getAssignment, hasPermission, isBuiltinRole, listAssignments, membershipRoleFor, missingPermissionMessage,
-  normalizeScope, publicAssignment, resolveAccess, ROLE_ASSIGNMENT_KIND, type BuiltinRole, type Permission, type RoleAssignment,
+  normalizeScope, publicAssignment, resolveAccess, ROLE_ASSIGNMENT_KIND, scopeAllows, scopeDeniedMessage,
+  type BuiltinRole, type Permission, type RoleAssignment, type ScopeTarget,
 } from "./rbac.js";
 import {
   channelKind, deliverChannel, isNotifyEvent, keepSecret, NOTIFY_CHANNEL_KIND, NOTIFY_DELIVERY_KIND, NOTIFY_EVENTS,
@@ -362,6 +363,7 @@ export class Service {
 
   savePolicy(tenantId: string, policyId: string, input: { name?: string; document?: PolicyDocument; priority?: number }, actor: Actor) {
     this.assertNotAuditor(actor);
+    this.requirePermission(tenantId, actor, "policy:write", this.scopeTargetForPolicy(tenantId, policyId));
     const policy = this.ownedPolicy(tenantId, policyId);
     if (input.name !== undefined) policy.name = clip(input.name, 80) || policy.name;
     if (input.priority !== undefined) policy.priority = Math.max(1, Math.min(1000, Math.round(input.priority)));
@@ -868,6 +870,7 @@ export class Service {
   async approve(tenantId: string, grantId: string, minutes: number | undefined, actor: Actor, stage: "preview" | "production", comment = "") {
     const grant = this.ownedGrant(tenantId, grantId);
     if (grant.status !== "pending") throw new ServiceError(400, "That request is no longer waiting.");
+    this.requirePermission(tenantId, actor, "approvals:decide", this.scopeTargetForEndpoint(tenantId, grant.endpointId));
     this.assertNotAuditor(actor);
     const route = grant.approvalRoute || "security";
     if (route === "manager") {
@@ -898,6 +901,7 @@ export class Service {
   async deny(tenantId: string, grantId: string, actor: Actor, stage: "preview" | "production", comment = "") {
     const grant = this.ownedGrant(tenantId, grantId);
     if (grant.status !== "pending") throw new ServiceError(400, "That request is no longer waiting.");
+    this.requirePermission(tenantId, actor, "approvals:decide", this.scopeTargetForEndpoint(tenantId, grant.endpointId));
     this.assertNotAuditor(actor);
     this.rejectSelfApproval(tenantId, grant, actor);
     if ((grant.approvalRoute || "security") === "manager") {
@@ -1462,7 +1466,7 @@ export class Service {
 
   private assertPatchOperator(actor: Actor) {
     this.assertNotAuditor(actor);
-    if (actor.role && actor.role !== "admin" && actor.role !== "approver" && actor.role !== "operator") {
+    if (actor.role && actor.role !== "admin" && actor.role !== "operator") {
       throw new ServiceError(403, "Only an administrator or operator can import or deploy catalog packages.");
     }
   }
@@ -3669,10 +3673,21 @@ export class Service {
     return resolveAccess(this.store, actor, tenantId);
   }
 
-  requirePermission(tenantId: string, actor: Actor, permission: Permission) {
+  requirePermission(tenantId: string, actor: Actor, permission: Permission, target?: ScopeTarget) {
     const access = this.accessFor(tenantId, actor);
     if (!hasPermission(access, permission)) throw new ServiceError(403, missingPermissionMessage(permission));
+    if (target && !scopeAllows(access.scope, target)) throw new ServiceError(403, scopeDeniedMessage());
     return access;
+  }
+
+  scopeTargetForEndpoint(tenantId: string, endpointId: string): ScopeTarget {
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    return { endpointId: endpoint.id, hostname: endpoint.hostname, groupIds: endpoint.groupIds || [] };
+  }
+
+  scopeTargetForPolicy(tenantId: string, policyId: string): ScopeTarget {
+    const policy = this.ownedPolicy(tenantId, policyId);
+    return { policyGroupIds: policy.document.scope?.groupIds || [], groupIds: policy.document.scope?.groupIds || [] };
   }
 
   listPolicyVersions(tenantId: string, policyId: string) {
@@ -3764,15 +3779,24 @@ export class Service {
     this.requirePermission(tenantId, actor, "rbac:manage");
     const existing = getAssignment(this.store, tenantId, memberId);
     if (!existing) throw new ServiceError(404, "That role assignment was not found.");
-    if (existing.role === "admin") {
-      const admins = listAssignments(this.store, tenantId).filter((row) => row.role === "admin");
-      if (admins.length <= 1 && this.store.membership(tenantId, actor.memberId)?.role === "admin" && actor.memberId === memberId) {
-        throw new ServiceError(400, "Keep at least one administrator assignment.");
-      }
+    const membership = this.store.membership(tenantId, memberId);
+    const currentlyAdmin = existing.role === "admin" || membership?.role === "admin";
+    if (currentlyAdmin && this.tenantAdminCount(tenantId, memberId) === 0) {
+      throw new ServiceError(400, "Keep at least one administrator for this organization.");
     }
     this.store.deleteRecord(existing.id);
+    if (membership) this.store.insertMembership({ ...membership, role: "viewer" });
     this.audit(tenantId, "", "rbac.removed", "allow", actor.label, `Removed the ${existing.role} assignment for ${existing.email || existing.memberId}`, {}, deviceBlank());
     return { ok: true };
+  }
+
+  private tenantAdminCount(tenantId: string, excludingMemberId = ""): number {
+    const assignmentAdmins = new Set(listAssignments(this.store, tenantId).filter((row) => row.role === "admin" && row.memberId !== excludingMemberId).map((row) => row.memberId));
+    for (const row of this.store.listTenantMemberships(tenantId)) {
+      if (row.memberId === excludingMemberId) continue;
+      if (row.role === "admin") assignmentAdmins.add(row.memberId);
+    }
+    return assignmentAdmins.size;
   }
 
   listNotifyChannels(tenantId: string) {
@@ -3793,8 +3817,8 @@ export class Service {
     const existing = this.notifyChannels(tenantId).find((row) => row.id === id);
     const kind = channelKind(String(input.kind || existing?.kind || "webhook"));
     const url = keepSecret(String(input.url || ""), existing?.url || "");
-    const secret = keepSecret(String(input.secret || ""), existing?.secret || "");
-    const smtpPass = keepSecret(String(input.smtpPass || ""), existing?.smtpPass || "");
+    const secret = keepSecret(String(input.secret || ""), existing?.secret || "", input.clearSigningSecret === true || input.clearSigningSecret === "true" || input.clearSigningSecret === "1" || input.clearSigningSecret === "on");
+    const smtpPass = keepSecret(String(input.smtpPass || ""), existing?.smtpPass || "", input.clearSmtpPassword === true || input.clearSmtpPassword === "true" || input.clearSmtpPassword === "1" || input.clearSmtpPassword === "on");
     if (kind !== "email" || url) {
       try {
         if (url) validateWebhookUrl(url);
@@ -3856,14 +3880,24 @@ export class Service {
   }
 
   private writePolicy(policy: StoredPolicy, actor: string, summary: string, insert = false) {
-    if (insert) this.store.insertPolicy(policy);
-    else this.store.updatePolicy(policy);
-    this.snapshotPolicy(policy, actor, summary);
+    if (insert) {
+      this.store.insertPolicy(policy);
+      this.snapshotPolicy(policy, actor, summary);
+      return;
+    }
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const latest = this.policyVersions(policy.tenantId, policy.id)[0]?.version || 0;
+      if (policy.version <= latest) policy.version = latest + 1;
+      this.store.updatePolicy(policy);
+      if (this.snapshotPolicy(policy, actor, summary)) return;
+      policy.version += 1;
+    }
+    throw new ServiceError(409, "The policy changed while saving. Try again.");
   }
 
-  private snapshotPolicy(policy: StoredPolicy, actor: string, summary: string) {
+  private snapshotPolicy(policy: StoredPolicy, actor: string, summary: string): boolean {
     const id = versionRecordId(policy.tenantId, policy.id, policy.version);
-    if (this.store.listRecords(policy.tenantId, POLICY_VERSION_KIND).some((row) => row.id === id)) return;
+    if (this.store.listRecords(policy.tenantId, POLICY_VERSION_KIND).some((row) => row.id === id)) return false;
     const row: PolicyVersionRecord = {
       id,
       tenantId: policy.tenantId,
@@ -3875,6 +3909,7 @@ export class Service {
       snapshot: structuredClone(policy),
     };
     this.store.putRecord({ id, tenantId: policy.tenantId, kind: POLICY_VERSION_KIND, json: row });
+    return true;
   }
 
   private ensurePolicyVersion(policy: StoredPolicy) {

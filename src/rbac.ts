@@ -45,7 +45,7 @@ export type EffectiveAccess = {
 
 const ROLE_PERMISSIONS: Record<BuiltinRole, Permission[]> = {
   viewer: ["policy:read", "audit:read"],
-  approver: ["policy:read", "approvals:decide", "patches:manage", "audit:read"],
+  approver: ["policy:read", "approvals:decide", "audit:read"],
   operator: ["policy:read", "policy:write", "approvals:decide", "endpoints:manage", "patches:manage", "audit:read"],
   admin: [...PERMISSIONS],
 };
@@ -126,6 +126,37 @@ export function resolveAccess(store: Store, input: { memberId: string; role?: st
 
 export function hasPermission(access: EffectiveAccess, permission: Permission): boolean {
   return access.permissions.includes(permission);
+}
+
+export type ScopeTarget = {
+  endpointId?: string;
+  hostname?: string;
+  groupIds?: string[];
+  policyGroupIds?: string[];
+};
+
+export function scopeIsTenantWide(scope: RoleScope): boolean {
+  return scope.kind === "tenant" || (scope.siteIds.length === 0 && scope.groupIds.length === 0);
+}
+
+export function scopeAllows(scope: RoleScope, target?: ScopeTarget): boolean {
+  if (scopeIsTenantWide(scope)) return true;
+  if (!target) return false;
+  const sites = scope.siteIds.map((item) => item.toLowerCase());
+  const groups = scope.groupIds;
+  const siteHit = Boolean(
+    (target.endpointId && sites.includes(target.endpointId.toLowerCase()))
+    || (target.hostname && sites.includes(target.hostname.toLowerCase())),
+  );
+  const targetGroups = [...(target.groupIds || []), ...(target.policyGroupIds || [])];
+  const groupHit = groups.some((id) => targetGroups.includes(id));
+  if (scope.kind === "site") return siteHit;
+  if (scope.kind === "group") return groupHit;
+  return siteHit || groupHit;
+}
+
+export function scopeDeniedMessage(): string {
+  return "This role is limited to a site or group that does not include the requested target.";
 }
 
 export function missingPermissionMessage(permission: Permission): string {

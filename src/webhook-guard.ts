@@ -23,18 +23,25 @@ export function validateWebhookUrl(raw: string): URL {
   return url;
 }
 
+export type ResolvedWebhook = { url: URL; address: string; family: 4 | 6 };
+
 export async function assertPublicWebhookUrl(raw: string, lookupImpl: LookupImpl = defaultLookup): Promise<URL> {
+  return (await resolvePublicWebhook(raw, lookupImpl)).url;
+}
+
+export async function resolvePublicWebhook(raw: string, lookupImpl: LookupImpl = defaultLookup): Promise<ResolvedWebhook> {
   const url = validateWebhookUrl(raw);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(host)) {
     if (isBlockedWebhookAddress(host)) throw new Error("That webhook address is not allowed.");
-    return url;
+    return { url, address: host, family: isIP(host) === 6 ? 6 : 4 };
   }
   const records = await lookupImpl(host);
   if (!records.length || records.some((record) => isBlockedWebhookAddress(record.address))) {
     throw new Error("That webhook host resolved to a blocked address.");
   }
-  return url;
+  const chosen = records.find((record) => isIP(record.address) === 4) || records[0];
+  return { url, address: chosen.address, family: isIP(chosen.address) === 6 ? 6 : 4 };
 }
 
 export function isBlockedWebhookAddress(raw: string): boolean {
@@ -56,6 +63,7 @@ function isBlockedIPv4(ip: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 192 && b === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a >= 224) return true;
   if (ip === "168.63.129.16" || ip === "100.100.100.200") return true;
   return false;
@@ -69,6 +77,8 @@ function isBlockedIPv6(ip: string): boolean {
   const first = Number.parseInt(full.slice(0, 4), 16);
   if ((first & 0xfe00) === 0xfc00) return true;
   if ((first & 0xffc0) === 0xfe80) return true;
+  if ((first & 0xffc0) === 0xfec0) return true;
+  if (full.startsWith("2002")) return true;
   const mapped = mappedFromExpanded(full);
   if (mapped) return isBlockedIPv4(mapped);
   return false;

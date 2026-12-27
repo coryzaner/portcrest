@@ -65,8 +65,8 @@ test("an auditor cannot approve, deny, or issue access", async () => {
   const store = memoryDemo();
   const service = new Service(store);
   const auditor = { ...actor, role: "auditor" as const, email: "auditor@example.com" };
-  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, auditor, "production"), /role/);
-  await assert.rejects(() => service.deny("ten_northwind", "gr_pending", auditor, "production"), /role/);
+  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, auditor, "production"), /role|approvals:decide/);
+  await assert.rejects(() => service.deny("ten_northwind", "gr_pending", auditor, "production"), /role|approvals:decide/);
   await assert.rejects(() => service.issueGrant("ten_northwind", {
     endpointId: "ep_nw_fin", vendorId: "0b0d", productId: "5501", serial: "TEMP-AUD", className: "storage",
     subjectUpn: "plant@example.com", reason: "Need a drive",

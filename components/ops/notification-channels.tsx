@@ -79,6 +79,8 @@ export function NotificationChannels({ tenantId, channels, deliveries }: { tenan
           smtpUser: form.get("smtpUser"),
           smtpPass: form.get("smtpPass"),
           smtpFrom: form.get("smtpFrom"),
+          clearSigningSecret: form.get("clearSigningSecret") === "on",
+          clearSmtpPassword: form.get("clearSmtpPassword") === "on",
         });
         if (saved) {
           setOk("Notification channel saved. Secrets stay masked on the next read.");
@@ -96,6 +98,7 @@ export function NotificationChannels({ tenantId, channels, deliveries }: { tenan
         </label>
         <label className="field">HTTPS webhook URL<input name="url" placeholder="https://hooks.example/portcrest" autoComplete="off" /></label>
         <label className="field">Signing secret<input name="secret" type="password" autoComplete="new-password" /></label>
+        <label className="check"><input type="checkbox" name="clearSigningSecret" /> Clear the saved signing secret</label>
         <label className="check"><input type="checkbox" name="enabled" /> Enable this channel</label>
         {EVENTS.map(([id, label]) => <label className="check" key={id}><input type="checkbox" name={id} defaultChecked /> {label}</label>)}
         <p className="note">Email is optional. Store SMTP details if you use them, and provide a webhook relay URL for delivery. SMTP passwords are write-only.</p>
@@ -104,6 +107,7 @@ export function NotificationChannels({ tenantId, channels, deliveries }: { tenan
         <label className="field">SMTP port<input name="smtpPort" type="number" defaultValue={587} /></label>
         <label className="field">SMTP user<input name="smtpUser" /></label>
         <label className="field">SMTP password<input name="smtpPass" type="password" autoComplete="new-password" /></label>
+        <label className="check"><input type="checkbox" name="clearSmtpPassword" /> Clear the saved SMTP password</label>
         <label className="field">SMTP from<input name="smtpFrom" /></label>
         <div><Button type="submit">Save channel</Button></div>
       </form>

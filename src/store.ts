@@ -262,6 +262,7 @@ export interface Store {
   getDirectory(tenantId: string): DirectorySnapshot | undefined;
   setDirectory(tenantId: string, snapshot: DirectorySnapshot): void;
   listMemberships(memberId: string): Membership[];
+  listTenantMemberships(tenantId: string): Membership[];
   membership(tenantId: string, memberId: string): Membership | undefined;
   insertMembership(row: Membership): void;
   deleteMembership(tenantId: string, memberId: string): void;
@@ -396,6 +397,7 @@ export class MemoryStore implements Store {
   getDirectory(tenantId: string) { return this.directories.get(tenantId); }
   setDirectory(tenantId: string, snapshot: DirectorySnapshot) { this.directories.set(tenantId, snapshot); }
   listMemberships(memberId: string) { return this.memberships.filter((row) => row.memberId === memberId); }
+  listTenantMemberships(tenantId: string) { return this.memberships.filter((row) => row.tenantId === tenantId); }
   membership(tenantId: string, memberId: string) { return this.memberships.find((row) => row.tenantId === tenantId && row.memberId === memberId); }
   insertMembership(row: Membership) {
     const existing = this.membership(row.tenantId, row.memberId);
@@ -626,6 +628,7 @@ class SqliteStore implements Store {
     return this.tokenByHash(hash);
   }
   listMemberships(memberId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE member_id = ?", memberId); }
+  listTenantMemberships(tenantId: string) { return this.rows<Membership>("SELECT json FROM memberships WHERE tenant_id = ?", tenantId); }
   membership(tenantId: string, memberId: string) { return this.one<Membership>("SELECT json FROM memberships WHERE tenant_id = ? AND member_id = ?", tenantId, memberId); }
   insertMembership(row: Membership) {
     if (this.membership(row.tenantId, row.memberId)) {

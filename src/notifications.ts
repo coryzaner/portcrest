@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { assertPublicWebhookUrl, type LookupImpl } from "./webhook-guard.js";
+import { request as httpsRequest } from "node:https";
+import { resolvePublicWebhook, type LookupImpl } from "./webhook-guard.js";
 
 export const NOTIFY_CHANNEL_KIND = "notify-channel";
 export const NOTIFY_DELIVERY_KIND = "notify-delivery";
@@ -105,7 +106,8 @@ export function publicChannel(row: NotifyChannel): PublicNotifyChannel {
   };
 }
 
-export function keepSecret(incoming: string, existing: string): string {
+export function keepSecret(incoming: string, existing: string, clear = false): string {
+  if (clear) return "";
   const value = (incoming || "").trim();
   if (!value || value === MASK || value.includes("••••")) return existing;
   return value;
@@ -154,7 +156,7 @@ export async function deliverChannel(
     if (channel.kind === "email" && !channel.url) {
       return { statusCode: 0, latencyMs: Date.now() - started, error: "Email delivery needs a webhook relay URL. SMTP is stored only as optional configuration." };
     }
-    const url = await assertPublicWebhookUrl(channel.url, transport.lookup);
+    const resolved = await resolvePublicWebhook(channel.url, transport.lookup);
     const body = JSON.stringify(formatChannelPayload(channel.kind, payload));
     const timestamp = String(Math.floor(Date.now() / 1000));
     const headers: Record<string, string> = {
@@ -163,13 +165,18 @@ export async function deliverChannel(
       "x-portcrest-timestamp": timestamp,
     };
     if (channel.secret) headers["x-portcrest-signature-256"] = `sha256=${signWebhook(channel.secret, timestamp, body)}`;
-    const response = await transport.fetch(url.href, {
-      method: "POST",
-      headers,
-      body,
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-    });
+    const response = transport.fetch === fetch
+      ? await pinnedWebhookPost(resolved.url, resolved.address, resolved.family, headers, body)
+      : await transport.fetch(resolved.url.href, {
+        method: "POST",
+        headers,
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+    if (response.status >= 300 && response.status < 400) {
+      return { statusCode: response.status, latencyMs: Date.now() - started, error: "Redirects are not followed." };
+    }
     const latencyMs = Date.now() - started;
     if (!response.ok) return { statusCode: response.status, latencyMs, error: `HTTP ${response.status}` };
     return { statusCode: response.status, latencyMs, error: "" };
@@ -203,6 +210,35 @@ function teamsPayload(payload: NotifyPayload) {
       },
     }],
   };
+}
+
+export function pinnedWebhookPost(url: URL, address: string, family: 4 | 6, headers: Record<string, string>, body: string): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({
+      protocol: "https:",
+      hostname: address,
+      servername: url.hostname.replace(/^\[|\]$/g, ""),
+      port: url.port || 443,
+      path: `${url.pathname}${url.search}`,
+      method: "POST",
+      headers: { ...headers, host: url.host },
+      timeout: 5000,
+      lookup: (_hostname, _options, callback) => callback(null, address, family),
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      res.on("end", () => {
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode || 0, headers: res.headers as HeadersInit }));
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("The webhook request timed out."));
+    });
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
 }
 
 function slackPayload(payload: NotifyPayload) {

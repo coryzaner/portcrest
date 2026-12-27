@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { handle } from "../src/http.js";
 import { diffPolicies } from "../src/policy-history.js";
-import { permissionsForRole, resolveAccess } from "../src/rbac.js";
-import { formatChannelPayload, publicChannel, signWebhook, verifyWebhookSignature } from "../src/notifications.js";
+import { permissionsForRole, resolveAccess, scopeAllows } from "../src/rbac.js";
+import { formatChannelPayload, keepSecret, publicChannel, signWebhook, verifyWebhookSignature } from "../src/notifications.js";
 import { Service, setNotifyTransport } from "../src/service.js";
 import { sealSession } from "../src/session.js";
 import { memoryDemo } from "../src/store.js";
-import { isBlockedWebhookAddress, validateWebhookUrl } from "../src/webhook-guard.js";
+import { isBlockedWebhookAddress, resolvePublicWebhook, validateWebhookUrl } from "../src/webhook-guard.js";
+import { versionRecordId } from "../src/policy-history.js";
 import { emptyPolicy } from "../src/policy.js";
 
 const admin = { label: "Admin", kind: "person" as const, memberId: "user:dev", email: "admin@example.com", stage: "preview" as const, role: "admin" as const };
@@ -136,6 +137,10 @@ test("webhook SSRF blocks private IPv4 IPv6 and mapped addresses", () => {
   assert.equal(isBlockedWebhookAddress("fe80::1"), true);
   assert.equal(isBlockedWebhookAddress("::ffff:127.0.0.1"), true);
   assert.equal(isBlockedWebhookAddress("8.8.8.8"), false);
+  assert.equal(isBlockedWebhookAddress("198.18.0.1"), true);
+  assert.equal(isBlockedWebhookAddress("198.19.255.1"), true);
+  assert.equal(isBlockedWebhookAddress("fec0::1"), true);
+  assert.equal(isBlockedWebhookAddress("2002:c000:0201::1"), true);
 });
 
 test("notification secrets stay masked and HMAC signatures verify", async () => {
@@ -194,6 +199,189 @@ test("enabled channels deliver asynchronously and redirects are refused", async 
   } finally {
     setNotifyTransport(null);
   }
+});
+
+async function entraHandle(path: string, cookie: string, init: RequestInit = {}) {
+  return handle(new Request(`https://console.example${path}`, {
+    ...init,
+    headers: { accept: "application/json", cookie: `usbc_session=${cookie}`, ...(init.headers || {}) },
+  }));
+}
+
+function entraCookie(oid: string, role: "admin" | "approver" | "viewer" | "requester" | "operator" | "auditor") {
+  return sealSession({ oid, name: oid, email: `${oid}@example.com`, tid: "11111111-2222-4333-8444-555555555555", exp: Math.floor(Date.now() / 1000) + 3600, roles: [role] });
+}
+
+test("revoking a role assignment downgrades membership and returns 403", async () => {
+  const previous = { auth: process.env.USBC_AUTH, stage: process.env.USBC_STAGE, tenant: process.env.ENTRA_TENANT_ID };
+  process.env.USBC_AUTH = "entra";
+  process.env.USBC_STAGE = "preview";
+  process.env.ENTRA_TENANT_ID = "11111111-2222-4333-8444-555555555555";
+  try {
+    const { storeFor } = await import("../src/store.js");
+    const store = await storeFor("preview");
+    store.insertMembership({ id: "mem_h1_admin", tenantId: "ten_lab", memberId: "oid-h1-admin", role: "admin" });
+    store.insertMembership({ id: "mem_h1_user", tenantId: "ten_lab", memberId: "oid-h1-user", role: "viewer" });
+    const service = new Service(store);
+    const adminActor = { label: "Admin", kind: "person" as const, memberId: "oid-h1-admin", email: "admin@example.com", stage: "preview" as const, role: "admin" as const };
+    service.saveRoleAssignment("ten_lab", { memberId: "oid-h1-user", email: "user@example.com", role: "admin" }, adminActor);
+    assert.equal(store.membership("ten_lab", "oid-h1-user")?.role, "admin");
+    service.deleteRoleAssignment("ten_lab", "oid-h1-user", adminActor);
+    assert.equal(store.membership("ten_lab", "oid-h1-user")?.role, "viewer");
+    const access = resolveAccess(store, { memberId: "oid-h1-user", role: "viewer" }, "ten_lab");
+    assert.equal(access.bootstrapAdmin, false);
+    assert.equal(access.permissions.includes("rbac:manage"), false);
+    const cookie = entraCookie("oid-h1-user", "viewer");
+    const denied = await entraHandle("/api/v1/rbac/assignments?tenant=ten_lab", cookie);
+    assert.equal(denied.status, 403);
+    service.saveRoleAssignment("ten_lab", { memberId: "oid-h1-user", email: "user@example.com", role: "approver" }, adminActor);
+    service.deleteRoleAssignment("ten_lab", "oid-h1-user", adminActor);
+    const approve = await entraHandle("/api/v1/grants/approve", cookie, {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ tenantId: "ten_lab", grantId: "missing" }),
+    });
+    assert.equal(approve.status, 403);
+  } finally {
+    if (previous.auth === undefined) delete process.env.USBC_AUTH; else process.env.USBC_AUTH = previous.auth;
+    if (previous.stage === undefined) delete process.env.USBC_STAGE; else process.env.USBC_STAGE = previous.stage;
+    if (previous.tenant === undefined) delete process.env.ENTRA_TENANT_ID; else process.env.ENTRA_TENANT_ID = previous.tenant;
+  }
+});
+
+test("patch mutations stay on the selected tenant and reject approvers", async () => {
+  const previous = { auth: process.env.USBC_AUTH, stage: process.env.USBC_STAGE, tenant: process.env.ENTRA_TENANT_ID };
+  process.env.USBC_AUTH = "entra";
+  process.env.USBC_STAGE = "preview";
+  process.env.ENTRA_TENANT_ID = "11111111-2222-4333-8444-555555555555";
+  try {
+    const { storeFor } = await import("../src/store.js");
+    const store = await storeFor("preview");
+    store.insertMembership({ id: "mem_h2_op_lab", tenantId: "ten_lab", memberId: "oid-h2-op", role: "operator" });
+    store.insertMembership({ id: "mem_h2_op_nw", tenantId: "ten_northwind", memberId: "oid-h2-op", role: "viewer" });
+    store.insertMembership({ id: "mem_h2_appr", tenantId: "ten_lab", memberId: "oid-h2-appr", role: "approver" });
+    const opCookie = entraCookie("oid-h2-op", "operator");
+    const cross = await entraHandle("/api/v1/patches/settings?tenant=ten_lab", opCookie, {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ tenantId: "ten_northwind" }),
+    });
+    assert.equal(cross.status, 403);
+    const approverCookie = entraCookie("oid-h2-appr", "approver");
+    const denied = await entraHandle("/api/v1/patches/settings?tenant=ten_lab", approverCookie, {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ tenantId: "ten_lab" }),
+    });
+    assert.equal(denied.status, 403);
+    const body = await denied.json() as { error?: string };
+    assert.match(body.error || "", /patches:manage|role|administrator|operator/);
+    assert.equal(permissionsForRole("approver").includes("patches:manage"), false);
+  } finally {
+    if (previous.auth === undefined) delete process.env.USBC_AUTH; else process.env.USBC_AUTH = previous.auth;
+    if (previous.stage === undefined) delete process.env.USBC_STAGE; else process.env.USBC_STAGE = previous.stage;
+    if (previous.tenant === undefined) delete process.env.ENTRA_TENANT_ID; else process.env.ENTRA_TENANT_ID = previous.tenant;
+  }
+});
+
+test("RBAC promotion lets a requester reach permitted endpoints", async () => {
+  const previous = { auth: process.env.USBC_AUTH, stage: process.env.USBC_STAGE, tenant: process.env.ENTRA_TENANT_ID };
+  process.env.USBC_AUTH = "entra";
+  process.env.USBC_STAGE = "preview";
+  process.env.ENTRA_TENANT_ID = "11111111-2222-4333-8444-555555555555";
+  try {
+    const { storeFor } = await import("../src/store.js");
+    const store = await storeFor("preview");
+    store.insertMembership({ id: "mem_h3_admin", tenantId: "ten_lab", memberId: "oid-h3-admin", role: "admin" });
+    store.insertMembership({ id: "mem_h3_req", tenantId: "ten_lab", memberId: "oid-h3-req", role: "requester" });
+    const service = new Service(store);
+    service.saveRoleAssignment("ten_lab", { memberId: "oid-h3-req", email: "req@example.com", role: "approver" }, { label: "Admin", kind: "person", memberId: "oid-h3-admin", stage: "preview", role: "admin" });
+    const cookie = entraCookie("oid-h3-req", "requester");
+    const me = await entraHandle("/api/v1/rbac/me?tenant=ten_lab", cookie);
+    assert.equal(me.status, 200);
+    const payload = await me.json() as { role?: string; permissions?: string[] };
+    assert.equal(payload.role, "approver");
+    assert.equal(payload.permissions?.includes("approvals:decide"), true);
+    const coverage = await entraHandle("/api/v1/reports/coverage?tenant=ten_lab", cookie);
+    assert.equal(coverage.status, 200);
+  } finally {
+    if (previous.auth === undefined) delete process.env.USBC_AUTH; else process.env.USBC_AUTH = previous.auth;
+    if (previous.stage === undefined) delete process.env.USBC_STAGE; else process.env.USBC_STAGE = previous.stage;
+    if (previous.tenant === undefined) delete process.env.ENTRA_TENANT_ID; else process.env.ENTRA_TENANT_ID = previous.tenant;
+  }
+});
+
+test("scoped roles deny targets outside site or group scope", () => {
+  assert.equal(scopeAllows({ kind: "tenant", siteIds: [], groupIds: [] }, { endpointId: "ep_lab_win" }), true);
+  assert.equal(scopeAllows({ kind: "site", siteIds: ["ep_lab_win"], groupIds: [] }, { endpointId: "ep_lab_linux" }), false);
+  assert.equal(scopeAllows({ kind: "group", siteIds: [], groupIds: ["group-a"] }, { groupIds: ["group-b"] }), false);
+  const store = memoryDemo();
+  store.insertMembership({ id: "mem_scope", tenantId: "ten_lab", memberId: "user:scoped", role: "operator" });
+  const service = new Service(store);
+  service.saveRoleAssignment("ten_lab", { memberId: "user:scoped", role: "operator", scope: { kind: "site", siteIds: ["ep_lab_win"], groupIds: [] } }, admin);
+  const scoped = { ...operator, memberId: "user:scoped" };
+  assert.throws(() => service.requirePermission("ten_lab", scoped, "endpoints:manage", service.scopeTargetForEndpoint("ten_lab", "ep_lab_linux")), /site or group/);
+  assert.equal(service.requirePermission("ten_lab", scoped, "endpoints:manage", service.scopeTargetForEndpoint("ten_lab", "ep_lab_win")).role, "operator");
+});
+
+test("webhook resolution pins a public address and rejects rebound private answers", async () => {
+  const resolved = await resolvePublicWebhook("https://hooks.example/portcrest", async () => [{ address: "8.8.8.8" }]);
+  assert.equal(resolved.address, "8.8.8.8");
+  await assert.rejects(() => resolvePublicWebhook("https://hooks.example/portcrest", async () => [{ address: "127.0.0.1" }]), /blocked/);
+});
+
+test("policy snapshot writes retry when a version id already exists", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const policy = store.getPolicy("pol_lab")!;
+  store.putRecord({
+    id: versionRecordId("ten_lab", "pol_lab", 2),
+    tenantId: "ten_lab",
+    kind: "policy-version",
+    json: { id: "collision", tenantId: "ten_lab", policyId: "pol_lab", version: 2, actor: "other", changeSummary: "collision", createdAt: "", snapshot: policy },
+  });
+  const saved = service.savePolicy("ten_lab", "pol_lab", { name: "Office baseline" }, admin);
+  assert.equal(saved.version >= 3, true);
+  assert.equal(service.listPolicyVersions("ten_lab", "pol_lab").some((row) => row.version === saved.version), true);
+});
+
+test("audit reads and onboarding AD preview require the matching permission", async () => {
+  const previous = { auth: process.env.USBC_AUTH, stage: process.env.USBC_STAGE, tenant: process.env.ENTRA_TENANT_ID };
+  process.env.USBC_AUTH = "entra";
+  process.env.USBC_STAGE = "preview";
+  process.env.ENTRA_TENANT_ID = "11111111-2222-4333-8444-555555555555";
+  try {
+    const { storeFor } = await import("../src/store.js");
+    const store = await storeFor("preview");
+    store.insertMembership({ id: "mem_l7_req", tenantId: "ten_lab", memberId: "oid-l7-req", role: "requester" });
+    store.insertMembership({ id: "mem_l7_view", tenantId: "ten_lab", memberId: "oid-l7-view", role: "viewer" });
+    const requester = entraCookie("oid-l7-req", "requester");
+    const scans = await entraHandle("/api/v1/scans?tenant=ten_lab", requester);
+    assert.equal(scans.status, 403);
+    const viewerCookie = entraCookie("oid-l7-view", "viewer");
+    const allowed = await entraHandle("/api/v1/scans?tenant=ten_lab", viewerCookie);
+    assert.equal(allowed.status, 200);
+    const ad = await entraHandle("/api/v1/onboarding/ad", viewerCookie, {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ tenantId: "ten_lab", url: "ldaps://ad.example", baseDn: "DC=example,DC=com" }),
+    });
+    assert.equal(ad.status, 403);
+  } finally {
+    if (previous.auth === undefined) delete process.env.USBC_AUTH; else process.env.USBC_AUTH = previous.auth;
+    if (previous.stage === undefined) delete process.env.USBC_STAGE; else process.env.USBC_STAGE = previous.stage;
+    if (previous.tenant === undefined) delete process.env.ENTRA_TENANT_ID; else process.env.ENTRA_TENANT_ID = previous.tenant;
+  }
+});
+
+test("notification secrets can be cleared explicitly", () => {
+  assert.equal(keepSecret("", "keep-me", true), "");
+  const store = memoryDemo();
+  const service = new Service(store);
+  const saved = service.saveNotifyChannel("ten_lab", { name: "SOC", kind: "webhook", url: "https://hooks.example/x", secret: "abc", smtpPass: "pw", enabled: false }, admin);
+  const cleared = service.saveNotifyChannel("ten_lab", { id: saved.id, name: "SOC", kind: "webhook", clearSigningSecret: true, clearSmtpPassword: true, enabled: false }, admin);
+  assert.equal(cleared.secretSet, false);
+  assert.equal(cleared.smtpPassSet, false);
 });
 
 test("public channel view never echoes the raw webhook URL", () => {
