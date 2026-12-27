@@ -59,7 +59,7 @@ func Effects(doc policy.Document, grants []policy.Grant, devices []Observed, now
 			decision = policy.ApplyGrant(policy.EvaluateWith(doc, policy.Device{
 				VendorID: device.VendorID, ProductID: device.ProductID, Serial: device.Serial, Class: device.Class,
 				Name: device.Name, Encrypted: device.Encrypted, Baseline: device.Baseline,
-			}, policy.CompoundContext{User: person, Endpoint: computer}), grants, policy.Device{
+			}, policy.CompoundContext{User: person, Endpoint: computer, Groups: computer.GroupIDs}), grants, policy.Device{
 				VendorID: device.VendorID, ProductID: device.ProductID, Serial: device.Serial, Class: device.Class, Baseline: device.Baseline,
 			}, now)
 		}
@@ -115,7 +115,7 @@ func storageDecision(doc policy.Document, grants []policy.Grant, device Observed
 				storage.Reason = compound.Reason
 			}
 		}
-		decisions = append(decisions, policy.ConstrainStorage(doc, storage, observed, person, computer.Compliance))
+		decisions = append(decisions, policy.ConstrainStorageWith(doc, storage, observed, person, computer.Compliance, computer))
 	}
 	chosen := policy.CombineStorage(decisions)
 	return policy.DecisionFromStorage(doc, chosen), chosen.Scan

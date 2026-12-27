@@ -10,8 +10,22 @@ test("policy wizard exposes the four guided steps", () => {
   assert.equal(POLICY_WIZARD_STEPS.length, 4);
   assert.equal(wizardStepTitle(1), "Name and default action");
   assert.equal(wizardStepTitle(3), "AV scan and DLP");
+  assert.equal(wizardStepTitle(4), "Assign endpoints and save");
   assert.equal(clampWizardStep(0), 1);
   assert.equal(clampWizardStep(9), 4);
+});
+
+test("assign endpoints hides revoked computers", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const target = store.getEndpoint("ep_lab_win")!;
+  target.revokedAt = new Date().toISOString();
+  store.updateEndpoint(target);
+  const rows = service.endpoints("ten_lab");
+  assert.equal(rows.find((row) => row.id === "ep_lab_win")?.revoked, true);
+  const assignable = rows.filter((row) => !row.revoked).map((row) => row.id);
+  assert.equal(assignable.includes("ep_lab_win"), false);
+  assert.equal(assignable.includes("ep_lab_linux"), true);
 });
 
 test("one-click allow and block update a device rule and an endpoint policy", () => {

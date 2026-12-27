@@ -153,6 +153,7 @@ type Document struct {
 	Inspect        InspectSettings   `json:"inspect,omitempty"`
 	Compound       CompoundPolicy    `json:"compound,omitempty"`
 	Forensics      ForensicsSettings `json:"forensics,omitempty"`
+	DynamicRules   []DynamicRule     `json:"dynamicRules,omitempty"`
 }
 
 type InspectSettings struct {
@@ -199,6 +200,16 @@ func Evaluate(doc Document, input Device) Decision {
 
 func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 	device := normDevice(input)
+	dynCtx := DynamicContext{Hostname: ctx.Endpoint.Hostname, GroupIDs: ctx.Groups, IPAddresses: ctx.Endpoint.IPAddresses, Tags: ctx.Endpoint.Tags}
+	if ctx.User != nil {
+		dynCtx.User = firstText(ctx.User.UPN, ctx.User.Name)
+		if len(ctx.User.GroupIDs) > 0 {
+			dynCtx.GroupIDs = ctx.User.GroupIDs
+		}
+	}
+	if decision, ok := EvaluateDynamicRules(doc.DynamicRules, device, dynCtx); ok {
+		return withRemovable(doc.Removable, device, decision)
+	}
 	removable := doc.Removable
 	var best int
 	var matched []struct {

@@ -65,7 +65,7 @@ export function executiveSummary(input: {
     const stamp = event.recordedAt.slice(0, 10);
     if (byDay.has(stamp)) byDay.set(stamp, (byDay.get(stamp) || 0) + 1);
   }
-  const users = count(blocked.map((event) => event.actor || "unknown"));
+  const users = count(blocked.map((event) => peopleKey(event.actor)));
   const endpoints = count(blocked.map((event) => input.endpointNames?.get(event.endpointId || "") || event.endpointId || "unknown"));
   const reviews = { open: 0, closed: 0, certified: 0, revoked: 0, pending: 0 };
   for (const campaign of input.reviews) {
@@ -92,6 +92,12 @@ export function executiveSummary(input: {
     topEndpoints: endpoints.slice(0, 10),
     reviews,
   };
+}
+
+function peopleKey(actor: string): string {
+  const text = (actor || "").trim();
+  if (!text || text.toLowerCase() === "unknown" || text.toLowerCase() === "unresolved user" || text.toLowerCase() === "no signed-in user") return "Unresolved user";
+  return text;
 }
 
 function inWindow(at: string, from: number, to: number): boolean {

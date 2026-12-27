@@ -78,6 +78,8 @@ body {
   .button.copper:hover, button.copper:hover { background: #c45b3b; }
   .button.small, button.small { padding: 0.3rem 0.55rem; font-size: 0.8125rem; }
   .button:disabled, button:disabled { cursor: not-allowed; background: #1A1E27; color: #9CA3AF; border-color: #222732; }
+  .table-scroll { overflow: auto; max-height: min(420px, 70vh); min-width: 0; }
+  .table-scroll thead th { position: sticky; top: 0; background: #13161C; z-index: 1; }
   table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
   th { text-align: left; font-size: 0.75rem; letter-spacing: 0.01em; color: #9CA3AF; font-weight: 600; padding: 0.5rem; border-bottom: 1px solid #222732; }
   td { padding: 0.55rem 0.5rem; border-bottom: 1px solid #222732; vertical-align: top; }

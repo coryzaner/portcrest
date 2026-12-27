@@ -17,7 +17,7 @@ export default async function SettingsPage() {
   const canWebhooks = ctx.access.permissions.includes("webhooks:manage");
   return (
     <div className="stack">
-      <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} pinSet={pin.tenant.pinSet} patchStorage={ctx.service.patchStorageCard()} />
+      <SettingsBoard tenantId={ctx.tenant.id} readOnly={ctx.viewer.role !== "admin" && ctx.viewer.mode === "entra"} sso={sso} pinSet={pin.tenant.pinSet} patchStorage={ctx.service.patchStorageCard()} retentionDays={ctx.service.eventRetention(ctx.tenant.id).days} />
       {canWebhooks ? <NotificationChannels tenantId={ctx.tenant.id} channels={ctx.service.listNotifyChannels(ctx.tenant.id)} deliveries={ctx.service.listNotifyDeliveries(ctx.tenant.id)} /> : null}
     </div>
   );

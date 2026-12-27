@@ -4,6 +4,7 @@ import { InvestigationTypeFilter } from "../../components/ops/type-filter";
 import { consoleLock, loadConsole, ready } from "../lib/context";
 import { INVESTIGATION_TYPES } from "../../src/event-labels";
 import { ServiceError } from "../../src/service";
+import { policyRuleLabel } from "../../src/activity-label";
 
 export default async function InvestigationsPage({ searchParams }: { searchParams: Promise<{ user?: string; device?: string; endpoint?: string; from?: string; to?: string; types?: string | string[]; q?: string; cursor?: string; archived?: string }> }) {
   const ctx = await loadConsole();
@@ -22,7 +23,7 @@ export default async function InvestigationsPage({ searchParams }: { searchParam
   }
   const params = new URLSearchParams({ tenant: ctx.tenant.id, user: query.user || "", device: query.device || "", endpoint: query.endpoint || "", from: query.from || "", to: query.to || "", types: selected.join(","), q: query.q || "", format: "csv" });
   const rows: InvestigationRecord[] = page.events.map((event) => ({
-    hash: event.hash, recordedAt: event.recordedAt, type: event.type, decision: event.decision, actor: event.actor, detail: event.detail, endpointId: event.endpointId || "", grantId: event.grantId || "", deviceName: event.deviceName || "", serial: event.serial || "",
+    hash: event.hash, recordedAt: event.recordedAt, type: event.type, decision: event.decision, actor: event.actor, detail: event.detail, endpointId: event.endpointId || "", grantId: event.grantId || "", deviceName: event.deviceName || "", serial: event.serial || "", vendorId: event.vendorId || "", productId: event.productId || "", policyLabel: policyRuleLabel(event, ctx.service.policies(ctx.tenant.id).policies), repeatCount: event.repeatCount || 1,
   }));
   return (
     <div className="stack">

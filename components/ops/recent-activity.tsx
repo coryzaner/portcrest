@@ -12,6 +12,11 @@ export type ActivityRow = {
   deviceName: string;
   className: string;
   recordedAt: string;
+  vendorId?: string;
+  productId?: string;
+  policyName?: string;
+  ruleName?: string;
+  repeatCount?: number;
 };
 
 function friendlyDetail(detail: string): string {
@@ -68,7 +73,9 @@ export function RecentActivity({ rows }: { rows: ActivityRow[] }) {
                 <div className="row">
                   <Badge variant={row.decision === "block" ? "destructive" : row.decision === "allow" ? "default" : "warning"}>{row.decision || row.type}</Badge>
                   <strong className="text-sm">{row.deviceName || row.type}</strong>
+                  {(row.repeatCount || 1) > 1 ? <Badge variant="secondary">×{row.repeatCount}</Badge> : null}
                 </div>
+                <p className="note">{[row.vendorId, row.productId].filter(Boolean).join(":")} {row.policyName || row.ruleName ? `· ${[row.policyName, row.ruleName].filter(Boolean).join(" · ")}` : ""}</p>
                 <p className="note">{(() => { const detail = friendlyDetail(row.detail); return detail.length > 140 ? `${detail.slice(0, 140)}…` : detail; })()}</p>
               </div>
               <time className="note whitespace-nowrap" dateTime={row.recordedAt} title={localStamp(row.recordedAt)}>{relative(row.recordedAt)}</time>

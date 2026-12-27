@@ -31,7 +31,7 @@ export function effectiveAccess(input: {
   policy: PolicyDocument;
   user: StorageUser | null;
   device: Device;
-  computer: { endpointId: string; hostname: string; compliance?: string; posture?: string[]; patch?: PatchPostureFacts };
+  computer: { endpointId: string; hostname: string; compliance?: string; posture?: string[]; patch?: PatchPostureFacts; ipAddresses?: string[]; tags?: string[] };
   grants?: PostureGrant[];
   now: number;
 }): PostureResult {
@@ -57,8 +57,8 @@ export function effectiveAccess(input: {
   const grantId = storage.reason === "temporary access" ? storage.exceptionId : "";
   const patchFlags = input.computer.patch ? patchPostureFlags(input.computer.patch, { criticalOverdueDays: input.policy.posture?.criticalPatchOverdueDays || 7 }) : [];
   const probe = usbProbe(input.policy, input.device, { ...input.computer, posture: [...(input.computer.posture || []), ...patchFlags] }, input.user);
-  const usbMatched = probe.reason === "usb rule";
-  const constrained = constrainStorage(input.policy, storage, input.device, input.user, input.computer.compliance || "", input.computer.patch);
+  const usbMatched = Boolean(probe.ruleId);
+  const constrained = constrainStorage(input.policy, storage, input.device, input.user, input.computer.compliance || "", input.computer.patch, input.computer);
   trace.push({
     tier: "usb",
     matched: usbMatched && storage.tier !== "deny" && storage.tier !== "nobody" && storage.tier !== "unresolved",
@@ -70,13 +70,13 @@ export function effectiveAccess(input: {
   const encryption = constrained.reason === "encryption required" || constrained.reason === "encryption unknown; write denied";
   trace.push({ tier: "encryption", matched: encryption, id: "", detail: encryption ? constrained.reason : "" });
   const decision = toDecision(input.policy, constrained);
-  const winningRuleId = constrained.reason === "usb rule" ? constrained.exceptionId : "";
+  const winningRuleId = constrained.reason === "usb rule" || constrained.tier === "usb" ? constrained.exceptionId : "";
   const exceptionId = constrained.reason === "temporary access" || constrained.reason === "usb rule" ? "" : storage.tier === "deny" || storage.tier === "exception" ? storage.exceptionId : "";
   return { decision, tier: constrained.tier, winningRuleId, exceptionId, grantId, scan: constrained.scan, trace };
 }
 
-export function constrainStorage(policy: PolicyDocument, storage: StorageDecision, device: Device, user: StorageUser | null, compliance: string, patch?: PatchPostureFacts): StorageDecision {
-  let decision = applyUsb(policy, storage, device);
+export function constrainStorage(policy: PolicyDocument, storage: StorageDecision, device: Device, user: StorageUser | null, compliance: string, patch?: PatchPostureFacts, computer?: { endpointId: string; hostname: string; ipAddresses?: string[]; tags?: string[] }): StorageDecision {
+  let decision = applyUsb(policy, storage, device, computer, user);
   decision = applyRisk(policy.risk, decision, user?.riskLevel || "", compliance);
   decision = applyPatchPosture(policy, decision, patch);
   decision = applyEncryption(policy, decision, device);
@@ -113,19 +113,20 @@ function applyPatchPosture(policy: PolicyDocument, decision: StorageDecision, pa
   return decision;
 }
 
-function usbProbe(policy: PolicyDocument, device: Device, computer?: { endpointId: string; hostname: string; posture?: string[] }, user?: StorageUser | null) {
+function usbProbe(policy: PolicyDocument, device: Device, computer?: { endpointId: string; hostname: string; posture?: string[]; ipAddresses?: string[]; tags?: string[] }, user?: StorageUser | null) {
   return evaluate({
     usb: policy.usb,
     channels: policy.channels,
     removable: { blockExecution: false, readOnly: false, requireEncryption: false, encryptionUnknown: "readOnly" },
     compound: policy.compound,
+    dynamicRules: policy.dynamicRules,
   }, { ...device, class: device.class || "storage", encrypted: true }, { user: user ? { upn: user.upn, sid: user.sid, groupIds: user.groupIds } : undefined, endpoint: computer });
 }
 
-function applyUsb(policy: PolicyDocument, decision: StorageDecision, device: Device): StorageDecision {
+function applyUsb(policy: PolicyDocument, decision: StorageDecision, device: Device, computer?: { endpointId: string; hostname: string; posture?: string[]; ipAddresses?: string[]; tags?: string[] }, user?: StorageUser | null): StorageDecision {
   if (decision.tier === "deny" || decision.tier === "nobody" || decision.tier === "unresolved") return decision;
-  const usb = usbProbe(policy, device);
-  if (usb.reason !== "usb rule") return decision;
+  const usb = usbProbe(policy, device, computer, user);
+  if (!usb.ruleId) return decision;
   if (usb.action === "block") {
     return { access: "block", tier: "usb", reason: "usb rule", exceptionId: usb.ruleId, scan: "skip" };
   }

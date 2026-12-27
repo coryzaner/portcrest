@@ -24,8 +24,9 @@ export function resetChainCache(store?: Store): void {
 }
 
 export function verifyTenantChain(store: Store, tenantId: string, batchSize = 1000): VerifyResult {
-  let prev = GENESIS;
-  let lastSeq = 0;
+  const checkpoint = store.getChainCheckpoint(tenantId);
+  let prev = checkpoint?.lastHash || GENESIS;
+  let lastSeq = checkpoint?.lastSeq || 0;
   let checked = 0;
   for (;;) {
     const batch = store.eventsAfter(tenantId, lastSeq, batchSize);

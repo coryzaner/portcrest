@@ -93,6 +93,8 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		if len(bundle.EndpointGroupIDs) > 0 {
 			state.EndpointGroupIDs = append([]string{}, bundle.EndpointGroupIDs...)
 		}
+		state.EndpointIPAddresses = append([]string{}, bundle.EndpointContext.IPAddresses...)
+		state.EndpointTags = append([]string{}, bundle.EndpointContext.Tags...)
 		if state.SigningKey == "" {
 			state.SigningKey = base64.StdEncoding.EncodeToString(bundle.SigningKey)
 		}
@@ -126,7 +128,11 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 		}
 	}
 	now := time.Now().UTC()
-	computer := policy.AccessComputer{EndpointID: state.EndpointID, Hostname: host, Compliance: compliance, GroupIDs: state.EndpointGroupIDs}
+	ips := state.EndpointIPAddresses
+	if len(ips) == 0 {
+		ips = platform.LocalAddresses()
+	}
+	computer := policy.AccessComputer{EndpointID: state.EndpointID, Hostname: host, Compliance: compliance, GroupIDs: state.EndpointGroupIDs, IPAddresses: ips, Tags: state.EndpointTags}
 	spool := OpenSpool(dir)
 	var events []client.Event
 	combined := append(platform.EventsOnChange(platform.EventsFrom(doc, grants, devices, now, subjects, computer)), extra...)
@@ -145,6 +151,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 			ClientEventID: id,
 			ObservedAt:    now.Format(time.RFC3339),
 			Type:          event.Type, Decision: event.Decision, RuleID: event.RuleID, Detail: event.Detail, Device: event.Device,
+			PolicyID:      state.AppliedPolicyID, PolicyName: policyName, RuleName: event.Detail,
 		})
 	}
 	// Inventory and usage are snapshots. The next check-in sends them again, so only the audit events are spooled.

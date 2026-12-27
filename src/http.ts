@@ -402,7 +402,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     enforceMutationPermission(service, tenantId, actor, url.pathname, scopeTargetFromBody(service, tenantId, body));
   }
   if (url.pathname === "/api/v1/onboarding/ad") requirePermission(service, tenantId, actor, "endpoints:manage");
-  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin"].includes(url.pathname)) {
+  if (["/api/v1/tenants", "/api/v1/setup/dismiss", "/api/v1/tenants/settings", "/api/v1/tokens", "/api/v1/tokens/revoke", "/api/v1/directory/sync", "/api/v1/reviews/start", "/api/v1/siem/retry", "/api/v1/siem/test", "/api/v1/siem/destinations", "/api/v1/siem/destinations/delete", "/api/v1/insights/revoke", "/api/v1/insights/review", "/api/v1/insights/anomaly", "/api/v1/purview/sync", "/api/v1/purview/labels/custom", "/api/v1/purview/labels/custom/delete", "/api/v1/onboarding/device", "/api/v1/onboarding/users", "/api/v1/connectors/ad", "/api/v1/settings/oidc", "/api/v1/settings/saml", "/api/v1/settings/oidc/test", "/api/v1/settings/scim/token", "/api/v1/settings/scim/revoke", "/api/v1/reports/push-agent", "/api/v1/settings/pin", "/api/v1/endpoints/pin", "/api/v1/settings/retention", "/api/v1/events/prune"].includes(url.pathname)) {
     requireRole(viewer, "admin", access);
   }
   if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver", access);
@@ -445,6 +445,25 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     case "/api/v1/policies/template": {
       const policy = service.applyTemplate(tenantId, String(body.policyId || service.baselinePolicy(tenantId).id), String(body.templateId || ""), actor);
       return done(request, `/policy?applied=${encodeURIComponent(String(body.templateId || ""))}`, { policy });
+    }
+    case "/api/v1/policies/add-device": {
+      const added = service.addDeviceToPolicy(tenantId, String(body.policyId || ""), {
+        vendorId: String(body.vendorId || ""),
+        productId: String(body.productId || ""),
+        serial: String(body.serial || ""),
+        className: String(body.className || ""),
+        name: String(body.name || ""),
+        action: String(body.action || "allow"),
+      }, actor);
+      return done(request, "/devices?added=1", { policy: added.policy, already: added.already });
+    }
+    case "/api/v1/settings/retention": {
+      requireRole(viewer, "admin", access);
+      return json(service.saveEventRetention(tenantId, Number(body.days || body.eventRetentionDays || 90), actor));
+    }
+    case "/api/v1/events/prune": {
+      requireRole(viewer, "admin", access);
+      return json(service.pruneEvents(tenantId, actor));
     }
     case "/api/v1/policies/rules": {
       const policyId = String(body.policyId || service.baselinePolicy(tenantId).id);
@@ -498,14 +517,20 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
         policyId: String(body.policyId || ""),
         endpointId: String(body.endpointId || ""),
         at: String(body.at || ""),
-        user: { upn: String((body.user as { upn?: string } | undefined)?.upn || body.upn || ""), sid: String((body.user as { sid?: string } | undefined)?.sid || body.sid || "") },
         device: {
           vendorId: String((body.device as { vendorId?: string } | undefined)?.vendorId || body.vendorId || ""),
           productId: String((body.device as { productId?: string } | undefined)?.productId || body.productId || ""),
           serial: String((body.device as { serial?: string } | undefined)?.serial || body.serial || ""),
           class: String((body.device as { class?: string } | undefined)?.class || body.className || "storage"),
+          name: String((body.device as { name?: string } | undefined)?.name || body.deviceName || ""),
           encrypted: (body.device as { encrypted?: boolean | null } | undefined)?.encrypted,
         },
+        hostname: String(body.hostname || ""),
+        ipAddress: String(body.ipAddress || body.ip || ""),
+        tags: Array.isArray(body.tags) ? body.tags.map((item) => String(item)) : undefined,
+        os: String(body.os || ""),
+        domain: String(body.domain || ""),
+        user: { upn: String((body.user as { upn?: string } | undefined)?.upn || body.upn || ""), sid: String((body.user as { sid?: string } | undefined)?.sid || body.sid || ""), groupIds: Array.isArray((body.user as { groupIds?: unknown } | undefined)?.groupIds) ? ((body.user as { groupIds: unknown[] }).groupIds).map((item) => String(item)) : undefined },
       }, actor);
       return json(result);
     }
@@ -897,6 +922,10 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       userSid: String(body.userSid || ""),
       userUpn: String(body.userUpn || ""),
       groupIds: Array.isArray(body.groupIds) ? body.groupIds.map((item) => String(item)) : undefined,
+      ipAddresses: Array.isArray(body.ipAddresses) ? body.ipAddresses.map((item) => String(item)) : undefined,
+      clientIp: options.clientIp || "",
+      domain: String(body.domain || ""),
+      tags: Array.isArray(body.tags) ? body.tags.map((item) => String(item)) : undefined,
     }));
   }
   if (url.pathname === "/api/v1/agent/access" && request.method === "POST") {

@@ -80,7 +80,7 @@ export default async function HomePage() {
         <article className="card stack">
           <div className="spread"><h2>Recent activity</h2><Link href="/reports">Open the log</Link></div>
           {home.recent.length === 0 ? <p className="note">Nothing has been recorded yet.</p> : (
-            <RecentActivity rows={home.recent.map((event) => ({ hash: event.hash, type: event.type, decision: event.decision, detail: event.detail, deviceName: event.deviceName, className: event.class, recordedAt: event.recordedAt }))} />
+            <RecentActivity rows={home.recent.map((event) => ({ hash: event.hash, type: event.type, decision: event.decision, detail: event.detail, deviceName: event.deviceName, className: event.class, recordedAt: event.recordedAt, vendorId: event.vendorId, productId: event.productId, policyName: event.policyName, ruleName: event.ruleName, repeatCount: event.repeatCount }))} />
           )}
         </article>
       </section>

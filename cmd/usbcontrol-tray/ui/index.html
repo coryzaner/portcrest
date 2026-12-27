@@ -21,7 +21,8 @@
       --pending: #e5b84b;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI Variable", "Segoe UI", sans-serif; overflow: hidden; }
+    html, body { margin: 0; height: 100%; width: 100%; max-width: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI Variable", "Segoe UI", sans-serif; overflow: hidden; }
+    body { padding: 0; }
     button, input, select, textarea { font: inherit; color: inherit; }
     .app { display: grid; grid-template-columns: 248px 1fr; height: 100%; min-width: 0; }
     aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; padding: 18px 14px; }
@@ -52,6 +53,11 @@
     .banner { display: none; margin: 0 22px 10px; padding: 8px 12px; border-radius: 8px; background: var(--amber-bg); color: #fbbf24; border: 1px solid #92400e; }
     .banner.show { display: block; }
     .page { display: none; padding: 0 22px 22px; overflow: auto; min-width: 0; flex: 1; }
+    .scroll-pane { max-height: min(52vh, 420px); overflow-y: auto; overflow-x: auto; min-width: 0; }
+    .confirm { display: none; }
+    .confirm.show, .request-form.hide { display: block; }
+    .request-form.hide { display: none; }
+    .device-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
     .page.active { display: block; }
     .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-width: 0; }
@@ -74,7 +80,15 @@
     .feedback { min-height: 20px; margin-top: 10px; color: var(--gold); }
     .muted { color: var(--muted); }
     @media (max-width: 980px) {
+      .app { grid-template-columns: 200px minmax(0, 1fr); }
       .cards, .split { grid-template-columns: 1fr 1fr; }
+      header, .page { padding-left: 16px; padding-right: 16px; }
+    }
+    @media (max-width: 720px) {
+      .app { grid-template-columns: minmax(0, 1fr); }
+      aside { display: none; }
+      .cards, .split { grid-template-columns: minmax(0, 1fr); }
+      header, .page { padding-left: 14px; padding-right: 14px; }
     }
   </style>
 </head>
@@ -113,6 +127,7 @@
         </div>
         <div class="actions">
           <span class="pill" id="modePill">Connecting…</span>
+          <button class="btn" id="refreshBtn">Refresh</button>
           <button class="btn" id="syncBtn">Sync policy</button>
           <button class="btn" id="exportBtn">Export</button>
         </div>
@@ -129,7 +144,7 @@
         </div>
         <div class="split">
           <div class="card">
-            <div class="k">Attached USB devices</div>
+            <div class="device-head"><div class="k">Attached USB devices</div><button class="btn" id="refreshDevices">Refresh</button></div>
             <table>
               <thead><tr><th>Device</th><th>Class</th><th>IDs</th></tr></thead>
               <tbody id="deviceRows"></tbody>
@@ -138,6 +153,7 @@
           </div>
           <div class="card">
             <div class="k">Request USB access</div>
+            <div class="request-form" id="requestForm">
             <label>Device</label>
             <select id="requestDevice"></select>
             <label>Access</label>
@@ -148,6 +164,17 @@
             <textarea id="requestReason" placeholder="Why this device is needed"></textarea>
             <div style="margin-top:10px"><button class="btn gold" id="submitRequest">Submit request</button></div>
             <div class="feedback" id="requestFeedback"></div>
+            </div>
+            <div class="confirm" id="requestConfirm">
+              <p id="confirmDevice"></p>
+              <p id="confirmAccess"></p>
+              <p id="confirmDuration"></p>
+              <p id="confirmStatus">Pending approval</p>
+              <div class="row" style="display:flex;gap:8px;margin-top:10px">
+                <button class="btn gold" id="requestDone">Done</button>
+                <button class="btn" id="requestAnother">Submit another request</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -158,10 +185,12 @@
           <select id="activityFilter"><option value="all">All decisions</option><option value="blocked">Blocked</option><option value="allowed">Allowed</option></select>
         </div>
         <div class="card">
+          <div class="scroll-pane" id="activityScroll" tabindex="0" role="region" aria-label="Activity log">
           <table>
             <thead><tr><th>Time</th><th>Device</th><th>IDs</th><th>Decision</th><th>Policy / rule</th></tr></thead>
             <tbody id="activityRows"></tbody>
           </table>
+          </div>
           <div class="empty" id="activityEmpty">No USB activity recorded yet on this computer.</div>
         </div>
       </section>
@@ -261,8 +290,27 @@
       if (hours > 0) return hours + "h " + mins + "m " + secs + "s left";
       return mins + "m " + secs + "s left";
     }
+    function isMassStorage(device) {
+      const cls = String(device.class || "").toLowerCase();
+      const name = String(device.name || "").toLowerCase();
+      return cls === "storage" || cls === "volume" || cls === "mass_storage" || cls === "08" || name.includes("thumb") || name.includes("flash") || name.includes("storage");
+    }
+    function deviceTypeLabel(device) {
+      if (isMassStorage(device)) return "USB storage";
+      const cls = String(device.class || "").toLowerCase();
+      if (cls === "bluetooth") return "Bluetooth";
+      if (cls === "keyboard" || cls === "hid" || cls === "mouse") return "Keyboard / pointer";
+      if (cls === "mtp" || cls === "ptp") return "Phone / camera";
+      if (cls === "printer") return "Printer";
+      if (cls === "camera" || cls === "video") return "Camera";
+      if (cls === "audio") return "Audio";
+      return device.class || "USB device";
+    }
+    function sortDevices(devices) {
+      return (devices || []).slice().sort((a, b) => Number(isMassStorage(b)) - Number(isMassStorage(a)));
+    }
     function deviceLabel(device) {
-      return (device.name || "USB device") + (device.serial ? " · " + device.serial : "");
+      return (device.name || "USB device") + " · " + deviceTypeLabel(device) + (device.serial ? " · " + device.serial : "");
     }
     function applyPrefill() {
       if (!pendingPrefill) return;
@@ -277,6 +325,7 @@
       return [device.vendorId, device.productId].filter(Boolean).join(":") || "unknown";
     }
     function fillSelect(select, devices) {
+      const previous = select.value;
       select.replaceChildren();
       if (!devices.length) {
         const opt = document.createElement("option");
@@ -291,6 +340,11 @@
         opt.textContent = deviceLabel(device);
         select.appendChild(opt);
       });
+      if (previous && Number(previous) < devices.length) select.value = previous;
+      else {
+        const storage = devices.findIndex(isMassStorage);
+        select.value = String(storage >= 0 ? storage : 0);
+      }
     }
     function selectedDevice(select) {
       const devices = snapshot.devices || [];
@@ -321,7 +375,8 @@
       $("offlineBanner").textContent = queued > 0 ? ("Offline · " + queued + " queued") : "Offline · showing last known USB snapshot";
       text("kpiPolicy", data.policyVersion ? String(data.policyVersion) : "—");
       text("kpiMode", data.dryRun ? "Dry-Run" : (data.ok ? "Enforcing" : "—"));
-      const devices = data.devices || [];
+      const devices = sortDevices(data.devices || []);
+      snapshot.devices = devices;
       text("kpiDevices", String(devices.length));
       const pending = (data.requests || []).filter(r => (r.status || "pending") === "pending").length;
       const active = (data.grants || []).length;
@@ -330,7 +385,7 @@
       deviceRows.replaceChildren();
       devices.forEach(device => {
         const tr = document.createElement("tr");
-        [device.name || "USB device", device.class || "other", ids(device)].forEach(value => {
+        [device.name || "USB device", deviceTypeLabel(device), ids(device)].forEach(value => {
           const td = document.createElement("td");
           td.textContent = value;
           tr.appendChild(td);
@@ -460,6 +515,22 @@
       $("copyId").textContent = result.ok ? "Copied" : "Copy";
       setTimeout(() => { $("copyId").textContent = "Copy"; }, 1200);
     });
+    async function refreshLive() {
+      const status = await rpc({ op: "status" });
+      window.portcrestUpdate(status);
+    }
+    $("refreshBtn").addEventListener("click", refreshLive);
+    $("refreshDevices").addEventListener("click", refreshLive);
+    $("requestDone").addEventListener("click", () => {
+      $("requestConfirm").classList.remove("show");
+      $("requestForm").classList.remove("hide");
+    });
+    $("requestAnother").addEventListener("click", () => {
+      $("requestConfirm").classList.remove("show");
+      $("requestForm").classList.remove("hide");
+      $("requestReason").value = "";
+      $("requestFeedback").textContent = "";
+    });
     $("syncBtn").addEventListener("click", async () => {
       const result = await rpc({ op: "sync" });
       $("pageSubtitle").textContent = result.detail || result.error || "Policy sync requested.";
@@ -482,7 +553,18 @@
         access: $("requestAccess").value, vendorId: device.vendorId, productId: device.productId,
         serial: device.serial, className: device.class || "storage", name: device.name || "USB device"
       });
-      $("requestFeedback").textContent = result.ok ? (result.detail || "Request submitted.") : (result.error || "The request was refused.");
+      if (!result.ok) {
+        $("requestFeedback").textContent = result.error || "The request was refused.";
+        return;
+      }
+      $("confirmDevice").textContent = "Device: " + deviceLabel(device);
+      $("confirmAccess").textContent = "Access: " + ($("requestAccess").value === "read" ? "Read-Only" : "Read & Write");
+      $("confirmDuration").textContent = "Duration: " + $("requestMinutes").selectedOptions[0].textContent;
+      $("confirmStatus").textContent = "Status: " + (result.detail || "Request submitted.");
+      $("requestForm").classList.add("hide");
+      $("requestConfirm").classList.add("show");
+      $("requestReason").value = "";
+      $("requestFeedback").textContent = "";
     });
     $("applyUnlock").addEventListener("click", async () => {
       const device = selectedDevice($("unlockDevice"));

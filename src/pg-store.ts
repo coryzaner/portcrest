@@ -2,7 +2,7 @@ import { schemaSql, openPgSync, type PgSync } from "./pg-sync.js";
 import { repairSampleLabApprovers, seedDemo } from "./seed.js";
 import { buildEventWhere, eventLimitSql, eventOrderSql, investigateFromQueries, type DeviceEventStat, type EventQuery } from "./event-query.js";
 import type { InvestigationQuery } from "./investigations.js";
-import { RecordConflict, type DeviceRow, type DirectorySnapshot, type Endpoint, type EnrollToken, type Grant, type JsonRecord, type Membership, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
+import { RecordConflict, type ChainCheckpoint, type DeviceRow, type DirectorySnapshot, type Endpoint, type EnrollToken, type EventRollup, type Grant, type JsonRecord, type Membership, type Store, type StoredEvent, type StoredPolicy, type Tenant } from "./store.js";
 
 type Row = { json: unknown };
 
@@ -95,6 +95,61 @@ class PostgresStore implements Store {
   lastEvent(tenantId: string) { return this.one<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1", tenantId); }
   insertEvent(row: StoredEvent) {
     this.db.query("INSERT INTO events (tenant_id, endpoint_id, client_event_id, seq, json) VALUES ($1, $2, $3, $4, $5::jsonb)", [row.tenantId, row.endpointId, row.clientEventId, row.seq, JSON.stringify(row)]);
+  }
+  updateEvent(row: StoredEvent) {
+    this.db.query("UPDATE events SET json = $1::jsonb WHERE tenant_id = $2 AND seq = $3", [JSON.stringify(row), row.tenantId, row.seq]);
+  }
+  recentEndpointEvents(tenantId: string, endpointId: string, limit: number) {
+    return this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 AND endpoint_id = $2 ORDER BY seq DESC LIMIT $3", tenantId, endpointId, limit);
+  }
+  upsertRollup(row: EventRollup) {
+    this.db.query(
+      `INSERT INTO event_rollups_daily (tenant_id, day, endpoint_id, actor, event_type, decision, count)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (tenant_id, day, endpoint_id, actor, event_type, decision)
+       DO UPDATE SET count = event_rollups_daily.count + excluded.count`,
+      [row.tenantId, row.day, row.endpointId, row.actor, row.eventType, row.decision, row.count],
+    );
+  }
+  listRollups(tenantId: string, fromDay = "", toDay = "") {
+    return this.db.query<EventRollup>(
+      `SELECT tenant_id AS "tenantId", day, endpoint_id AS "endpointId", actor, event_type AS "eventType", decision, count
+       FROM event_rollups_daily
+       WHERE tenant_id = $1 AND ($2 = '' OR day >= $2) AND ($3 = '' OR day <= $3)`,
+      [tenantId, fromDay, toDay],
+    ).map((row) => ({ ...row, count: Number(row.count) }));
+  }
+  rollupCount(tenantId: string) {
+    const row = this.db.query<{ n: string | number }>("SELECT COUNT(*)::int AS n FROM event_rollups_daily WHERE tenant_id = $1", [tenantId])[0];
+    return Number(row?.n || 0);
+  }
+  deleteEventsBefore(tenantId: string, beforeIso: string, limit: number) {
+    const rows = this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 ORDER BY seq ASC LIMIT $2", tenantId, Math.max(limit * 4, limit));
+    const doomed: StoredEvent[] = [];
+    for (const row of rows) {
+      if (Date.parse(row.recordedAt) >= Date.parse(beforeIso)) break;
+      doomed.push(row);
+      if (doomed.length >= limit) break;
+    }
+    if (doomed.length === 0) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    const first = this.one<StoredEvent>("SELECT json FROM events WHERE tenant_id = $1 ORDER BY seq ASC LIMIT 1", tenantId);
+    if (!first || doomed[0].seq !== first.seq) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    for (const row of doomed) this.db.query("DELETE FROM events WHERE tenant_id = $1 AND seq = $2", [tenantId, row.seq]);
+    const last = doomed[doomed.length - 1];
+    return { deleted: doomed.length, lastSeq: last.seq, lastHash: last.hash };
+  }
+  getChainCheckpoint(tenantId: string) {
+    return this.db.query<ChainCheckpoint>(
+      `SELECT tenant_id AS "tenantId", last_seq AS "lastSeq", last_hash AS "lastHash", pruned_at AS "prunedAt" FROM event_chain_checkpoints WHERE tenant_id = $1`,
+      [tenantId],
+    )[0];
+  }
+  putChainCheckpoint(row: ChainCheckpoint) {
+    this.db.query(
+      `INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at`,
+      [row.tenantId, row.lastSeq, row.lastHash, row.prunedAt],
+    );
   }
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;

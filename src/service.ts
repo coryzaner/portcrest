@@ -42,7 +42,10 @@ import { groupsForIdentity, resolveIdentity } from "./identity.js";
 import { isSampleDirectory } from "./seed.js";
 import { minutesFromNow, newId, newToken, nowIso, sha256 } from "./ids.js";
 import { adChecklist, devicePreview, entraChecklist, userPreview } from "./onboarding.js";
-import { ASSIGNED_ONLY_GROUP, canonicalId, completePolicy, emptyPolicy, resolvePolicy, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
+import { ASSIGNED_ONLY_GROUP, canonicalId, completePolicy, emptyPolicy, resolvePolicy, resolvePolicyWithReason, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
+import { bumpCoalesce, canCoalesce, clampRetention, coalesceKey, coalesceWindowSec, dayOf, endpointMaxPerMin, peopleLabel, retentionDays, withinWindow } from "./event-scale.js";
+import { parseIp } from "./cidr.js";
+import { resolveNames } from "./activity-label.js";
 import { reportCsv, summarize } from "./reports.js";
 import { peopleWithAccess, planRevocation, reviewClock, type Campaign, type ReviewDraft } from "./review.js";
 import { backoffMs, deliverDestination, deliverSiem, deliveryState, destinationKind, liveSiemTransport, publicDestination, siemEnabled, siemFormat, toSiem, type PublicSiemDestination, type SiemDestination, type SiemJob, type SiemTransport } from "./siem.js";
@@ -221,7 +224,10 @@ export class Service {
         activeEndpoints: fleet.activeEndpoints,
       },
       chain,
-      recent: this.store.recentEvents(tenantId, 24).map(publicEvent),
+      recent: this.store.recentEvents(tenantId, 24).map((event) => {
+        const names = resolveNames(event, this.store.listPolicies(tenantId));
+        return publicEvent({ ...event, policyId: names.policyId, policyName: names.policyName, ruleName: names.ruleName });
+      }),
       operations: this.operationsDashboard(tenantId),
     };
   }
@@ -333,7 +339,11 @@ export class Service {
         expectedPolicyVersion: expected.version,
         expectedPolicyHash: expected.hash,
         expectedPolicyId: expected.policyId,
-        assignedPolicyId: row.assignedPolicyId || expected.policyId,
+        assignedPolicyId: row.assignedPolicyId || "",
+        policySource: expected.source,
+        policyMatch: expected.matched,
+        expectedPolicyName: expected.policyName,
+        ipAddresses: row.ipAddresses || [],
         assignedPolicyVersion: expected.version,
         assignedPolicyHash: expected.hash,
         lastSyncAt: row.lastSyncAt || "",
@@ -671,6 +681,7 @@ export class Service {
   private maintainFleet(tenantId: string) {
     const tenant = this.store.getTenant(tenantId);
     if (!tenant) return;
+    this.maybePrune(tenantId);
     const policy = archivePolicyOf(tenant);
     const now = Date.now();
     const rows = this.store.listEndpoints(tenantId);
@@ -1140,13 +1151,24 @@ export class Service {
       update: this.agentUpdateManifest(endpoint),
       uninstallPinHash: endpoint.uninstallPinHash || this.store.getTenant(endpoint.tenantId)?.uninstallPinHash || "",
       endpointGroupIds: endpoint.groupIds || [],
+      endpointContext: {
+        hostname: endpoint.hostname,
+        ipAddresses: this.endpointFacts(endpoint).ipAddresses,
+        tags: endpoint.tags || [],
+        domain: endpoint.domain || "",
+        os: endpoint.os,
+      },
     };
     return { ...snapshot, ...signCanonical(snapshot) };
   }
 
   ingest(endpoint: Endpoint, events: IncomingEvent[]) {
     this.touch(endpoint);
+    this.ensureRollups(endpoint.tenantId);
     const accepted = [];
+    const windowSec = coalesceWindowSec();
+    const maxPerMin = endpointMaxPerMin();
+    const expected = this.expectedPolicy(endpoint);
     for (const event of events.slice(0, 100)) {
       const clientEventId = clip(event.clientEventId || "", 80);
       const existing = this.store.eventByClient(endpoint.id, clientEventId);
@@ -1154,19 +1176,54 @@ export class Service {
         accepted.push({ clientEventId, seq: existing.seq, hash: existing.hash });
         continue;
       }
+      if (this.endpointBurstExceeded(endpoint, maxPerMin)) {
+        this.noteThrottle(endpoint);
+        accepted.push({ clientEventId, seq: 0, hash: "", throttled: true });
+        continue;
+      }
       const device: Device = event.device || { vendorId: "", productId: "", serial: "", class: "" };
       const eventType = clip(event.type || "device.blocked", 60);
       const detail = clip(sanitizeSensitiveDetail(eventType, event.detail || ""), 4000);
-      const stored = this.audit(endpoint.tenantId, endpoint.id, eventType, clip(event.decision || "", 20), endpoint.hostname, detail, { ruleId: clip(event.ruleId || "", 80) }, {
-        vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128),
-        class: clip(device.class || "", 32).toLowerCase(), name: clip(device.name || "", 120),
-      }, clip(event.observedAt || nowIso(), 40), clientEventId, "agent");
+      const decision = clip(event.decision || "", 20);
+      const observedAt = clip(event.observedAt || nowIso(), 40);
+      const ruleId = clip(event.ruleId || "", 80);
+      const names = resolveNames({
+        policyId: clip(event.policyId || expected.policyId, 80),
+        policyName: clip(event.policyName || expected.policyName, 80),
+        ruleId,
+        ruleName: clip(event.ruleName || "", 80),
+      }, this.store.listPolicies(endpoint.tenantId));
+      const candidate = {
+        tenantId: endpoint.tenantId,
+        endpointId: endpoint.id,
+        type: eventType,
+        decision,
+        vendorId: norm(device.vendorId || ""),
+        productId: norm(device.productId || ""),
+        serial: clip(device.serial || "", 128),
+        deviceName: clip(device.name || "", 120),
+        ruleId,
+        detail,
+      };
+      const coalesced = canCoalesce(eventType) ? this.findCoalesce(endpoint, candidate, windowSec) : undefined;
+      if (coalesced) {
+        const updated = bumpCoalesce(coalesced, observedAt);
+        this.store.updateEvent(updated);
+        this.bumpRollup(updated, 1);
+        accepted.push({ clientEventId, seq: updated.seq, hash: updated.hash, coalesced: true });
+        continue;
+      }
+      const stored = this.audit(endpoint.tenantId, endpoint.id, eventType, decision, endpoint.hostname, detail, { ruleId }, {
+        vendorId: candidate.vendorId, productId: candidate.productId, serial: candidate.serial,
+        class: clip(device.class || "", 32).toLowerCase(), name: candidate.deviceName,
+      }, observedAt, clientEventId, "agent", names);
+      this.bumpRollup(stored, 1);
       if (device.vendorId || device.productId) {
         this.store.upsertDevice({
           id: newId("dev"), tenantId: endpoint.tenantId, endpointId: endpoint.id,
-          vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128),
-          className: clip(device.class || "", 32).toLowerCase(), name: clip(device.name || "", 120),
-          lastDecision: clip(event.decision || "", 20), lastSeenAt: nowIso(),
+          vendorId: candidate.vendorId, productId: candidate.productId, serial: candidate.serial,
+          className: clip(device.class || "", 32).toLowerCase(), name: candidate.deviceName,
+          lastDecision: decision, lastSeenAt: nowIso(),
         });
       }
       accepted.push({ clientEventId, seq: stored.seq, hash: stored.hash });
@@ -1188,11 +1245,17 @@ export class Service {
     return { stored: Math.min(devices.length, 200) };
   }
 
-  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string; consoleUser?: string; userSid?: string; userUpn?: string; groupIds?: string[] }) {
+  heartbeat(endpoint: Endpoint, info: { agentVersion?: string; trayVersion?: string; updateStatus?: string; updateError?: string; entraDeviceId?: string; machineId?: string; adGroups?: string[]; appliedPolicyVersion?: number; appliedPolicyHash?: string; syncGeneration?: number; signatureSha256?: string; signatureVersion?: string; yaraSignatureSha256?: string; yaraSignatureVersion?: string; applyError?: string; consoleUser?: string; userSid?: string; userUpn?: string; groupIds?: string[]; ipAddresses?: string[]; clientIp?: string; domain?: string; tags?: string[] }) {
     if (info.consoleUser) endpoint.consoleUser = clip(info.consoleUser, 180);
     if (info.userSid) endpoint.consoleUserSid = clip(info.userSid, 180);
     if (info.userUpn) endpoint.consoleUserUpn = clip(info.userUpn, 180);
     if (Array.isArray(info.groupIds)) endpoint.consoleGroups = info.groupIds.map((item) => clip(String(item), 180)).filter(Boolean).slice(0, 64);
+    if (Array.isArray(info.ipAddresses)) {
+      endpoint.ipAddresses = info.ipAddresses.map((item) => clip(String(item), 64)).filter((item) => Boolean(parseIp(item))).slice(0, 16);
+    }
+    if (info.clientIp && parseIp(info.clientIp)) endpoint.clientIp = clip(info.clientIp, 64);
+    if (info.domain) endpoint.domain = clip(info.domain, 180);
+    if (Array.isArray(info.tags)) endpoint.tags = info.tags.map((item) => clip(String(item), 64)).filter(Boolean).slice(0, 32);
     endpoint.lastSeenAt = nowIso();
     if (endpoint.restoredAt) endpoint.restoredAt = "";
     if (info.machineId) this.bindMachineId(endpoint, info.machineId);
@@ -1477,12 +1540,13 @@ export class Service {
   }
 
   private expectedPolicy(endpoint: Endpoint) {
-    const policy = this.policyForEndpoint(endpoint.id);
+    const resolved = this.policyResolution(endpoint);
+    const policy = resolved.policy;
     const document = completePolicy(policy?.document || emptyPolicy());
     const version = policy?.version || 1;
     const policyId = policy?.id || "";
     const syncGeneration = endpoint.syncGeneration || 0;
-    return { version, policyId, policyName: policy?.name || "", document, hash: policyFingerprint({ policyId, version, syncGeneration, document }) };
+    return { version, policyId, policyName: policy?.name || "", document, hash: policyFingerprint({ policyId, version, syncGeneration, document }), source: resolved.source, matched: resolved.matched };
   }
 
   private assertNotSelf(actor: Actor, upn: string, sid: string) {
@@ -1510,11 +1574,26 @@ export class Service {
   private policyForEndpoint(endpointId: string): StoredPolicy | undefined {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) return undefined;
-    if (endpoint.assignedPolicyId) {
-      const assigned = this.store.getPolicy(endpoint.assignedPolicyId);
-      if (assigned && assigned.tenantId === endpoint.tenantId && !assigned.archived) return assigned;
-    }
-    return resolvePolicy(this.store.listPolicies(endpoint.tenantId), { groupIds: endpoint.groupIds, intune: endpoint.intune });
+    return this.policyResolution(endpoint).policy;
+  }
+
+  private policyResolution(endpoint: Endpoint) {
+    return resolvePolicyWithReason(this.store.listPolicies(endpoint.tenantId), this.endpointFacts(endpoint), endpoint.assignedPolicyId || "");
+  }
+
+  private endpointFacts(endpoint: Endpoint) {
+    const ips = (endpoint.ipAddresses || []).filter(Boolean);
+    if (ips.length === 0 && endpoint.clientIp && parseIp(endpoint.clientIp)) ips.push(endpoint.clientIp);
+    return {
+      groupIds: endpoint.groupIds || [],
+      intune: endpoint.intune,
+      hostname: endpoint.hostname,
+      os: endpoint.os,
+      osVersion: endpoint.osVersion,
+      domain: endpoint.domain || "",
+      ipAddresses: ips,
+      tags: endpoint.tags || [],
+    };
   }
 
   assignEndpointPolicy(tenantId: string, endpointId: string, policyId: string, actor: Actor) {
@@ -1623,6 +1702,7 @@ export class Service {
       }
     }
     this.maintainFleet(tenantId);
+    this.ensureRollups(tenantId);
     const endpoints = liveEndpoints(this.store.listEndpoints(tenantId));
     const names = new Map(endpoints.map((row) => [row.id, row.hostname]));
     const summary = summarize(this.reportEvents(tenantId, range), endpoints, names);
@@ -1921,7 +2001,7 @@ export class Service {
     this.store.updateEndpoint(endpoint);
   }
 
-  private audit(tenantId: string, endpointId: string, type: string, decision: string, actor: string, detail: string, ids: { ruleId?: string; grantId?: string }, device: { vendorId: string; productId: string; serial: string; class: string; name: string }, observedAt = nowIso(), clientEventId = "", source: "agent" | "server" = "server"): StoredEvent {
+  private audit(tenantId: string, endpointId: string, type: string, decision: string, actor: string, detail: string, ids: { ruleId?: string; grantId?: string }, device: { vendorId: string; productId: string; serial: string; class: string; name: string }, observedAt = nowIso(), clientEventId = "", source: "agent" | "server" = "server", names: { policyId?: string; policyName?: string; ruleName?: string } = {}): StoredEvent {
     const last = this.store.lastEvent(tenantId);
     const body: ChainBody = {
       seq: last ? last.seq + 1 : 1,
@@ -1943,7 +2023,7 @@ export class Service {
       source,
     };
     const sealed = seal(last?.hash || GENESIS, body);
-    const stored = { ...sealed, clientEventId };
+    const stored = { ...sealed, clientEventId, policyId: names.policyId || "", policyName: names.policyName || "", ruleName: names.ruleName || "", repeatCount: 1, lastObservedAt: observedAt };
     this.store.insertEvent(stored);
     if (siemEnabled() || this.enabledDestinations(tenantId).length > 0) {
       this.store.putRecord({
@@ -2004,10 +2084,23 @@ export class Service {
     return policy;
   }
 
-  simulate(tenantId: string, input: { policyId?: string; user?: { upn?: string; sid?: string }; device?: Device; endpointId?: string; at?: string }, actor: Actor) {
+  simulate(tenantId: string, input: { policyId?: string; user?: { upn?: string; sid?: string; groupIds?: string[] }; device?: Device; endpointId?: string; at?: string; hostname?: string; ipAddress?: string; tags?: string[]; os?: string; domain?: string }, actor: Actor) {
     this.requireTenant(tenantId);
     const endpoint = input.endpointId ? this.ownedEndpoint(tenantId, input.endpointId) : this.store.listEndpoints(tenantId)[0];
-    const policy = input.policyId ? this.ownedPolicy(tenantId, input.policyId) : (endpoint ? this.policyForEndpoint(endpoint.id) : this.store.listPolicies(tenantId)[0]);
+    const facts = {
+      groupIds: endpoint?.groupIds || [],
+      intune: endpoint?.intune || "unknown" as const,
+      hostname: input.hostname || endpoint?.hostname || "",
+      os: input.os || endpoint?.os || "",
+      osVersion: endpoint?.osVersion || "",
+      domain: input.domain || endpoint?.domain || "",
+      ipAddresses: input.ipAddress ? [input.ipAddress] : (endpoint ? this.endpointFacts(endpoint).ipAddresses : []),
+      tags: input.tags || endpoint?.tags || [],
+    };
+    const resolved = input.policyId
+      ? { policy: this.ownedPolicy(tenantId, input.policyId), source: "manual" as const, matched: ["selected policy"] }
+      : resolvePolicyWithReason(this.store.listPolicies(tenantId), facts, endpoint?.assignedPolicyId || "");
+    const policy = resolved.policy || (endpoint ? this.policyForEndpoint(endpoint.id) : this.store.listPolicies(tenantId)[0]);
     if (!policy) throw new ServiceError(404, "That policy was not found.");
     const document = completePolicy(policy.document);
     const directory = this.store.getDirectory(tenantId);
@@ -2022,16 +2115,17 @@ export class Service {
       policy: document,
       user: identity
         ? { upn: identity.upn, sid: identity.sid, groupIds: identity.groupIds, riskLevel: identity.riskLevel, objectId: identity.objectId }
-        : { upn: input.user?.upn || "", sid: input.user?.sid || "", groupIds: [], unresolved: true, riskLevel: "unknown" },
+        : { upn: input.user?.upn || "", sid: input.user?.sid || "", groupIds: input.user?.groupIds || [], unresolved: true, riskLevel: "unknown" },
       device,
-      computer: { endpointId: endpoint?.id || "", hostname: endpoint?.hostname || "", compliance: endpoint?.intune || "unknown", patch: endpoint ? this.endpointPatchPosture(endpoint) : undefined, posture: endpoint ? this.endpointPatchPosture(endpoint).flags : [] },
+      computer: { endpointId: endpoint?.id || "", hostname: facts.hostname, compliance: endpoint?.intune || "unknown", patch: endpoint ? this.endpointPatchPosture(endpoint) : undefined, posture: endpoint ? this.endpointPatchPosture(endpoint).flags : [], ipAddresses: facts.ipAddresses, tags: facts.tags },
       grants,
       now: at,
     });
+    const names = resolveNames({ policyId: policy.id, policyName: policy.name, ruleId: result.winningRuleId || result.decision.ruleId, ruleName: "" }, [policy]);
     this.audit(tenantId, endpoint?.id || "", "policy.simulated", result.decision.action, actor.label, result.decision.reason, { ruleId: result.winningRuleId }, {
       vendorId: norm(device.vendorId || ""), productId: norm(device.productId || ""), serial: clip(device.serial || "", 128), class: clip(device.class || "", 32), name: device.name || "",
     });
-    return result;
+    return { ...result, policyId: policy.id, policyName: policy.name, policySource: resolved.source, policyMatch: resolved.matched, ruleName: names.ruleName };
   }
 
   evidencePack(tenantId: string, from = "", to = "") {
@@ -2059,7 +2153,11 @@ export class Service {
         ? this.store.listEndpoints(tenantId).filter((row) => row.revokedAt || row.archivedAt).map((row) => row.id)
         : undefined;
       const page = this.store.investigateEvents(tenantId, { ...query, excludeEndpointIds });
-      return { ...page, events: page.events.map(publicEvent), csv: investigationCsv(page.events) };
+      const policies = this.store.listPolicies(tenantId);
+      return { ...page, events: page.events.map((event) => {
+        const names = resolveNames(event, policies);
+        return publicEvent({ ...event, policyId: names.policyId, policyName: names.policyName, ruleName: names.ruleName });
+      }), csv: investigationCsv(page.events) };
     } catch (error) {
       if (error instanceof DateRangeError) throw new ServiceError(400, error.message);
       throw error;
@@ -2079,7 +2177,7 @@ export class Service {
       range,
       exceptions: policies.flatMap((policy) => policy.document.exceptions || []),
       grants: this.store.listGrants(tenantId).filter((grant) => !grant.endpointId || liveIds.has(grant.endpointId)),
-      events: this.executiveEvents(tenantId, range, now).filter((event) => !event.endpointId || liveIds.has(event.endpointId)),
+      events: this.executiveFromRollups(tenantId, range, now, names, liveIds),
       reviews: this.campaigns(tenantId),
       endpointNames: names,
     }), fleet };
@@ -3955,6 +4053,147 @@ export class Service {
     };
     this.store.putRecord({ id: row.id, tenantId, kind: NOTIFY_DELIVERY_KIND, json: row });
   }
+
+  addDeviceToPolicy(tenantId: string, policyId: string, input: { vendorId?: string; productId?: string; serial?: string; className?: string; name?: string; action?: string }, actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requirePermission(tenantId, actor, "policy:write", this.scopeTargetForPolicy(tenantId, policyId));
+    const policy = this.ownedPolicy(tenantId, policyId);
+    const action = input.action === "block" ? "block" : input.action === "read_only" || input.action === "read" ? "read_only" : "allow";
+    const className = clip(input.className || "", 32).toLowerCase();
+    const vendorId = clip(input.vendorId || "", 8);
+    const productId = clip(input.productId || "", 8);
+    const serial = clip(input.serial || "", 128);
+    const name = clip(input.name || "USB device", 120);
+    const document = completePolicy(policy.document);
+    if ((className === "storage" || className === "volume") && serial) {
+      const access = action === "block" ? "deny" : action === "read_only" ? "read" : "allow";
+      return this.addException(tenantId, policyId, { kind: "device", access, vendorId, productId, serial, reason: `${name} added from USB devices`, owner: actor.label }, actor);
+    }
+    const rule = {
+      id: newId("rule"),
+      action: action === "block" ? "block" as const : "allow" as const,
+      vendorId, productId, serial, class: className, comment: name,
+      readOnly: action === "read_only",
+    };
+    if (document.usb.rules.some((existing) => ruleCovers(existing, rule) && existing.action === rule.action && Boolean(existing.readOnly) === Boolean(rule.readOnly))) {
+      return { policy, already: true };
+    }
+    document.usb.rules = [...document.usb.rules, rule];
+    const saved = this.savePolicy(tenantId, policyId, { document }, actor);
+    return { policy: saved, already: false };
+  }
+
+  eventRetention(tenantId: string) {
+    const tenant = this.requireTenant(tenantId);
+    return { days: retentionDays(tenant.eventRetentionDays), min: 7, max: 3650 };
+  }
+
+  saveEventRetention(tenantId: string, days: number, actor: Actor) {
+    this.assertNotAuditor(actor);
+    if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can change event retention.");
+    const tenant = this.requireTenant(tenantId);
+    tenant.eventRetentionDays = clampRetention(days);
+    this.store.updateTenant(tenant);
+    this.audit(tenantId, "", "settings.retention", "allow", actor.label, `Raw event retention set to ${tenant.eventRetentionDays} days`, {}, deviceBlank());
+    return this.eventRetention(tenantId);
+  }
+
+  private lastPruneAt = new Map<string, number>();
+
+  private maybePrune(tenantId: string) {
+    const last = this.lastPruneAt.get(tenantId) || 0;
+    if (Date.now() - last < 3600_000) return;
+    this.lastPruneAt.set(tenantId, Date.now());
+    try { this.pruneEvents(tenantId); } catch { /* retention is best-effort during reads */ }
+  }
+
+  pruneEvents(tenantId: string, actor?: Actor) {
+    if (actor) {
+      this.assertNotAuditor(actor);
+      if (actor.role && actor.role !== "admin") throw new ServiceError(403, "Only an administrator can prune events.");
+    }
+    this.requireTenant(tenantId);
+    this.ensureRollups(tenantId);
+    const days = this.eventRetention(tenantId).days;
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+    let deleted = 0;
+    for (let i = 0; i < 20; i++) {
+      const batch = this.store.deleteEventsBefore(tenantId, cutoff, 200);
+      if (batch.deleted === 0) break;
+      deleted += batch.deleted;
+      this.store.putChainCheckpoint({ tenantId, lastSeq: batch.lastSeq, lastHash: batch.lastHash, prunedAt: nowIso() });
+    }
+    resetChainCache(this.store);
+    return { deleted, retentionDays: days };
+  }
+
+  private findCoalesce(endpoint: Endpoint, candidate: { tenantId: string; endpointId: string; type: string; decision: string; vendorId: string; productId: string; serial: string; deviceName: string; ruleId: string; detail: string }, windowSec: number) {
+    const key = coalesceKey(candidate);
+    const now = Date.now();
+    return this.store.recentEndpointEvents(endpoint.tenantId, endpoint.id, 40).find((event) => canCoalesce(event.type) && coalesceKey(event) === key && withinWindow(event, now, windowSec));
+  }
+
+  private endpointBurstExceeded(endpoint: Endpoint, maxPerMin: number): boolean {
+    const cutoff = Date.now() - 60_000;
+    const recent = this.store.recentEndpointEvents(endpoint.tenantId, endpoint.id, maxPerMin + 5);
+    return recent.filter((event) => Date.parse(event.recordedAt) >= cutoff).length >= maxPerMin;
+  }
+
+  private noteThrottle(endpoint: Endpoint) {
+    const cutoff = Date.now() - 60_000;
+    const already = this.store.recentEndpointEvents(endpoint.tenantId, endpoint.id, 20).some((event) => event.type === "agent.events.throttled" && Date.parse(event.recordedAt) >= cutoff);
+    if (already) return;
+    const stored = this.audit(endpoint.tenantId, endpoint.id, "agent.events.throttled", "audit", endpoint.hostname, "Event ingest was throttled for this computer.", {}, deviceBlank());
+    this.bumpRollup(stored, 1);
+  }
+
+  private bumpRollup(event: StoredEvent, count: number) {
+    this.store.upsertRollup({
+      tenantId: event.tenantId,
+      day: dayOf(event.recordedAt),
+      endpointId: event.endpointId || "",
+      actor: event.actor || "",
+      eventType: event.type,
+      decision: event.decision || "",
+      count,
+    });
+  }
+
+  private ensureRollups(tenantId: string) {
+    if (this.store.rollupCount(tenantId) > 0) return;
+    for (const event of this.store.listEvents(tenantId)) this.bumpRollup(event, Math.max(1, event.repeatCount || 1));
+  }
+
+  private executiveFromRollups(tenantId: string, range: string, now: number, names: Map<string, string>, liveIds: Set<string>) {
+    this.ensureRollups(tenantId);
+    const days = range === "24h" ? 1 : range === "7d" ? 7 : range === "90d" ? 90 : 30;
+    const fromDay = new Date(now - (days - 1) * 86400000).toISOString().slice(0, 10);
+    const toDay = new Date(now).toISOString().slice(0, 10);
+    const rollups = this.store.listRollups(tenantId, fromDay, toDay);
+    if (rollups.length === 0) {
+      return this.executiveEvents(tenantId, range, now).filter((event) => !event.endpointId || liveIds.has(event.endpointId)).map((event) => ({
+        ...event,
+        actor: peopleLabel(event.actor, names.get(event.endpointId || "") || ""),
+      }));
+    }
+    const events: { type: string; decision: string; actor: string; endpointId?: string; recordedAt: string; serial?: string }[] = [];
+    for (const row of rollups) {
+      if (row.endpointId && !liveIds.has(row.endpointId) && row.endpointId !== "") continue;
+      const blocked = row.eventType === "device.blocked" || (row.decision === "block" && row.eventType.startsWith("device."));
+      if (!blocked) continue;
+      const hostname = names.get(row.endpointId) || "";
+      for (let i = 0; i < row.count; i++) {
+        events.push({
+          type: row.eventType,
+          decision: row.decision,
+          actor: peopleLabel(row.actor, hostname),
+          endpointId: row.endpointId,
+          recordedAt: `${row.day}T00:00:00.000Z`,
+        });
+      }
+    }
+    return events;
+  }
 }
 
 const unlockFailures = new Map<string, number[]>();
@@ -4033,6 +4272,8 @@ export function publicEvent(event: StoredEvent) {
     type: event.type, decision: event.decision, ruleId: event.ruleId, detail: event.detail, actor: event.actor,
     vendorId: event.vendorId, productId: event.productId, serial: event.serial, class: event.class,
     deviceName: event.deviceName, grantId: event.grantId, source: event.source, prevHash: event.prevHash, hash: event.hash,
+    policyId: event.policyId || "", policyName: event.policyName || "", ruleName: event.ruleName || "",
+    repeatCount: event.repeatCount || 1, lastObservedAt: event.lastObservedAt || event.observedAt,
   };
 }
 
@@ -4047,6 +4288,9 @@ export type IncomingEvent = {
   type?: string;
   decision?: string;
   ruleId?: string;
+  ruleName?: string;
+  policyId?: string;
+  policyName?: string;
   detail?: string;
   device?: Device;
 };

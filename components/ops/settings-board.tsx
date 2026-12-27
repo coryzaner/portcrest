@@ -12,7 +12,8 @@ type SsoView = {
   scim: { baseUrl: string; tokens: { id: string; createdAt: string; lastUsedAt: string; revokedAt: string; active: boolean }[] };
 };
 
-export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false, patchStorage }: { tenantId: string; readOnly: boolean; sso: SsoView; pinSet?: boolean; patchStorage?: { backend: string; label: string; configured: boolean; cdn: string; health: string } }) {
+export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false, patchStorage, retentionDays = 90 }: { tenantId: string; readOnly: boolean; sso: SsoView; pinSet?: boolean; patchStorage?: { backend: string; label: string; configured: boolean; cdn: string; health: string }; retentionDays?: number }) {
+  const [retention, setRetention] = useState(retentionDays);
   const router = useRouter();
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
@@ -136,6 +137,24 @@ export function SettingsBoard({ tenantId, readOnly, sso, pinSet = false, patchSt
           <label className="field">New PIN<input name="pin" type="password" minLength={6} maxLength={64} disabled={readOnly} autoComplete="new-password" /></label>
           <div><Button type="submit" disabled={readOnly}>Save uninstall PIN</Button></div>
         </form>
+      </section>
+
+      <section className="card stack">
+        <h2>Raw event retention</h2>
+        <p className="note">Daily rollups stay after raw events are pruned. Choose 7 to 3650 days.</p>
+        <label className="field">Keep raw events (days)
+          <input type="number" min={7} max={3650} value={retention} disabled={readOnly} onChange={(event) => setRetention(Number(event.target.value))} />
+        </label>
+        <div className="row">
+          <Button type="button" disabled={readOnly} onClick={async () => {
+            const result = await post("/api/v1/settings/retention", { days: retention });
+            if (result) setOk("Retention saved.");
+          }}>Save retention</Button>
+          <Button type="button" variant="outline" disabled={readOnly} onClick={async () => {
+            const result = await post("/api/v1/events/prune", {});
+            if (result) setOk("Old raw events were pruned.");
+          }}>Prune now</Button>
+        </div>
       </section>
 
       <section className="card stack">

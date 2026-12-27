@@ -74,7 +74,8 @@ export function reportCsv(summary: ReturnType<typeof summarize>): string {
 function userOf(event: ReportEvent): string {
   if (event.actor.includes("@")) return event.actor;
   const match = (event.detail || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  return match ? match[0] : "unknown";
+  if (match) return match[0];
+  return "Unresolved user";
 }
 
 function cell(value: string): string {
