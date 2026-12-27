@@ -4,8 +4,8 @@ import "testing"
 
 func TestLoadReportsYYMMDisplayVersion(t *testing.T) {
 	product := Load()
-	if product.Version != "2612.11" {
-		t.Fatalf("product version = %q, want 2612.11", product.Version)
+	if product.Version != "2612.12" {
+		t.Fatalf("product version = %q, want 2612.12", product.Version)
 	}
 }
 
@@ -38,20 +38,20 @@ func TestCompareProductVersionOrdersYYMMNNumerically(t *testing.T) {
 }
 
 func TestWindowsVersionUsesFourPartNumericAndShortProductString(t *testing.T) {
-	info, err := WindowsVersion("2612.11")
+	info, err := WindowsVersion("2612.12")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.FileMajor != 2612 || info.FileMinor != 11 || info.FilePatch != 0 || info.FileBuild != 0 {
+	if info.FileMajor != 2612 || info.FileMinor != 12 || info.FilePatch != 0 || info.FileBuild != 0 {
 		t.Fatalf("file version = %#v", info)
 	}
-	if info.ProductMajor != 2612 || info.ProductMinor != 11 || info.ProductPatch != 0 || info.ProductBuild != 0 {
+	if info.ProductMajor != 2612 || info.ProductMinor != 12 || info.ProductPatch != 0 || info.ProductBuild != 0 {
 		t.Fatalf("product numeric version = %#v", info)
 	}
-	if info.FileVersion != "2612.11.0.0" {
+	if info.FileVersion != "2612.12.0.0" {
 		t.Fatalf("FileVersion string = %q", info.FileVersion)
 	}
-	if info.ProductVersion != "2612.11" {
+	if info.ProductVersion != "2612.12" {
 		t.Fatalf("ProductVersion string = %q", info.ProductVersion)
 	}
 }
