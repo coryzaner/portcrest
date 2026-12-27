@@ -32,6 +32,7 @@ export const NAV: NavGroup[] = [
   { id: "admin", label: "Admin", items: [
     { href: "/connectors", label: "Connectors", icon: Plug, badge: "dead" },
     { href: "/settings", label: "Settings", icon: Settings },
+    { href: "/users", label: "Users", icon: Users },
     { href: "/access-control", label: "Access / Roles", icon: ShieldCheck },
     { href: "/executive", label: "Executive Summary", icon: ChartLine },
     { href: "/reports", label: "Compliance & Reports", icon: FileChartColumn },
@@ -43,7 +44,7 @@ export function visibleNav(role: string): NavGroup[] {
   if (role === "manager") return [{ id: "operate", label: "Operate", items: NAV[0].items.filter((item) => item.href === "/approvals" || item.href === "/my-access") }];
   if (role === "requester") return [{ id: "operate", label: "Operate", items: NAV[0].items.filter((item) => item.href === "/my-access") }];
   if (role !== "admin") {
-    return NAV.map((group) => ({ ...group, items: group.items.filter((item) => item.href !== "/access-control") }));
+    return NAV.map((group) => ({ ...group, items: group.items.filter((item) => item.href !== "/access-control" && item.href !== "/users") }));
   }
   return NAV;
 }

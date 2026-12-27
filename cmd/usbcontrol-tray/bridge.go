@@ -29,6 +29,7 @@ type trayRPCRequest struct {
 	Name      string `json:"name"`
 	Code      string `json:"code"`
 	GrantID   string `json:"grantId"`
+	PIN       string `json:"pin"`
 }
 
 type trayRPCResponse struct {
@@ -95,6 +96,18 @@ func handleTrayRPC(raw string) trayRPCResponse {
 			return trayRPCResponse{Response: ipc.Response{OK: false, Error: err.Error()}}
 		}
 		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: "Exported to " + path}, ExportPath: path}
+	case "restart-service":
+		result := restartServiceFromTray(req.PIN)
+		if !result.OK {
+			return trayRPCResponse{Response: ipc.Response{OK: false, Error: result.Error, Detail: result.Detail}}
+		}
+		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: result.Detail}}
+	case "restart-app":
+		result := restartAppFromTray()
+		if !result.OK {
+			return trayRPCResponse{Response: ipc.Response{OK: false, Error: result.Error}}
+		}
+		return trayRPCResponse{Response: ipc.Response{OK: true, Detail: result.Detail}}
 	case "bundle":
 		path, err := exportSupportBundle()
 		if err != nil {

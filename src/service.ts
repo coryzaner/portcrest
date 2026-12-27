@@ -65,6 +65,7 @@ import { gpoStartupScript, intuneDetectionScript, intuneInstallScript, safeGatew
 import { applyPatch, bearerToken, groupFromBody, scimResourceTypes, scimSchemas, scimList, serviceProviderConfig, userFromBody, type ScimGroup, type ScimUser } from "./scim.js";
 import { discoverOidc, emptyOidc, emptySaml, hashScimToken, mintScimToken, normalizeRoleMaps, publicOidc, publicSaml, publicScimToken, type OidcConfig, type SamlConfig, type ScimTokenRecord } from "./sso.js";
 import { DateRangeError } from "./date-range.js";
+import { listConsoleUsers as collectConsoleUsers, type ConsoleUser } from "./users.js";
 import { emptyStateCounts, endpointState, endpointStateLabel } from "./endpoint-state.js";
 import {
   PATCH_EXEC_KIND, PATCH_INVENTORY_KIND, PATCH_JOB_KIND, PATCH_PACKAGE_KIND, PATCH_RESULT_KIND, PATCH_SETTINGS_KIND,
@@ -887,7 +888,8 @@ export class Service {
     this.requirePermission(tenantId, actor, "approvals:decide", this.scopeTargetForEndpoint(tenantId, grant.endpointId));
     this.assertNotAuditor(actor);
     const route = grant.approvalRoute || "security";
-    if (route === "manager") {
+    const admin = this.actorIsAdmin(tenantId, actor);
+    if (route === "manager" && !admin) {
       this.rejectSelfApproval(tenantId, grant, actor);
       if (!this.isManager(actor, grant)) throw new ServiceError(403, "Only this person's manager can approve this request.");
       if (grant.approvalPolicy === "manager-then-security") {
@@ -899,7 +901,7 @@ export class Service {
         return publicGrant(grant);
       }
     } else {
-      this.assertNotSelf(actor, grant.subjectUpn || "", grant.subjectSid || "");
+      if (route !== "manager") this.assertNotSelf(actor, grant.subjectUpn || "", grant.subjectSid || "");
       this.rejectSelfApproval(tenantId, grant, actor);
       await this.assertApprover(tenantId, grant.endpointId, actor, stage);
     }
@@ -918,7 +920,7 @@ export class Service {
     this.requirePermission(tenantId, actor, "approvals:decide", this.scopeTargetForEndpoint(tenantId, grant.endpointId));
     this.assertNotAuditor(actor);
     this.rejectSelfApproval(tenantId, grant, actor);
-    if ((grant.approvalRoute || "security") === "manager") {
+    if ((grant.approvalRoute || "security") === "manager" && !this.actorIsAdmin(tenantId, actor)) {
       if (!this.isManager(actor, grant)) throw new ServiceError(403, "Only this person's manager can deny this request.");
     } else {
       await this.assertApprover(tenantId, grant.endpointId, actor, stage);
@@ -964,6 +966,33 @@ export class Service {
     this.assertStorageGrant(grant);
     this.store.insertGrant(grant);
     return this.activate(grant, minutes, actor.label);
+  }
+
+  async revokeGrant(tenantId: string, grantId: string, actor: Actor, reason = "") {
+    const grant = this.ownedGrant(tenantId, grantId);
+    this.expireGrants(tenantId);
+    const current = this.store.getGrant(grant.id) || grant;
+    if (current.status !== "approved" || !current.expiresAt || Date.parse(current.expiresAt) <= Date.now()) {
+      throw new ServiceError(400, "That temporary access is not active.");
+    }
+    this.requirePermission(tenantId, actor, "approvals:decide", this.scopeTargetForEndpoint(tenantId, current.endpointId));
+    this.assertNotAuditor(actor);
+    await this.assertApprover(tenantId, current.endpointId, actor, actor.stage);
+    current.status = "expired";
+    current.expiryAudited = true;
+    current.code = "";
+    current.expiresAt = nowIso();
+    current.decisionComment = clip(reason, 300);
+    this.store.updateGrant(current);
+    const endpoint = this.store.getEndpoint(current.endpointId);
+    if (endpoint) {
+      endpoint.syncGeneration = (endpoint.syncGeneration || 0) + 1;
+      endpoint.syncRequestedAt = nowIso();
+      this.store.updateEndpoint(endpoint);
+    }
+    this.audit(tenantId, current.endpointId, "jit.ended", "block", actor.label, clip(reason, 300) || "Temporary access revoked", { grantId: current.id }, grantDevice(current));
+    this.emitNotify(tenantId, "exception.ended", "Temporary access ended early", { grantId: current.id });
+    return publicGrant(current);
   }
 
   events(tenantId: string) {
@@ -1562,7 +1591,14 @@ export class Service {
     }
   }
 
+  private actorIsAdmin(tenantId: string, actor: Actor): boolean {
+    if (actor.role === "admin") return true;
+    const access = this.accessFor(tenantId, actor);
+    return access.bootstrapAdmin || access.role === "admin";
+  }
+
   private async assertApprover(tenantId: string, endpointId: string, actor: Actor, stage: "preview" | "production") {
+    if (this.actorIsAdmin(tenantId, actor)) return;
     const policy = this.policyForEndpoint(endpointId);
     const groupId = policy?.document.jit.approverGroupId || "";
     if (!groupId) throw new ServiceError(403, "Set an approvers group before temporary access can be approved.");
@@ -3911,6 +3947,32 @@ export class Service {
     return saved;
   }
 
+  listConsoleUsers(tenantId: string, actor: Actor) {
+    this.requirePermission(tenantId, actor, "rbac:manage");
+    return {
+      users: collectConsoleUsers(this.store, tenantId),
+      roles: ["viewer", "approver", "operator", "admin"],
+      localAuth: false,
+    };
+  }
+
+  saveConsoleUserRole(tenantId: string, input: Record<string, unknown>, actor: Actor): ConsoleUser {
+    const saved = this.saveRoleAssignment(tenantId, input, actor);
+    const users = collectConsoleUsers(this.store, tenantId);
+    return users.find((row) => row.memberId === saved.memberId) || {
+      memberId: saved.memberId,
+      name: saved.email || saved.memberId,
+      email: saved.email,
+      upn: saved.email,
+      source: "Console",
+      role: saved.role,
+      canApprove: saved.role === "admin" || saved.role === "approver" || saved.role === "operator",
+      status: "active",
+      createdAt: saved.createdAt,
+      lastSeenAt: saved.updatedAt,
+    };
+  }
+
   listRoleAssignments(tenantId: string) {
     this.requireTenant(tenantId);
     const assignments = listAssignments(this.store, tenantId).map(publicAssignment);
@@ -3929,6 +3991,11 @@ export class Service {
     if (!memberId) throw new ServiceError(400, "Choose a person to assign.");
     if (!isBuiltinRole(role)) throw new ServiceError(400, "Choose viewer, approver, operator, or admin.");
     const existing = getAssignment(this.store, tenantId, memberId);
+    const membership = this.store.membership(tenantId, memberId);
+    const currentlyAdmin = existing?.role === "admin" || membership?.role === "admin";
+    if (currentlyAdmin && role !== "admin" && this.tenantAdminCount(tenantId, memberId) === 0) {
+      throw new ServiceError(400, "Keep at least one administrator for this organization.");
+    }
     const now = nowIso();
     const row: RoleAssignment = {
       id: existing?.id || assignmentId(tenantId, memberId),
@@ -3942,7 +4009,6 @@ export class Service {
       updatedAt: now,
     };
     this.store.putRecord({ id: row.id, tenantId, kind: ROLE_ASSIGNMENT_KIND, json: row });
-    const membership = this.store.membership(tenantId, memberId);
     const mapped = membershipRoleFor(row.role);
     if (membership) this.store.insertMembership({ ...membership, role: mapped });
     else this.store.insertMembership({ id: newId("mem"), tenantId, memberId, role: mapped });

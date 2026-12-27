@@ -53,6 +53,8 @@ const (
 	idRebootNow         = 1007
 	idSnooze1h          = 1008
 	idSnooze4h          = 1009
+	idRestartService    = 1010
+	idRestartApp        = 1011
 )
 
 var (
@@ -159,6 +161,10 @@ func initMainUIThreadSTA() {
 
 func runTray() {
 	runtime.LockOSThread()
+	if wantsRestartService() {
+		runRestartServiceHelper()
+		return
+	}
 	applyLaunchPrefill()
 	if !acquireTrayMutex() {
 		if wantsRequestException() {
@@ -414,6 +420,18 @@ func wndproc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 			_, _ = ipc.Call("", ipc.Request{Op: "reboot-snooze", Hours: 1})
 		case idSnooze4h:
 			_, _ = ipc.Call("", ipc.Request{Op: "reboot-snooze", Hours: 4})
+		case idRestartService:
+			result := restartServiceFromTray("")
+			if result.Error != "" {
+				banner(result.Error)
+			} else {
+				banner(result.Detail)
+			}
+		case idRestartApp:
+			result := restartAppFromTray()
+			if result.Error != "" {
+				banner(result.Error)
+			}
 		case idExit:
 			hideTrayToBackground()
 		}
@@ -444,6 +462,9 @@ func showMenu() {
 	appendMenu(menu, mfString, idRequest, "Request USB access")
 	appendMenu(menu, mfString, idUnlock, "Enter offline unlock code")
 	appendMenu(menu, mfString, idSync, "Sync policy now")
+	appendMenu(menu, mfSeparator, 0, "")
+	appendMenu(menu, mfString, idRestartService, "Restart Service")
+	appendMenu(menu, mfString, idRestartApp, "Restart App")
 	if latestView().RebootRequired {
 		appendMenu(menu, mfSeparator, 0, "")
 		appendMenu(menu, mfString, idRebootNow, "Restart now")

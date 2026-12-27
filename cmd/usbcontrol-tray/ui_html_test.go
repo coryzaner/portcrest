@@ -24,6 +24,12 @@ func TestTrayHTMLFitsWebView2NavigateToString(t *testing.T) {
 	if !strings.Contains(html, "window.chrome.webview.postMessage") {
 		t.Fatal("tray HTML must talk to the host with chrome.webview.postMessage")
 	}
+	if !strings.Contains(html, "Restart Service") || !strings.Contains(html, `op: "restart-service"`) {
+		t.Fatal("tray HTML must offer Restart Service")
+	}
+	if !strings.Contains(html, "Restart App") || !strings.Contains(html, `op: "restart-app"`) {
+		t.Fatal("tray HTML must offer Restart App")
+	}
 	if !strings.Contains(html, "background: var(--bg)") && !strings.Contains(html, "--bg: #0b0e14") {
 		t.Fatal("tray HTML should paint the dark PortCrest background")
 	}

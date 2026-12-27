@@ -238,6 +238,17 @@
             <div class="feedback" id="bundleFeedback"></div>
           </div>
         </div>
+        <div class="card" style="margin-top:12px">
+          <div class="k">Restart</div>
+          <p class="muted">Restart Service bounces the PortCrest Windows agent and starts it again. Windows asks for administrator approval when this window is not elevated. Restart App relaunches this tray window. Enforcement is not disabled.</p>
+          <label>Uninstall PIN (only if one is set)</label>
+          <input id="restartPin" type="password" autocomplete="off" placeholder="Leave blank if no PIN is set">
+          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+            <button class="btn gold" id="restartService">Restart Service</button>
+            <button class="btn" id="restartApp">Restart App</button>
+          </div>
+          <div class="feedback" id="restartFeedback"></div>
+        </div>
       </section>
 
       <section class="page" id="page-policy">
@@ -544,6 +555,18 @@
     $("exportBundle").addEventListener("click", async () => {
       const result = await rpc({ op: "bundle" });
       $("bundleFeedback").textContent = result.detail || result.error || "Support bundle export finished.";
+    });
+    $("restartService").addEventListener("click", async () => {
+      $("restartFeedback").textContent = "Restarting service…";
+      const result = await rpc({ op: "restart-service", pin: $("restartPin").value });
+      $("restartFeedback").textContent = result.ok ? (result.detail || "PortCrest service restarted.") : (result.error || "The service restart failed.");
+      const status = await rpc({ op: "status" });
+      window.portcrestUpdate(status);
+    });
+    $("restartApp").addEventListener("click", async () => {
+      $("restartFeedback").textContent = "Restarting application…";
+      const result = await rpc({ op: "restart-app" });
+      $("restartFeedback").textContent = result.ok ? (result.detail || "PortCrest application restarting.") : (result.error || "The application restart failed.");
     });
     $("requestDevice").addEventListener("change", () => { pendingPrefill = null; });
     $("submitRequest").addEventListener("click", async () => {

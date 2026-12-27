@@ -70,7 +70,7 @@ test("manager routing, self-approval, and single-use callback", async () => {
   assert.equal(notice.teams.attachments[0].content.type, "AdaptiveCard");
   assert.ok(Array.isArray(notice.slack.blocks));
   await assert.rejects(() => service.approve("ten_northwind", grant.id, 30, { ...actor, email: "finance@example.com", memberId: "usr_finance" }, "production"), /own request/);
-  await assert.rejects(() => service.approve("ten_northwind", grant.id, 30, { ...actor, email: "other@example.com", memberId: "usr_other" }, "production"), /manager/);
+  await assert.rejects(() => service.approve("ten_northwind", grant.id, 30, { ...actor, email: "other@example.com", memberId: "usr_other", role: "approver" }, "production"), /manager/);
   const token = "usbc_appr_test_token";
   const stored = store.getGrant(grant.id);
   assert.ok(stored);
