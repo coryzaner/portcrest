@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 type Trace = { tier: string; matched: boolean; id: string; detail: string };
-type Result = { decision: { action: string; readOnly: boolean; reason: string }; tier: string; winningRuleId: string; exceptionId: string; grantId: string; trace: Trace[] };
+type Result = { decision: { action: string; readOnly: boolean; reason: string }; tier: string; winningRuleId: string; exceptionId: string; grantId: string; trace: Trace[]; policyId?: string; policyName?: string; policySource?: string; policyMatch?: string[]; ruleName?: string };
 
 export function Simulator({ tenantId, policies, users, endpoints, devices, policyId }: {
   tenantId: string;
@@ -21,6 +21,11 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
   const [productId, setProductId] = useState("");
   const [serial, setSerial] = useState("");
   const [kind, setKind] = useState("storage");
+  const [hostname, setHostname] = useState("");
+  const [ipAddress, setIpAddress] = useState("");
+  const [tags, setTags] = useState("");
+  const [deviceName, setDeviceName] = useState("");
+  const [groupIds, setGroupIds] = useState("");
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
   const picked = devices[Number(deviceIndex)] ;
@@ -32,7 +37,7 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
       const response = await fetch("/api/v1/policy/simulate", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ tenantId, policyId: policy, endpointId, user: { upn }, device }),
+        body: JSON.stringify({ tenantId, policyId: policy, endpointId, user: { upn, groupIds: groupIds.split(",").map((item) => item.trim()).filter(Boolean) }, device: { ...device, name: deviceName || (device as { name?: string }).name }, hostname, ipAddress, tags: tags.split(",").map((item) => item.trim()).filter(Boolean) }),
       });
       const payload = await response.json() as Result & { error?: string };
       if (!response.ok) { setError(payload.error || "Could not simulate."); return; }
@@ -55,6 +60,13 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
           </select>
         </label>
       </div>
+      <div className="fields">
+        <label className="field">Hostname<input value={hostname} onChange={(event) => setHostname(event.target.value)} placeholder="ENG-LAPTOP-01" /></label>
+        <label className="field">IP address<input value={ipAddress} onChange={(event) => setIpAddress(event.target.value)} placeholder="192.168.68.10" /></label>
+        <label className="field">Tags<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="office, lab" /></label>
+        <label className="field">Device name<input value={deviceName} onChange={(event) => setDeviceName(event.target.value)} placeholder="Kingston DataTraveler" /></label>
+        <label className="field">User groups<input value={groupIds} onChange={(event) => setGroupIds(event.target.value)} placeholder="group id, group id" /></label>
+      </div>
       {deviceIndex === "custom" ? (
         <div className="fields">
           <label className="field">Vendor<input value={vendorId} onChange={(event) => setVendorId(event.target.value)} placeholder="1a2b" /></label>
@@ -69,6 +81,7 @@ export function Simulator({ tenantId, policies, users, endpoints, devices, polic
       {result ? (
         <div className="stack">
           <p><strong>{result.decision.action}</strong> · {result.decision.reason}{result.decision.readOnly ? " · read-only" : ""}</p>
+          <p className="note">Policy {result.policyName || result.policyId || "none"} ({result.policySource || "selected"}{(result.policyMatch || []).length ? ` · ${(result.policyMatch || []).join(", ")}` : ""}). Winning rule {result.ruleName || result.winningRuleId || "none"}.</p>
           <p className="note">Tier {result.tier}. Winning rule {result.winningRuleId || "none"}. Exception {result.exceptionId || "none"}. Grant {result.grantId || "none"}.</p>
           <table>
             <thead><tr><th>Tier</th><th>Matched</th><th>Id</th><th>Detail</th></tr></thead>

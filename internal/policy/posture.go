@@ -6,7 +6,11 @@ import "strings"
 // Encryption runs last so a temporary grant cannot bypass requireEncryption.
 // Only a device exception with EncryptionExempt skips that check.
 func ConstrainStorage(doc Document, decision StorageDecision, device Device, user AccessUser, compliance string) StorageDecision {
-	decision = applyUSB(doc, decision, device)
+	return ConstrainStorageWith(doc, decision, device, user, compliance, AccessComputer{})
+}
+
+func ConstrainStorageWith(doc Document, decision StorageDecision, device Device, user AccessUser, compliance string, computer AccessComputer) StorageDecision {
+	decision = applyUSBWith(doc, decision, device, user, computer)
 	decision = applyRisk(doc.Risk, decision, user.RiskLevel, compliance)
 	decision = applyEncryption(doc, decision, device)
 	if doc.Removable.ReadOnly && decision.Access == LevelWrite {
@@ -38,11 +42,15 @@ func DecisionFromStorage(doc Document, chosen StorageDecision) Decision {
 }
 
 func applyUSB(doc Document, decision StorageDecision, device Device) StorageDecision {
+	return applyUSBWith(doc, decision, device, AccessUser{}, AccessComputer{})
+}
+
+func applyUSBWith(doc Document, decision StorageDecision, device Device, user AccessUser, computer AccessComputer) StorageDecision {
 	if decision.Tier == "deny" || decision.Tier == "nobody" || decision.Tier == "unresolved" {
 		return decision
 	}
-	usb := usbProbe(doc, device)
-	if usb.Reason != "usb rule" {
+	usb := usbProbeWith(doc, device, user, computer)
+	if usb.RuleID == "" {
 		return decision
 	}
 	if usb.Action == Block {
@@ -66,6 +74,10 @@ func applyUSB(doc Document, decision StorageDecision, device Device) StorageDeci
 }
 
 func usbProbe(doc Document, device Device) Decision {
+	return usbProbeWith(doc, device, AccessUser{}, AccessComputer{})
+}
+
+func usbProbeWith(doc Document, device Device, user AccessUser, computer AccessComputer) Decision {
 	probe := doc
 	probe.Removable = Removable{}
 	on := true
@@ -73,7 +85,8 @@ func usbProbe(doc Document, device Device) Decision {
 	if strings.TrimSpace(device.Class) == "" {
 		device.Class = "storage"
 	}
-	return Evaluate(probe, device)
+	person := user
+	return EvaluateWith(probe, device, CompoundContext{User: &person, Endpoint: computer, Groups: computer.GroupIDs})
 }
 
 func applyRisk(risk RiskPolicy, decision StorageDecision, riskLevel, compliance string) StorageDecision {

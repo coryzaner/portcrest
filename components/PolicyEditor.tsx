@@ -4,7 +4,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PRECEDENCE } from "../src/access";
 import { ruleInputError } from "../src/policy";
-import type { AccessException, ExceptionAccess, ExceptionKind, PolicyDocument, StorageAccess } from "../src/types";
+import type { AccessException, DynamicRule, DynamicTarget, ExceptionAccess, ExceptionKind, PolicyDocument, StorageAccess } from "../src/types";
+import { globPatternError } from "../src/glob";
+import { cidrError } from "../src/cidr";
 
 type Group = { id: string; name: string; source?: string };
 type Person = { upn: string; sid: string; name: string };
@@ -288,6 +290,8 @@ export function PolicyEditor({ tenantId, policyId, name, priority, document, gro
           ))}
         </div>
       ) : null}
+      <DynamicTargetEditor target={doc.dynamicTarget} groups={groups} onChange={(dynamicTarget) => patch({ ...doc, dynamicTarget })} />
+      <DynamicRulesEditor rules={doc.dynamicRules || []} onChange={(dynamicRules) => patch({ ...doc, dynamicRules })} onError={setError} />
       <section className="card stack">
         <h3>Peripheral rules</h3>
         <p className="note">A serial match beats a vendor and product match, which beats a device class. Block beats record, which beats allow. Read-only applies to storage.</p>
@@ -431,6 +435,138 @@ function PeripheralRule({ onAdd }: { onAdd: (rule: PolicyDocument["usb"]["rules"
       <label className="check"><input type="checkbox" checked={readOnly} onChange={(event) => setReadOnly(event.target.checked)} /> Read-only</label>
       <div className="field" style={{ alignSelf: "end" }}><button className="button ghost" type="button" onClick={() => onAdd({ id: "", action, vendorId, productId, serial, class: kind, comment: "", match, readOnly })}>Add rule</button></div>
     </div>
+  );
+}
+
+const DEVICE_TYPES = [
+  ["any", "Any device"],
+  ["mass_storage", "USB storage"],
+  ["bluetooth", "Bluetooth"],
+  ["hid", "Keyboard / pointer"],
+  ["audio", "Audio"],
+  ["video", "Camera"],
+  ["network", "Network"],
+  ["mtp_ptp", "Phone / camera"],
+  ["printer", "Printer"],
+  ["smartcard", "Smart card"],
+  ["hub", "Hub"],
+] as const;
+
+function splitList(value: string): string[] {
+  return value.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function DynamicTargetEditor({ target, groups, onChange }: { target?: DynamicTarget; groups: Group[]; onChange: (target: DynamicTarget) => void }) {
+  const current: DynamicTarget = target || { enabled: false, matchMode: "all", hostnamePatterns: [], ipCidrs: [], osPatterns: [], domainPatterns: [], tags: [], groupIds: [] };
+  const cidrProblem = current.ipCidrs.map(cidrError).find(Boolean);
+  const patternProblem = [...current.hostnamePatterns, ...current.osPatterns, ...current.domainPatterns].map(globPatternError).find(Boolean);
+  return (
+    <section className="card stack">
+      <h3>Dynamic computer targeting</h3>
+      <p className="note">Optional. Existing group and Intune targeting still apply. Manual assignment on a computer stays highest precedence.</p>
+      <label className="check"><input type="checkbox" checked={current.enabled} onChange={(event) => onChange({ ...current, enabled: event.target.checked })} /> Match computers automatically</label>
+      <label className="field">Match mode
+        <select value={current.matchMode} onChange={(event) => onChange({ ...current, matchMode: event.target.value === "any" ? "any" : "all" })}>
+          <option value="all">All filled criteria</option>
+          <option value="any">Any filled criterion</option>
+        </select>
+      </label>
+      <div className="fields">
+        <label className="field">Hostname patterns<input value={current.hostnamePatterns.join(", ")} onChange={(event) => onChange({ ...current, hostnamePatterns: splitList(event.target.value) })} placeholder="ENG-*, LAB-*" /></label>
+        <label className="field">IP addresses or CIDRs<input value={current.ipCidrs.join(", ")} onChange={(event) => onChange({ ...current, ipCidrs: splitList(event.target.value) })} placeholder="192.168.68.0/24" /></label>
+        <label className="field">OS patterns<input value={current.osPatterns.join(", ")} onChange={(event) => onChange({ ...current, osPatterns: splitList(event.target.value) })} placeholder="Windows*" /></label>
+        <label className="field">Domain patterns<input value={current.domainPatterns.join(", ")} onChange={(event) => onChange({ ...current, domainPatterns: splitList(event.target.value) })} placeholder="corp.example" /></label>
+        <label className="field">Tags<input value={current.tags.join(", ")} onChange={(event) => onChange({ ...current, tags: splitList(event.target.value) })} placeholder="office, lab" /></label>
+      </div>
+      {groups.length ? (
+        <div className="checks">
+          {groups.map((group) => (
+            <label className="check" key={`dyn-${group.id}`}>
+              <input type="checkbox" checked={current.groupIds.includes(group.id)} onChange={(event) => {
+                const groupIds = event.target.checked ? [...current.groupIds, group.id] : current.groupIds.filter((id) => id !== group.id);
+                onChange({ ...current, groupIds });
+              }} />
+              {group.name}
+            </label>
+          ))}
+        </div>
+      ) : null}
+      {cidrProblem || patternProblem ? <p className="error">{cidrProblem || patternProblem}</p> : null}
+    </section>
+  );
+}
+
+function DynamicRulesEditor({ rules, onChange, onError }: { rules: DynamicRule[]; onChange: (rules: DynamicRule[]) => void; onError: (message: string) => void }) {
+  const [name, setName] = useState("Mass storage");
+  const [action, setAction] = useState<DynamicRule["action"]>("block");
+  const [deviceType, setDeviceType] = useState<DynamicRule["deviceType"]>("mass_storage");
+  const [namePattern, setNamePattern] = useState("");
+  const [ipCidrs, setIpCidrs] = useState("");
+  const [hostnamePatterns, setHostnamePatterns] = useState("");
+  return (
+    <section className="card stack">
+      <h3>Dynamic device and context rules</h3>
+      <p className="note">Explicit block wins. Use wildcards * and ? only. CIDRs are IPv4 or IPv6.</p>
+      {rules.length === 0 ? <p className="note">No dynamic rules yet.</p> : (
+        <table>
+          <thead><tr><th>Name</th><th>Action</th><th>Device</th><th>Priority</th><th></th></tr></thead>
+          <tbody>
+            {rules.map((rule) => (
+              <tr key={rule.id}>
+                <td>{rule.name}{rule.enabled ? "" : " · off"}</td>
+                <td>{rule.action}</td>
+                <td>{rule.deviceType}</td>
+                <td>{rule.priority}</td>
+                <td><button className="button ghost small" type="button" onClick={() => onChange(rules.filter((item) => item.id !== rule.id))}>Remove</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="fields">
+        <label className="field">Rule name<input value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <label className="field">Action
+          <select value={action} onChange={(event) => setAction(event.target.value === "allow" || event.target.value === "read_only" ? event.target.value : "block")}>
+            <option value="allow">Allow</option>
+            <option value="read_only">Read-Only</option>
+            <option value="block">Block</option>
+          </select>
+        </label>
+        <label className="field">Device type
+          <select value={deviceType} onChange={(event) => setDeviceType(event.target.value as DynamicRule["deviceType"])}>
+            {DEVICE_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="field">Name pattern<input value={namePattern} onChange={(event) => setNamePattern(event.target.value)} placeholder="Kingston*" /></label>
+        <label className="field">Hostname patterns<input value={hostnamePatterns} onChange={(event) => setHostnamePatterns(event.target.value)} placeholder="ENG-*" /></label>
+        <label className="field">IP CIDRs<input value={ipCidrs} onChange={(event) => setIpCidrs(event.target.value)} placeholder="192.168.68.0/24" /></label>
+      </div>
+      <div><button className="button ghost" type="button" onClick={() => {
+        if (namePattern && globPatternError(namePattern)) { onError(globPatternError(namePattern) || ""); return; }
+        for (const cidr of splitList(ipCidrs)) {
+          const problem = cidrError(cidr);
+          if (problem) { onError(problem); return; }
+        }
+        onChange([...rules, {
+          id: `dyn_${Date.now().toString(36)}`,
+          name: name || "Dynamic rule",
+          priority: 100,
+          action,
+          enabled: true,
+          deviceType,
+          namePattern,
+          vendorPattern: "",
+          productPattern: "",
+          serialPattern: "",
+          userPatterns: [],
+          groupIds: [],
+          hostnamePatterns: splitList(hostnamePatterns),
+          ipCidrs: splitList(ipCidrs),
+          tags: [],
+        }]);
+        onError("");
+      }}>Add dynamic rule</button></div>
+    </section>
   );
 }
 

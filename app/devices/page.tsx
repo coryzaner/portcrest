@@ -6,6 +6,8 @@ import { actionLabel } from "../lib/text";
 import { pageOf } from "../../src/paging";
 import { completePolicy, ruleCovers } from "../../src/policy";
 import { serialLabel, usbFriendlyName, usbIdPair } from "../../src/usb-ids";
+import { RefreshButton } from "../../components/ops/refresh-button";
+import { AddToPolicy } from "../../components/ops/add-to-policy";
 
 export default async function DevicesPage({ searchParams }: { searchParams: Promise<{ q?: string; cursor?: string }> }) {
   const ctx = await loadConsole();
@@ -19,11 +21,15 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   const approved = document.usb.rules;
   const driveExceptions = document.exceptions.filter((item) => item.kind === "device");
   const readOnly = ctx.viewer.role === "auditor" || ctx.viewer.role === "requester";
+  const policies = ctx.service.policies(ctx.tenant.id).policies.filter((policy) => !policy.archived).map((policy) => ({ id: policy.id, name: policy.name }));
   return (
     <div className="stack">
-      <div>
-        <h1>USB devices</h1>
-        <p className="lede">Devices the agents have seen. Temporary storage access is granted from one panel, defaults to read-only for 30 minutes, and requires a reason. Peripherals use Allow or Block.</p>
+      <div className="spread">
+        <div>
+          <h1>USB devices</h1>
+          <p className="lede">Devices the agents have seen. Temporary storage access is granted from one panel, defaults to read-only for 30 minutes, and requires a reason. Peripherals use Allow or Block.</p>
+        </div>
+        <RefreshButton />
       </div>
       {rows.length === 0 ? (
         <div className="empty">
@@ -52,6 +58,7 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                   <td>
                     <div className="row">
                       <QuickActions tenantId={ctx.tenant.id} readOnly={readOnly} kind="device" device={{ vendorId: row.vendorId, productId: row.productId, serial: row.serial, className: row.className, name: row.name }} />
+                      <AddToPolicy tenantId={ctx.tenant.id} policies={policies} readOnly={readOnly || !ctx.access.permissions.includes("policy:write")} device={{ vendorId: row.vendorId, productId: row.productId, serial: row.serial, className: row.className, name: row.name }} />
                       {driveExceptions.some((item) => sameDrive(item, row)) ? (
                         <Link href="/policy">Drive exception</Link>
                       ) : approved.some((rule) => ruleCovers(rule, { vendorId: row.vendorId, productId: row.productId, serial: row.serial, class: row.className })) ? (

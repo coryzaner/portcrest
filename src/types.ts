@@ -165,6 +165,35 @@ export type InspectSettings = {
   trustedPublishers: string[];
 };
 
+export type DynamicTarget = {
+  enabled: boolean;
+  matchMode: "all" | "any";
+  hostnamePatterns: string[];
+  ipCidrs: string[];
+  osPatterns: string[];
+  domainPatterns: string[];
+  tags: string[];
+  groupIds: string[];
+};
+
+export type DynamicRule = {
+  id: string;
+  name: string;
+  priority: number;
+  action: "allow" | "read_only" | "block";
+  enabled: boolean;
+  deviceType: "mass_storage" | "bluetooth" | "hid" | "audio" | "video" | "network" | "mtp_ptp" | "printer" | "smartcard" | "hub" | "any";
+  namePattern: string;
+  vendorPattern: string;
+  productPattern: string;
+  serialPattern: string;
+  userPatterns: string[];
+  groupIds: string[];
+  hostnamePatterns: string[];
+  ipCidrs: string[];
+  tags: string[];
+};
+
 export type PolicyDocument = {
   usb: { defaultAction: Action; rules: USBRule[] };
   removable: { blockExecution: boolean; readOnly: boolean; requireEncryption: boolean; encryptionUnknown: "readOnly" | "block"; unencryptedAction?: "block" | "readOnly" };
@@ -187,6 +216,8 @@ export type PolicyDocument = {
   scanExceptions: ScanException[];
   dlp: DlpSettings;
   scope: { kind: ScopeKind; groupIds: string[] };
+  dynamicTarget?: DynamicTarget;
+  dynamicRules?: DynamicRule[];
   jit: { enabled: boolean; maxMinutes: number; approverGroupId: string; approval: ApprovalRoute };
   risk: RiskPolicy;
   posture: PostureSettings;
@@ -216,6 +247,7 @@ export type Decision = {
   readOnly: boolean;
   noExec: boolean;
   reason: string;
+  ruleName?: string;
 };
 
 export type IntuneState = "not_enrolled" | "compliant" | "noncompliant" | "unknown";
@@ -225,6 +257,12 @@ export type ManagementSource = "intune" | "agent";
 export type EndpointFacts = {
   groupIds: string[];
   intune: IntuneState;
+  hostname?: string;
+  os?: string;
+  osVersion?: string;
+  domain?: string;
+  ipAddresses?: string[];
+  tags?: string[];
 };
 
 export type StoredPolicy = {

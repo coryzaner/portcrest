@@ -31,6 +31,7 @@ export type Tenant = {
   uninstallPinHash?: string;
   autoArchiveRevoked?: boolean;
   autoArchiveStaleDays?: number;
+  eventRetentionDays?: number;
 };
 
 export type Endpoint = {
@@ -95,6 +96,11 @@ export type Endpoint = {
   consoleUserSid?: string;
   consoleUserUpn?: string;
   consoleGroups?: string[];
+  ipAddresses?: string[];
+  clientIp?: string;
+  domain?: string;
+  reportedDomain?: string;
+  tags?: string[];
 };
 
 export type Membership = {
@@ -130,7 +136,32 @@ export type DeviceRow = {
   encrypted?: boolean | null;
 };
 
-export type StoredEvent = ChainedEvent & { clientEventId: string };
+export type StoredEvent = ChainedEvent & {
+  clientEventId: string;
+  policyId?: string;
+  policyName?: string;
+  ruleName?: string;
+  repeatCount?: number;
+  lastObservedAt?: string;
+};
+
+export type EventRollup = {
+  tenantId: string;
+  day: string;
+  endpointId: string;
+  actor: string;
+  eventType: string;
+  decision: string;
+  count: number;
+};
+
+export type ChainCheckpoint = {
+  tenantId: string;
+  lastSeq: number;
+  lastHash: string;
+  prunedAt: string;
+  signature?: string;
+};
 
 export type EnrollToken = {
   id: string;
@@ -234,7 +265,15 @@ export interface Store {
   listEvents(tenantId: string): StoredEvent[];
   lastEvent(tenantId: string): StoredEvent | undefined;
   insertEvent(row: StoredEvent): void;
+  updateEvent(row: StoredEvent): void;
   eventByClient(endpointId: string, clientEventId: string): StoredEvent | undefined;
+  recentEndpointEvents(tenantId: string, endpointId: string, limit: number): StoredEvent[];
+  upsertRollup(row: EventRollup): void;
+  listRollups(tenantId: string, fromDay?: string, toDay?: string): EventRollup[];
+  rollupCount(tenantId: string): number;
+  deleteEventsBefore(tenantId: string, beforeIso: string, limit: number): { deleted: number; lastSeq: number; lastHash: string };
+  getChainCheckpoint(tenantId: string): ChainCheckpoint | undefined;
+  putChainCheckpoint(row: ChainCheckpoint): void;
   countEvents(tenantId: string, query?: EventQuery): number;
   queryEvents(tenantId: string, query?: EventQuery): StoredEvent[];
   hasEventType(tenantId: string, type: string): boolean;
@@ -279,6 +318,8 @@ export class MemoryStore implements Store {
   policies: StoredPolicy[] = [];
   devices: DeviceRow[] = [];
   events: StoredEvent[] = [];
+  rollups: EventRollup[] = [];
+  checkpoints = new Map<string, ChainCheckpoint>();
   tokens: EnrollToken[] = [];
   grants: Grant[] = [];
   memberships: Membership[] = [];
@@ -329,6 +370,34 @@ export class MemoryStore implements Store {
     if (this.events.some((event) => event.tenantId === row.tenantId && event.seq === row.seq)) throw new Error("duplicate sequence");
     this.events.push(row);
   }
+  updateEvent(row: StoredEvent) {
+    this.events = this.events.map((item) => item.tenantId === row.tenantId && item.seq === row.seq ? row : item);
+  }
+  recentEndpointEvents(tenantId: string, endpointId: string, limit: number) {
+    return this.events.filter((row) => row.tenantId === tenantId && row.endpointId === endpointId).sort((a, b) => b.seq - a.seq).slice(0, limit);
+  }
+  upsertRollup(row: EventRollup) {
+    const index = this.rollups.findIndex((item) => item.tenantId === row.tenantId && item.day === row.day && item.endpointId === row.endpointId && item.actor === row.actor && item.eventType === row.eventType && item.decision === row.decision);
+    if (index >= 0) this.rollups[index] = { ...this.rollups[index], count: this.rollups[index].count + row.count };
+    else this.rollups.push({ ...row });
+  }
+  listRollups(tenantId: string, fromDay = "", toDay = "") {
+    return this.rollups.filter((row) => row.tenantId === tenantId && (!fromDay || row.day >= fromDay) && (!toDay || row.day <= toDay));
+  }
+  rollupCount(tenantId: string) { return this.rollups.filter((row) => row.tenantId === tenantId).length; }
+  deleteEventsBefore(tenantId: string, beforeIso: string, limit: number) {
+    const cutoff = Date.parse(beforeIso);
+    const doomed = this.events.filter((row) => row.tenantId === tenantId && Date.parse(row.recordedAt) < cutoff).sort((a, b) => a.seq - b.seq).slice(0, limit);
+    if (doomed.length === 0) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    const first = this.listEvents(tenantId)[0];
+    if (!first || doomed[0].seq !== first.seq) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    const keep = new Set(doomed.map((row) => row.seq));
+    this.events = this.events.filter((row) => !(row.tenantId === tenantId && keep.has(row.seq)));
+    const last = doomed[doomed.length - 1];
+    return { deleted: doomed.length, lastSeq: last.seq, lastHash: last.hash };
+  }
+  getChainCheckpoint(tenantId: string) { return this.checkpoints.get(tenantId); }
+  putChainCheckpoint(row: ChainCheckpoint) { this.checkpoints.set(row.tenantId, row); }
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;
     return this.events.find((row) => row.endpointId === endpointId && row.clientEventId === clientEventId);
@@ -495,7 +564,25 @@ export async function openSqlite(dir: string): Promise<Store> {
     CREATE INDEX IF NOT EXISTS events_tenant_recorded ON events (tenant_id, json_extract(json, '$.recordedAt'));
     CREATE INDEX IF NOT EXISTS events_tenant_decision ON events (tenant_id, json_extract(json, '$.decision'));
     CREATE INDEX IF NOT EXISTS events_tenant_endpoint ON events (tenant_id, endpoint_id);
+    CREATE TABLE IF NOT EXISTS event_rollups_daily (
+      tenant_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      endpoint_id TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      PRIMARY KEY (tenant_id, day, endpoint_id, actor, event_type, decision)
+    );
+    CREATE TABLE IF NOT EXISTS event_chain_checkpoints (
+      tenant_id TEXT PRIMARY KEY,
+      last_seq INTEGER NOT NULL,
+      last_hash TEXT NOT NULL,
+      pruned_at TEXT NOT NULL,
+      signature TEXT NOT NULL DEFAULT ''
+    );
   `);
+  try { db.exec("ALTER TABLE event_chain_checkpoints ADD COLUMN signature TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
   const store = new SqliteStore(db);
   if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
   else repairSampleLabApprovers(store);
@@ -560,6 +647,47 @@ class SqliteStore implements Store {
   }
   insertEvent(row: StoredEvent) {
     this.db.prepare("INSERT INTO events (tenant_id, endpoint_id, client_event_id, seq, json) VALUES (?, ?, ?, ?, ?)").run(row.tenantId, row.endpointId, row.clientEventId, row.seq, JSON.stringify(row));
+  }
+  updateEvent(row: StoredEvent) {
+    this.db.prepare("UPDATE events SET json = ? WHERE tenant_id = ? AND seq = ?").run(JSON.stringify(row), row.tenantId, row.seq);
+  }
+  recentEndpointEvents(tenantId: string, endpointId: string, limit: number) {
+    return this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = ? AND endpoint_id = ? ORDER BY seq DESC LIMIT ?", tenantId, endpointId, limit);
+  }
+  upsertRollup(row: EventRollup) {
+    this.db.prepare(`INSERT INTO event_rollups_daily (tenant_id, day, endpoint_id, actor, event_type, decision, count)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id, day, endpoint_id, actor, event_type, decision)
+      DO UPDATE SET count = count + excluded.count`).run(row.tenantId, row.day, row.endpointId, row.actor, row.eventType, row.decision, row.count);
+  }
+  listRollups(tenantId: string, fromDay = "", toDay = "") {
+    return this.db.prepare("SELECT tenant_id AS tenantId, day, endpoint_id AS endpointId, actor, event_type AS eventType, decision, count FROM event_rollups_daily WHERE tenant_id = ? AND (? = '' OR day >= ?) AND (? = '' OR day <= ?)").all(tenantId, fromDay, fromDay, toDay, toDay) as EventRollup[];
+  }
+  rollupCount(tenantId: string) {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM event_rollups_daily WHERE tenant_id = ?").get(tenantId) as { n: number };
+    return Number(row?.n || 0);
+  }
+  deleteEventsBefore(tenantId: string, beforeIso: string, limit: number) {
+    const rows = this.rows<StoredEvent>("SELECT json FROM events WHERE tenant_id = ? ORDER BY seq ASC LIMIT ?", tenantId, Math.max(limit * 4, limit));
+    const doomed: StoredEvent[] = [];
+    for (const row of rows) {
+      if (Date.parse(row.recordedAt) >= Date.parse(beforeIso)) break;
+      doomed.push(row);
+      if (doomed.length >= limit) break;
+    }
+    if (doomed.length === 0) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    const first = this.one<StoredEvent>("SELECT json FROM events WHERE tenant_id = ? ORDER BY seq ASC LIMIT 1", tenantId);
+    if (!first || doomed[0].seq !== first.seq) return { deleted: 0, lastSeq: 0, lastHash: "" };
+    for (const row of doomed) this.db.prepare("DELETE FROM events WHERE tenant_id = ? AND seq = ?").run(tenantId, row.seq);
+    const last = doomed[doomed.length - 1];
+    return { deleted: doomed.length, lastSeq: last.seq, lastHash: last.hash };
+  }
+  getChainCheckpoint(tenantId: string) {
+    const row = this.db.prepare("SELECT tenant_id AS tenantId, last_seq AS lastSeq, last_hash AS lastHash, pruned_at AS prunedAt, signature FROM event_chain_checkpoints WHERE tenant_id = ?").get(tenantId) as ChainCheckpoint | undefined;
+    return row;
+  }
+  putChainCheckpoint(row: ChainCheckpoint) {
+    this.db.prepare("INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at, signature) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at, signature = excluded.signature").run(row.tenantId, row.lastSeq, row.lastHash, row.prunedAt, row.signature || "");
   }
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;

@@ -9,6 +9,7 @@ import { DropdownMenuItem } from "../ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../ui/sheet";
 import { OpsTable } from "./ops-table";
 import { QuickActions } from "../QuickActions";
+import { RefreshButton } from "./refresh-button";
 
 export type EndpointDevice = { name: string; serial: string; className: string; encrypted: string; decision: string };
 export type EndpointRecord = {
@@ -49,6 +50,9 @@ export type EndpointRecord = {
   stateLabel?: string;
   assignedPolicyVersion?: number;
   assignedPolicyHash?: string;
+  expectedPolicyName?: string;
+  policySource?: string;
+  policyMatch?: string[];
   risk: string;
   devices: EndpointDevice[];
 };
@@ -101,7 +105,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
   const columns = useMemo<ColumnDef<EndpointRecord, unknown>[]>(() => [
     { accessorKey: "hostname", header: "Endpoint", cell: ({ row }) => <span>{row.original.hostname}{row.original.sample ? <span className="note block">Sample</span> : null}</span> },
     { accessorKey: "agentVersion", header: "Agent", cell: ({ row }) => <span>{row.original.versionLabel || row.original.agentVersion}{row.original.trayVersion ? <span className="note block">Tray {row.original.trayVersion}</span> : null}<span className="note block">{row.original.updateStatus}{row.original.versionBehind ? " · behind target" : ""}</span></span> },
-    { id: "policy", header: "Assigned / applied", accessorFn: (row) => row.appliedPolicyVersion, cell: ({ row }) => <span className="mono">assigned v{row.original.assignedPolicyVersion || row.original.expectedPolicyVersion} · applied v{row.original.appliedPolicyVersion || "—"} · {short(row.original.appliedPolicyHash)}</span> },
+    { id: "policy", header: "Assigned / applied", accessorFn: (row) => row.appliedPolicyVersion, cell: ({ row }) => <span className="mono">{row.original.expectedPolicyName || "policy"} · {row.original.policySource === "manual" ? "manually assigned" : row.original.policySource === "dynamic" ? `dynamic (${(row.original.policyMatch || []).join(", ") || "matched"})` : "automatic"} · assigned v{row.original.assignedPolicyVersion || row.original.expectedPolicyVersion} · applied v{row.original.appliedPolicyVersion || "—"} · {short(row.original.appliedPolicyHash)}</span> },
     { accessorKey: "lastSyncAt", header: "Last sync", cell: ({ row }) => stamp(row.original.lastSyncAt) },
     { accessorKey: "syncStatus", header: "Sync", cell: ({ row }) => <Badge variant={TONE[row.original.syncStatus] || "secondary"}>{row.original.syncStatus}</Badge> },
     { id: "heartbeat", header: "Heartbeat", accessorFn: (row) => row.heartbeatAge || row.lastSeenAt, cell: ({ row }) => <span>{row.original.heartbeatAge || stamp(row.original.lastSeenAt)}{row.original.heartbeatStale ? <span className="note block">Stale</span> : null}{row.original.revoked ? <span className="note block">Revoked</span> : null}{row.original.archived ? <span className="note block">Archived</span> : null}</span> },
@@ -115,6 +119,7 @@ export function EndpointsBoard({ rows, tenantId, readOnly, canAdmin, canRevoke, 
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{lede}</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <RefreshButton />
           <SyncForm tenantId={tenantId} readOnly={readOnly} label="Push policy to fleet" />
           <Button variant="outline" asChild><Link href="/setup">Add an endpoint</Link></Button>
         </div>

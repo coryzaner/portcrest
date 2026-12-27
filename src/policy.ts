@@ -15,6 +15,7 @@ import type {
   USBRule,
 } from "./types.js";
 import { compoundError, emptyCompound, evaluateCompound, normalizeCompound, type CompoundEndpoint, type CompoundUser } from "./compound.js";
+import { dynamicRulesError, dynamicTargetError, dynamicTargetMatches, emptyDynamicTarget, evaluateDynamicRules, normalizeDynamicRules, normalizeDynamicTarget, resolvePolicyDetailed, type DynamicContext } from "./dynamic-policy.js";
 
 const ACTIONS = new Set<Action>(["allow", "block", "audit"]);
 
@@ -44,6 +45,8 @@ export function emptyPolicy(): PolicyDocument {
     scanExceptions: [],
     dlp: { enabled: false, rules: defaultDlpRules(), encryptedContainers: "audit", secretsPack: true, piiPack: true, maxFileBytes: 2 << 20 },
     scope: { kind: "all", groupIds: [] },
+    dynamicTarget: emptyDynamicTarget(),
+    dynamicRules: [],
     jit: { enabled: true, maxMinutes: 240, approverGroupId: "", approval: "security" },
     risk: { enabled: false, blockUserRiskAt: "high", blockNoncompliantDevice: false, unknownRisk: "readOnly" },
     posture: { enabled: false, outdatedOs: "off", outdatedAgent: "off", missingAv: "off", staleSignatures: "off", missingEncryption: "off", intuneNoncompliant: "off", missingCriticalPatches: "off", missingImportantPatches: "off", criticalPatchOverdueDays: 7, rebootPending: "off" },
@@ -144,6 +147,7 @@ type LoosePolicy = {
   removable?: { blockExecution?: boolean; readOnly?: boolean; requireEncryption?: boolean; encryptionUnknown?: "readOnly" | "block"; unencryptedAction?: "block" | "readOnly" };
   compound?: PolicyDocument["compound"];
   channels?: Partial<PolicyDocument["channels"]>;
+  dynamicRules?: PolicyDocument["dynamicRules"];
 };
 
 function withRemovable(removable: PolicyDocument["removable"], device: Device, decision: Decision): Decision {
@@ -173,8 +177,15 @@ function withRemovable(removable: PolicyDocument["removable"], device: Device, d
 }
 
 /** Fail closed. More specific USB rules win. Equal specificity: block beats audit beats allow. Omitted booleans stay false so this matches the Go agent. */
-export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: CompoundUser; endpoint?: CompoundEndpoint }): Decision {
+export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: CompoundUser; endpoint?: CompoundEndpoint & DynamicContext }): Decision {
   const device = normDevice(input);
+  const dynamic = evaluateDynamicRules((policy as PolicyDocument).dynamicRules, device, {
+    hostname: context?.endpoint?.hostname,
+    ipAddresses: context?.endpoint?.ipAddresses,
+    tags: context?.endpoint?.tags,
+    user: context?.user?.upn,
+    groupIds: context?.user?.groupIds,
+  });
   const rules = policy.usb?.rules ?? [];
   const removable = {
     blockExecution: policy.removable?.blockExecution ?? false,
@@ -225,6 +236,7 @@ export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: 
       readOnly: Boolean(chosen.rule.readOnly) && (action === "allow" || action === "audit"),
       noExec: false,
       reason: "usb rule",
+      ruleName: chosen.rule.comment || chosen.rule.id,
     };
   } else if (device.class === "storage") {
     decision = {
@@ -250,6 +262,8 @@ export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: 
       ? { action: channel, ruleId: "", readOnly: false, noExec: false, reason: "channel policy" }
       : { action: "allow", ruleId: "", readOnly: false, noExec: false, reason: "default allow" };
   }
+  const staticBlock = decision.action === "block" && Boolean(decision.ruleId);
+  if (dynamic && !staticBlock) decision = dynamic;
   const compound = evaluateCompound((policy as PolicyDocument).compound, device, context?.user, context?.endpoint);
   if (compound) decision = compound;
   return withRemovable(removable, device, decision);
@@ -300,6 +314,8 @@ export function completePolicy(input: Partial<PolicyDocument> | undefined): Poli
       kind: knownScope(input.scope?.kind),
       groupIds: Array.isArray(input.scope?.groupIds) ? input.scope.groupIds.filter(Boolean) : [],
     },
+    dynamicTarget: normalizeDynamicTarget(input.dynamicTarget),
+    dynamicRules: normalizeDynamicRules(input.dynamicRules),
     jit: {
       enabled: input.jit?.enabled ?? true,
       maxMinutes: clampMinutes(input.jit?.maxMinutes ?? 240),
@@ -536,6 +552,11 @@ export function scopeMatches(document: PolicyDocument, facts: EndpointFacts): bo
   return false;
 }
 
+export function policyApplies(document: PolicyDocument, facts: EndpointFacts): boolean {
+  if (!scopeMatches(document, facts)) return false;
+  return dynamicTargetMatches(document.dynamicTarget, facts).ok;
+}
+
 function knownScope(kind: string | undefined): PolicyDocument["scope"]["kind"] {
   if (kind === "groups" || kind === "intune-enrolled" || kind === "intune-compliant" || kind === "not-intune") return kind;
   return "all";
@@ -543,8 +564,11 @@ function knownScope(kind: string | undefined): PolicyDocument["scope"]["kind"] {
 
 /** Lower priority number wins. "All computers" policies should use a high number so group policies are checked first. */
 export function resolvePolicy(policies: StoredPolicy[], facts: EndpointFacts): StoredPolicy | undefined {
-  const ordered = [...policies].filter((policy) => !policy.archived).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
-  return ordered.find((policy) => scopeMatches(policy.document, facts));
+  return resolvePolicyDetailed(policies, facts).policy;
+}
+
+export function resolvePolicyWithReason(policies: StoredPolicy[], facts: EndpointFacts, assignedPolicyId = "") {
+  return resolvePolicyDetailed(policies, facts, assignedPolicyId);
 }
 
 export function validateDocument(document: PolicyDocument): string | null {
@@ -595,6 +619,10 @@ export function validateDocument(document: PolicyDocument): string | null {
   if (document.dlp.encryptedContainers && !["block", "audit", "off"].includes(document.dlp.encryptedContainers)) {
     return "Encrypted containers are blocked, audited, or left alone.";
   }
+  const targetProblem = dynamicTargetError(document.dynamicTarget);
+  if (targetProblem) return targetProblem;
+  const ruleProblem = dynamicRulesError(document.dynamicRules);
+  if (ruleProblem) return ruleProblem;
   return compoundError(document.compound);
 }
 

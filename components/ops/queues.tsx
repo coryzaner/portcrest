@@ -81,7 +81,7 @@ export function ApprovalsBoard({ rows, tenantId, readOnly }: { rows: ApprovalRec
 }
 
 export type InvestigationRecord = {
-  hash: string; recordedAt: string; type: string; decision: string; actor: string; detail: string; endpointId: string; grantId: string; deviceName: string; serial: string;
+  hash: string; recordedAt: string; type: string; decision: string; actor: string; detail: string; endpointId: string; grantId: string; deviceName: string; serial: string; vendorId?: string; productId?: string; policyLabel?: string; repeatCount?: number;
 };
 
 export function InvestigationsBoard({ rows }: { rows: InvestigationRecord[] }) {
@@ -93,7 +93,9 @@ export function InvestigationsBoard({ rows }: { rows: InvestigationRecord[] }) {
     { accessorKey: "type", header: "What", cell: ({ row }) => eventLabel(row.original.type) },
     { accessorKey: "decision", header: "Result", cell: ({ row }) => { const outcome = eventOutcome(row.original.type, row.original.decision); return <Badge variant={outcome.tone === "failure" || outcome.tone === "block" ? "destructive" : "secondary"}>{outcome.label}</Badge>; } },
     { accessorKey: "actor", header: "Who" },
-    { accessorKey: "detail", header: "Detail" },
+    { id: "device", header: "Device", accessorFn: (row) => row.deviceName || row.serial, cell: ({ row }) => <span>{row.original.deviceName || "—"}{(row.original.vendorId || row.original.productId) ? <span className="note block">{[row.original.vendorId, row.original.productId].filter(Boolean).join(":")}</span> : null}</span> },
+    { accessorKey: "policyLabel", header: "Policy / rule", cell: ({ row }) => row.original.policyLabel || "—" },
+    { accessorKey: "detail", header: "Detail", cell: ({ row }) => <span>{row.original.detail}{(row.original.repeatCount || 1) > 1 ? ` ×${row.original.repeatCount}` : ""}</span> },
   ], []);
   return (
     <>

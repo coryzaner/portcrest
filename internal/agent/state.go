@@ -43,6 +43,8 @@ type State struct {
 	UninstallPINHash        string          `json:"uninstallPinHash,omitempty"`
 	DevicePublicKey         string          `json:"devicePublicKey,omitempty"`
 	EndpointGroupIDs        []string        `json:"endpointGroupIds,omitempty"`
+	EndpointIPAddresses     []string        `json:"endpointIpAddresses,omitempty"`
+	EndpointTags            []string        `json:"endpointTags,omitempty"`
 }
 
 func Load(dir string) (State, error) {

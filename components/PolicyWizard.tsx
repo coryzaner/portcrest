@@ -125,7 +125,7 @@ function RuleBuilder({ doc, readOnly, onChange, owner }: { doc: PolicyDocument; 
 
 type Group = { id: string; name: string; source?: string };
 type Person = { upn: string; sid: string; name: string };
-type Computer = { id: string; hostname: string; agentVersion?: string; online?: boolean; lastSeenAt?: string };
+type Computer = { id: string; hostname: string; agentVersion?: string; online?: boolean; lastSeenAt?: string; revoked?: boolean };
 
 export function PolicyWizard({ tenantId, policyId, name, priority, document, groups, users, computers, owner, readOnly = false, labels = [] }: {
   tenantId: string;
@@ -149,6 +149,7 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
   const [busy, setBusy] = useState(false);
   const current = POLICY_WIZARD_STEPS[clampWizardStep(step) - 1];
   const assignedOnly = doc.scope.kind === "groups" && doc.scope.groupIds.length === 1 && doc.scope.groupIds[0] === ASSIGNED_ONLY_GROUP;
+  const assignable = computers.filter((computer) => !computer.revoked);
   const scopeChoice = assignedOnly ? "assigned" : doc.scope.kind === "groups" ? "groups" : doc.scope.kind === "all" ? "all" : doc.scope.kind;
   function setScope(choice: string) {
     if (choice === "all") setDoc({ ...doc, scope: { kind: "all", groupIds: [] } });
@@ -328,19 +329,22 @@ export function PolicyWizard({ tenantId, policyId, name, priority, document, gro
         <section className="card stack">
           <h3>Assign endpoints</h3>
           <p className="note">{assignedOnly ? "This policy applies only to the computers you tick." : "Ticked computers are assigned this policy directly. Other computers still follow the scope from step 1."}</p>
-          {computers.length === 0 ? <p className="note">No enrolled computers yet.</p> : computers.map((computer) => (
+          {assignable.length === 0 ? <p className="note">No enrolled computers yet.</p> : assignable.map((computer) => (
             <label className="check" key={computer.id}>
               <input type="checkbox" checked={assignIds.includes(computer.id)} disabled={readOnly} onChange={(event) => setAssignIds(event.target.checked ? [...assignIds, computer.id] : assignIds.filter((id) => id !== computer.id))} />
               {computer.hostname} <span className="note">{computer.agentVersion || "no agent version"} · {computer.online ? "Online" : "Not seen recently"}{computer.lastSeenAt ? ` · ${computer.lastSeenAt.replace("T", " ").slice(0, 16)}` : ""}</span>
             </label>
           ))}
-          <div><Button type="button" disabled={readOnly || busy} onClick={() => { void save(); }}>{busy ? "Saving…" : "Save policy"}</Button></div>
         </section>
       ) : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
       <div className="row">
         <Button type="button" variant="outline" disabled={step <= 1} onClick={() => setStep(clampWizardStep(step - 1))}>Back</Button>
-        <Button type="button" disabled={step >= 4} onClick={() => setStep(clampWizardStep(step + 1))}>Next</Button>
+        {step >= 4 ? (
+          <Button type="button" disabled={readOnly || busy} onClick={() => { void save(); }}>{busy ? "Saving…" : "Save & finish"}</Button>
+        ) : (
+          <Button type="button" onClick={() => setStep(clampWizardStep(step + 1))}>Next</Button>
+        )}
       </div>
       {policyId ? (
         <details className="card">

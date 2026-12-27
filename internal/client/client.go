@@ -124,6 +124,14 @@ type AccessRequestStatus struct {
 	DecisionComment  string `json:"decisionComment"`
 }
 
+type EndpointContext struct {
+	Hostname    string   `json:"hostname"`
+	IPAddresses []string `json:"ipAddresses"`
+	Tags        []string `json:"tags"`
+	Domain      string   `json:"domain"`
+	OS          string   `json:"os"`
+}
+
 type PolicyBundle struct {
 	Policy           policy.Document
 	Grants           []policy.Grant
@@ -137,6 +145,7 @@ type PolicyBundle struct {
 	Update           *UpdateManifest
 	UninstallPINHash string
 	EndpointGroupIDs []string
+	EndpointContext  EndpointContext
 	Signed           string
 	Signature        []byte
 	SigningKey       []byte
@@ -168,6 +177,9 @@ type Event struct {
 	Type          string        `json:"type"`
 	Decision      string        `json:"decision"`
 	RuleID        string        `json:"ruleId"`
+	RuleName      string        `json:"ruleName,omitempty"`
+	PolicyID      string        `json:"policyId,omitempty"`
+	PolicyName    string        `json:"policyName,omitempty"`
 	Detail        string        `json:"detail"`
 	Device        policy.Device `json:"device"`
 }
@@ -288,6 +300,7 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		Update           *UpdateManifest     `json:"update"`
 		UninstallPINHash string              `json:"uninstallPinHash"`
 		EndpointGroupIDs []string            `json:"endpointGroupIds"`
+		EndpointContext  EndpointContext     `json:"endpointContext"`
 	}
 	if err := json.Unmarshal([]byte(payload.Signed), &signed); err != nil {
 		return PolicyBundle{}, fmt.Errorf("policy signature was rejected")
@@ -301,7 +314,7 @@ func (c *Client) PolicyFor(sessions []ConsoleSession, pinned []byte) (PolicyBund
 		Policy: signed.Policy, Grants: signed.Grants, AccessRequests: signed.AccessRequests, Subjects: signed.Subjects, Compliance: signed.Compliance,
 		PolicyID: signed.PolicyID, PolicyName: signed.PolicyName,
 		Signatures: signed.Signatures, YaraSignatures: signed.YaraSignatures, Update: signed.Update,
-		UninstallPINHash: signed.UninstallPINHash, EndpointGroupIDs: signed.EndpointGroupIDs,
+		UninstallPINHash: signed.UninstallPINHash, EndpointGroupIDs: signed.EndpointGroupIDs, EndpointContext: signed.EndpointContext,
 		Signed: payload.Signed, Signature: signature, SigningKey: key,
 	}, nil
 }
@@ -409,7 +422,7 @@ func (c *Client) Heartbeat(version, entraDeviceID string, adGroups []string, rep
 }
 
 func (c *Client) HeartbeatUpdate(version, entraDeviceID string, adGroups []string, reportGroups bool, applied *AppliedPolicy) (HeartbeatResult, error) {
-	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID, "machineId": machineID()}
+	payload := map[string]any{"agentVersion": version, "entraDeviceId": entraDeviceID, "machineId": machineID(), "ipAddresses": platform.LocalAddresses()}
 	if user, ok := firstConsoleUser(); ok {
 		payload["consoleUser"] = firstNonEmpty(user.UPN, user.Name, user.SID)
 		payload["userSid"] = user.SID

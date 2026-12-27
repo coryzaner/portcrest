@@ -26,6 +26,9 @@ export function executiveSummary(input: {
   events: EventRow[];
   reviews: ReviewRow[];
   endpointNames?: Map<string, string>;
+  blockedByDay?: { day: string; count: number }[];
+  topUsers?: { key: string; count: number }[];
+  topEndpoints?: { key: string; count: number }[];
 }): ExecutiveSummary {
   const days = input.range === "24h" ? 1 : input.range === "7d" ? 7 : input.range === "90d" ? 90 : 30;
   const to = input.now;
@@ -65,7 +68,7 @@ export function executiveSummary(input: {
     const stamp = event.recordedAt.slice(0, 10);
     if (byDay.has(stamp)) byDay.set(stamp, (byDay.get(stamp) || 0) + 1);
   }
-  const users = count(blocked.map((event) => event.actor || "unknown"));
+  const users = count(blocked.map((event) => peopleKey(event.actor)));
   const endpoints = count(blocked.map((event) => input.endpointNames?.get(event.endpointId || "") || event.endpointId || "unknown"));
   const reviews = { open: 0, closed: 0, certified: 0, revoked: 0, pending: 0 };
   for (const campaign of input.reviews) {
@@ -87,11 +90,17 @@ export function executiveSummary(input: {
     standingTotal,
     jitRatio: standingTotal + jit.length === 0 ? 0 : jit.length / (standingTotal + jit.length),
     approval: { medianMinutes: percentile(minutes, 0.5), p90Minutes: percentile(minutes, 0.9), decided: minutes.length },
-    blockedByDay: [...byDay.entries()].map(([day, count]) => ({ day, count })),
-    topUsers: users.slice(0, 10),
-    topEndpoints: endpoints.slice(0, 10),
+    blockedByDay: input.blockedByDay || [...byDay.entries()].map(([day, count]) => ({ day, count })),
+    topUsers: input.topUsers || users.slice(0, 10),
+    topEndpoints: input.topEndpoints || endpoints.slice(0, 10),
     reviews,
   };
+}
+
+function peopleKey(actor: string): string {
+  const text = (actor || "").trim();
+  if (!text || text.toLowerCase() === "unknown" || text.toLowerCase() === "unresolved user" || text.toLowerCase() === "no signed-in user") return "Unresolved user";
+  return text;
 }
 
 function inWindow(at: string, from: number, to: number): boolean {

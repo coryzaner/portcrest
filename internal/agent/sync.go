@@ -56,6 +56,8 @@ func pullAndApply(dir string, state *State, source policySource, enforcer platfo
 	if len(bundle.EndpointGroupIDs) > 0 {
 		state.EndpointGroupIDs = append([]string{}, bundle.EndpointGroupIDs...)
 	}
+	state.EndpointIPAddresses = append([]string{}, bundle.EndpointContext.IPAddresses...)
+	state.EndpointTags = append([]string{}, bundle.EndpointContext.Tags...)
 	if state.SigningKey == "" && len(bundle.SigningKey) == ed25519.PublicKeySize {
 		state.SigningKey = base64.StdEncoding.EncodeToString(bundle.SigningKey)
 	}

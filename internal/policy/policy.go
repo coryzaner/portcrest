@@ -153,6 +153,7 @@ type Document struct {
 	Inspect        InspectSettings   `json:"inspect,omitempty"`
 	Compound       CompoundPolicy    `json:"compound,omitempty"`
 	Forensics      ForensicsSettings `json:"forensics,omitempty"`
+	DynamicRules   []DynamicRule     `json:"dynamicRules,omitempty"`
 }
 
 type InspectSettings struct {
@@ -177,6 +178,7 @@ type Decision struct {
 	ReadOnly bool   `json:"readOnly"`
 	NoExec   bool   `json:"noExec"`
 	Reason   string `json:"reason"`
+	RuleName string `json:"ruleName,omitempty"`
 }
 
 type Grant struct {
@@ -199,6 +201,14 @@ func Evaluate(doc Document, input Device) Decision {
 
 func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 	device := normDevice(input)
+	dynCtx := DynamicContext{Hostname: ctx.Endpoint.Hostname, GroupIDs: ctx.Groups, IPAddresses: ctx.Endpoint.IPAddresses, Tags: ctx.Endpoint.Tags}
+	if ctx.User != nil {
+		dynCtx.User = firstText(ctx.User.UPN, ctx.User.Name)
+		if len(ctx.User.GroupIDs) > 0 {
+			dynCtx.GroupIDs = ctx.User.GroupIDs
+		}
+	}
+	dynamic, dynamicOK := EvaluateDynamicRules(doc.DynamicRules, device, dynCtx)
 	removable := doc.Removable
 	var best int
 	var matched []struct {
@@ -238,7 +248,7 @@ func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 			}
 		}
 		action := normAction(chosen.rule.Action)
-		decision = Decision{Action: action, RuleID: chosen.rule.ID, Reason: "usb rule"}
+		decision = Decision{Action: action, RuleID: chosen.rule.ID, RuleName: chosen.rule.Comment, Reason: "usb rule"}
 		if chosen.rule.ReadOnly && (action == Allow || action == Audit) {
 			decision.ReadOnly = true
 		}
@@ -260,6 +270,10 @@ func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 		decision = Decision{Action: channel, Reason: "channel policy"}
 	} else {
 		decision = Decision{Action: Allow, Reason: "default allow"}
+	}
+	staticBlock := decision.Action == Block && decision.RuleID != ""
+	if dynamicOK && !staticBlock {
+		decision = dynamic
 	}
 	if compound, ok := EvaluateCompound(doc.Compound, device, ctx); ok {
 		decision = compound
