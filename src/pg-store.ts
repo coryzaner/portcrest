@@ -140,15 +140,15 @@ class PostgresStore implements Store {
   }
   getChainCheckpoint(tenantId: string) {
     return this.db.query<ChainCheckpoint>(
-      `SELECT tenant_id AS "tenantId", last_seq AS "lastSeq", last_hash AS "lastHash", pruned_at AS "prunedAt" FROM event_chain_checkpoints WHERE tenant_id = $1`,
+      `SELECT tenant_id AS "tenantId", last_seq AS "lastSeq", last_hash AS "lastHash", pruned_at AS "prunedAt", signature FROM event_chain_checkpoints WHERE tenant_id = $1`,
       [tenantId],
     )[0];
   }
   putChainCheckpoint(row: ChainCheckpoint) {
     this.db.query(
-      `INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at`,
-      [row.tenantId, row.lastSeq, row.lastHash, row.prunedAt],
+      `INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at, signature) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at, signature = excluded.signature`,
+      [row.tenantId, row.lastSeq, row.lastHash, row.prunedAt, row.signature || ""],
     );
   }
   eventByClient(endpointId: string, clientEventId: string) {

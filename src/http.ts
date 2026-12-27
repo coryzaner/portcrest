@@ -661,6 +661,10 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
       const policy = service.quickPolicyAccess(tenantId, String(body.policyId || ""), String(body.action || ""), actor);
       return done(request, "/policies", { policyId: policy.id });
     }
+    case "/api/v1/endpoints/tags": {
+      const saved = service.setEndpointTags(tenantId, String(body.endpointId || ""), Array.isArray(body.tags) ? body.tags.map((item) => String(item)) : String(body.tags || "").split(","), actor);
+      return done(request, `/endpoints/${encodeURIComponent(saved.endpointId)}`, saved);
+    }
     case "/api/v1/endpoints/policy": {
       requireNotAuditor(viewer, access);
       const assigned = service.assignEndpointPolicy(tenantId, String(body.endpointId || ""), String(body.policyId || ""), actor);
@@ -925,7 +929,6 @@ async function agent(request: Request, url: URL, options: HandleOptions): Promis
       ipAddresses: Array.isArray(body.ipAddresses) ? body.ipAddresses.map((item) => String(item)) : undefined,
       clientIp: options.clientIp || "",
       domain: String(body.domain || ""),
-      tags: Array.isArray(body.tags) ? body.tags.map((item) => String(item)) : undefined,
     }));
   }
   if (url.pathname === "/api/v1/agent/access" && request.method === "POST") {

@@ -151,7 +151,7 @@ func RunOnce(dir string, enforcer platform.Enforcer) error {
 			ClientEventID: id,
 			ObservedAt:    now.Format(time.RFC3339),
 			Type:          event.Type, Decision: event.Decision, RuleID: event.RuleID, Detail: event.Detail, Device: event.Device,
-			PolicyID:      state.AppliedPolicyID, PolicyName: policyName, RuleName: event.Detail,
+			PolicyID:      state.AppliedPolicyID, PolicyName: policyName, RuleName: event.RuleName,
 		})
 	}
 	// Inventory and usage are snapshots. The next check-in sends them again, so only the audit events are spooled.

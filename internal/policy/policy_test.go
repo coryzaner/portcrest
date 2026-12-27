@@ -29,6 +29,8 @@ func TestSharedDecisions(t *testing.T) {
 	}
 	for _, item := range cases {
 		got := Evaluate(item.Policy, item.Device)
+		got.RuleName = ""
+		item.Want.RuleName = ""
 		if got != item.Want {
 			t.Fatalf("%s: got %+v want %+v", item.Name, got, item.Want)
 		}

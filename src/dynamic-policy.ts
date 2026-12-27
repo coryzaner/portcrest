@@ -215,7 +215,7 @@ export function evaluateDynamicRules(rules: DynamicRule[] | undefined, device: D
 export function deviceTypeOf(device: { class?: string; name?: string }): DynamicDeviceType {
   const cls = (device.class || "").trim().toLowerCase();
   const name = (device.name || "").trim().toLowerCase();
-  if (cls === "storage" || cls === "volume" || cls === "mass_storage" || cls === "08" || /thumb|flash|storage/.test(name)) return "mass_storage";
+  if (cls === "storage" || cls === "volume" || cls === "mass_storage" || cls === "08") return "mass_storage";
   if (cls === "bluetooth") return "bluetooth";
   if (cls === "hid" || cls === "keyboard" || cls === "mouse") return "hid";
   if (cls === "audio") return "audio";
@@ -225,6 +225,7 @@ export function deviceTypeOf(device: { class?: string; name?: string }): Dynamic
   if (cls === "printer") return "printer";
   if (cls === "smartcard" || cls === "smart_card") return "smartcard";
   if (cls === "hub") return "hub";
+  if (/thumb|flash|storage/.test(name)) return "mass_storage";
   return "any";
 }
 

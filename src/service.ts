@@ -19,7 +19,7 @@ import { createLimiter } from "./limit.js";
 import { effectiveAccess } from "./posture.js";
 import { allowedTenants, type ConsoleRole } from "./auth.js";
 import { GENESIS, seal, type ChainBody, type VerifyResult } from "./chain.js";
-import { cachedChainStatus, resetChainCache, verifyTenantChain } from "./chain-cache.js";
+import { cachedChainStatus, resetChainCache, signCheckpoint, verifyTenantChain } from "./chain-cache.js";
 import { DLP_TYPES, SCAN_TYPES } from "./event-query.js";
 import { matchingGroupIds, adMode, resolveAdBind, type AdBind } from "./ad.js";
 import {
@@ -44,7 +44,7 @@ import { minutesFromNow, newId, newToken, nowIso, sha256 } from "./ids.js";
 import { adChecklist, devicePreview, entraChecklist, userPreview } from "./onboarding.js";
 import { ASSIGNED_ONLY_GROUP, canonicalId, completePolicy, emptyPolicy, resolvePolicy, resolvePolicyWithReason, ruleCovers, scanExceptionError, templateById, templates, validateDocument } from "./policy.js";
 import { bumpCoalesce, canCoalesce, clampRetention, coalesceKey, coalesceWindowSec, dayOf, endpointMaxPerMin, peopleLabel, retentionDays, withinWindow } from "./event-scale.js";
-import { parseIp } from "./cidr.js";
+import { observedClientIp, parseIp } from "./cidr.js";
 import { resolveNames } from "./activity-label.js";
 import { reportCsv, summarize } from "./reports.js";
 import { peopleWithAccess, planRevocation, reviewClock, type Campaign, type ReviewDraft } from "./review.js";
@@ -340,6 +340,9 @@ export class Service {
         expectedPolicyHash: expected.hash,
         expectedPolicyId: expected.policyId,
         assignedPolicyId: row.assignedPolicyId || "",
+        tags: row.tags || [],
+        clientIp: row.clientIp || "",
+        reportedDomain: row.reportedDomain || "",
         policySource: expected.source,
         policyMatch: expected.matched,
         expectedPolicyName: expected.policyName,
@@ -1155,7 +1158,7 @@ export class Service {
         hostname: endpoint.hostname,
         ipAddresses: this.endpointFacts(endpoint).ipAddresses,
         tags: endpoint.tags || [],
-        domain: endpoint.domain || "",
+        domain: this.endpointFacts(endpoint).domain,
         os: endpoint.os,
       },
     };
@@ -1166,6 +1169,7 @@ export class Service {
     this.touch(endpoint);
     this.ensureRollups(endpoint.tenantId);
     const accepted = [];
+    const throttled: string[] = [];
     const windowSec = coalesceWindowSec();
     const maxPerMin = endpointMaxPerMin();
     const expected = this.expectedPolicy(endpoint);
@@ -1176,13 +1180,13 @@ export class Service {
         accepted.push({ clientEventId, seq: existing.seq, hash: existing.hash });
         continue;
       }
-      if (this.endpointBurstExceeded(endpoint, maxPerMin)) {
+      const eventType = clip(event.type || "device.blocked", 60);
+      if (!criticalSecurityEvent(eventType) && this.endpointBurstExceeded(endpoint, maxPerMin)) {
         this.noteThrottle(endpoint);
-        accepted.push({ clientEventId, seq: 0, hash: "", throttled: true });
+        throttled.push(clientEventId);
         continue;
       }
       const device: Device = event.device || { vendorId: "", productId: "", serial: "", class: "" };
-      const eventType = clip(event.type || "device.blocked", 60);
       const detail = clip(sanitizeSensitiveDetail(eventType, event.detail || ""), 4000);
       const decision = clip(event.decision || "", 20);
       const observedAt = clip(event.observedAt || nowIso(), 40);
@@ -1228,7 +1232,7 @@ export class Service {
       }
       accepted.push({ clientEventId, seq: stored.seq, hash: stored.hash });
     }
-    return { accepted };
+    return { accepted, throttled, retryAfter: throttled.length ? 60 : 0 };
   }
 
   inventory(endpoint: Endpoint, devices: Device[]) {
@@ -1253,9 +1257,9 @@ export class Service {
     if (Array.isArray(info.ipAddresses)) {
       endpoint.ipAddresses = info.ipAddresses.map((item) => clip(String(item), 64)).filter((item) => Boolean(parseIp(item))).slice(0, 16);
     }
-    if (info.clientIp && parseIp(info.clientIp)) endpoint.clientIp = clip(info.clientIp, 64);
-    if (info.domain) endpoint.domain = clip(info.domain, 180);
-    if (Array.isArray(info.tags)) endpoint.tags = info.tags.map((item) => clip(String(item), 64)).filter(Boolean).slice(0, 32);
+    const observed = observedClientIp(info.clientIp || "");
+    if (observed) endpoint.clientIp = clip(observed, 64);
+    if (info.domain) endpoint.reportedDomain = clip(info.domain, 180);
     endpoint.lastSeenAt = nowIso();
     if (endpoint.restoredAt) endpoint.restoredAt = "";
     if (info.machineId) this.bindMachineId(endpoint, info.machineId);
@@ -1582,18 +1586,35 @@ export class Service {
   }
 
   private endpointFacts(endpoint: Endpoint) {
-    const ips = (endpoint.ipAddresses || []).filter(Boolean);
-    if (ips.length === 0 && endpoint.clientIp && parseIp(endpoint.clientIp)) ips.push(endpoint.clientIp);
+    const observed = observedClientIp(endpoint.clientIp || "");
     return {
       groupIds: endpoint.groupIds || [],
       intune: endpoint.intune,
       hostname: endpoint.hostname,
       os: endpoint.os,
       osVersion: endpoint.osVersion,
-      domain: endpoint.domain || "",
-      ipAddresses: ips,
+      domain: this.verifiedDomain(endpoint),
+      ipAddresses: observed ? [observed] : [],
       tags: endpoint.tags || [],
     };
+  }
+
+  /** Domain targeting uses directory-backed membership only. Heartbeat domain is informational. */
+  private verifiedDomain(endpoint: Endpoint): string {
+    const tenant = this.store.getTenant(endpoint.tenantId);
+    if (endpoint.entraDeviceId && tenant?.entraTenantId) return tenant.entraTenantId;
+    if ((endpoint.groupIds || []).length > 0 && tenant?.adBaseDn) return tenant.adBaseDn;
+    return "";
+  }
+
+  setEndpointTags(tenantId: string, endpointId: string, tags: string[], actor: Actor) {
+    this.assertNotAuditor(actor);
+    this.requirePermission(tenantId, actor, "endpoints:manage", this.scopeTargetForEndpoint(tenantId, endpointId));
+    const endpoint = this.ownedEndpoint(tenantId, endpointId);
+    endpoint.tags = tags.map((item) => clip(String(item), 64)).filter(Boolean).slice(0, 32);
+    this.store.updateEndpoint(endpoint);
+    this.audit(tenantId, endpoint.id, "endpoint.tags", "allow", actor.label, `Updated tags for ${endpoint.hostname}`, {}, deviceBlank());
+    return { endpointId: endpoint.id, tags: endpoint.tags };
   }
 
   assignEndpointPolicy(tenantId: string, endpointId: string, policyId: string, actor: Actor) {
@@ -1705,7 +1726,7 @@ export class Service {
     this.ensureRollups(tenantId);
     const endpoints = liveEndpoints(this.store.listEndpoints(tenantId));
     const names = new Map(endpoints.map((row) => [row.id, row.hostname]));
-    const summary = summarize(this.reportEvents(tenantId, range), endpoints, names);
+    const summary = this.reportFromRollups(tenantId, range, endpoints, names) || summarize(this.reportEvents(tenantId, range), endpoints, names);
     return { summary, csv: reportCsv(summary) };
   }
 
@@ -2172,14 +2193,18 @@ export class Service {
     const policies = this.store.listPolicies(tenantId);
     const fleet = this.fleetView(tenantId);
     const liveIds = new Set(live.map((row) => row.id));
+    const rolled = this.executiveFromRollups(tenantId, range, now, names, liveIds);
     return { ...executiveSummary({
       now,
       range,
       exceptions: policies.flatMap((policy) => policy.document.exceptions || []),
       grants: this.store.listGrants(tenantId).filter((grant) => !grant.endpointId || liveIds.has(grant.endpointId)),
-      events: this.executiveFromRollups(tenantId, range, now, names, liveIds),
+      events: rolled.events,
       reviews: this.campaigns(tenantId),
       endpointNames: names,
+      blockedByDay: rolled.blockedByDay,
+      topUsers: rolled.topUsers,
+      topEndpoints: rolled.topEndpoints,
     }), fleet };
   }
 
@@ -2945,6 +2970,58 @@ export class Service {
   chainStatus(tenantId: string, full = false) {
     this.requireTenant(tenantId);
     return cachedChainStatus(this.store, tenantId, { full });
+  }
+
+  private reportFromRollups(tenantId: string, range: { from?: string; to?: string }, endpoints: { lastSeenAt: string; revokedAt?: string }[], names: Map<string, string>) {
+    this.ensureRollups(tenantId);
+    const fromDay = (range.from || "").slice(0, 10);
+    const toDay = (range.to || "").slice(0, 10);
+    const rollups = this.store.listRollups(tenantId, fromDay, toDay);
+    if (rollups.length === 0) return undefined;
+    const users = new Map<string, number>();
+    const devices = new Map<string, number>();
+    const computers = new Map<string, number>();
+    const scans = { clean: 0, infected: 0, failed: 0, incomplete: 0, exempt: 0 };
+    let jit = 0;
+    let policyChanges = 0;
+    let exceptions = 0;
+    let reviews = 0;
+    for (const row of rollups) {
+      if (row.eventType === "scan.clean") scans.clean += row.count;
+      if (row.eventType === "scan.infected") scans.infected += row.count;
+      if (row.eventType === "scan.failed") scans.failed += row.count;
+      if (row.eventType === "scan.incomplete") scans.incomplete += row.count;
+      if (row.eventType === "exception.scan_exempt" || row.eventType === "scan.exempt") scans.exempt += row.count;
+      if (row.eventType.startsWith("jit.")) jit += row.count;
+      if (row.eventType === "policy.updated") policyChanges += row.count;
+      if (row.eventType.startsWith("exception.")) exceptions += row.count;
+      if (row.eventType.startsWith("access.review.")) reviews += row.count;
+      const blocked = row.eventType === "device.blocked" || (row.decision === "block" && row.eventType.startsWith("device."));
+      if (!blocked) continue;
+      const hostname = names.get(row.endpointId) || "";
+      const person = peopleLabel(row.actor, hostname);
+      users.set(person, (users.get(person) || 0) + row.count);
+      computers.set(hostname || row.endpointId || "unknown", (computers.get(hostname || row.endpointId || "unknown") || 0) + row.count);
+      devices.set(row.endpointId || "unknown", (devices.get(row.endpointId || "unknown") || 0) + row.count);
+    }
+    const rank = (map: Map<string, number>) => [...map.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+    const enrolled = endpoints.filter((row) => !row.revokedAt);
+    const now = Date.now();
+    return {
+      blockedByUser: rank(users),
+      blockedByDevice: rank(devices),
+      blockedByComputer: rank(computers),
+      scans,
+      jit,
+      policyChanges,
+      exceptions,
+      reviews,
+      coverage: {
+        enrolled: enrolled.length,
+        online: enrolled.filter((row) => Date.parse(row.lastSeenAt) >= now - 15 * 60_000).length,
+        stale: enrolled.filter((row) => !Number.isFinite(Date.parse(row.lastSeenAt)) || Date.parse(row.lastSeenAt) < now - 24 * 3600_000).length,
+      },
+    };
   }
 
   private reportEvents(tenantId: string, query: { from?: string; to?: string }) {
@@ -4121,9 +4198,13 @@ export class Service {
       const batch = this.store.deleteEventsBefore(tenantId, cutoff, 200);
       if (batch.deleted === 0) break;
       deleted += batch.deleted;
-      this.store.putChainCheckpoint({ tenantId, lastSeq: batch.lastSeq, lastHash: batch.lastHash, prunedAt: nowIso() });
+      const checkpoint = { tenantId, lastSeq: batch.lastSeq, lastHash: batch.lastHash, prunedAt: nowIso() };
+      this.store.putChainCheckpoint({ ...checkpoint, signature: signCheckpoint(checkpoint) });
     }
     resetChainCache(this.store);
+    if (deleted > 0) {
+      this.audit(tenantId, "", "events.pruned", "allow", actor?.label || "system", `Pruned ${deleted} raw events older than ${days} days`, {}, deviceBlank());
+    }
     return { deleted, retentionDays: days };
   }
 
@@ -4135,8 +4216,8 @@ export class Service {
 
   private endpointBurstExceeded(endpoint: Endpoint, maxPerMin: number): boolean {
     const cutoff = Date.now() - 60_000;
-    const recent = this.store.recentEndpointEvents(endpoint.tenantId, endpoint.id, maxPerMin + 5);
-    return recent.filter((event) => Date.parse(event.recordedAt) >= cutoff).length >= maxPerMin;
+    const recent = this.store.recentEndpointEvents(endpoint.tenantId, endpoint.id, maxPerMin + 20);
+    return recent.filter((event) => Date.parse(event.recordedAt) >= cutoff && !criticalSecurityEvent(event.type)).length >= maxPerMin;
   }
 
   private noteThrottle(endpoint: Endpoint) {
@@ -4171,28 +4252,37 @@ export class Service {
     const toDay = new Date(now).toISOString().slice(0, 10);
     const rollups = this.store.listRollups(tenantId, fromDay, toDay);
     if (rollups.length === 0) {
-      return this.executiveEvents(tenantId, range, now).filter((event) => !event.endpointId || liveIds.has(event.endpointId)).map((event) => ({
-        ...event,
-        actor: peopleLabel(event.actor, names.get(event.endpointId || "") || ""),
-      }));
+      return {
+        events: this.executiveEvents(tenantId, range, now).filter((event) => !event.endpointId || liveIds.has(event.endpointId)).map((event) => ({
+          ...event,
+          actor: peopleLabel(event.actor, names.get(event.endpointId || "") || ""),
+        })),
+      };
     }
-    const events: { type: string; decision: string; actor: string; endpointId?: string; recordedAt: string; serial?: string }[] = [];
+    const byDay = new Map<string, number>();
+    for (let day = 0; day < days; day++) {
+      byDay.set(new Date(now - (days - 1 - day) * 86400000).toISOString().slice(0, 10), 0);
+    }
+    const users = new Map<string, number>();
+    const computers = new Map<string, number>();
     for (const row of rollups) {
       if (row.endpointId && !liveIds.has(row.endpointId) && row.endpointId !== "") continue;
       const blocked = row.eventType === "device.blocked" || (row.decision === "block" && row.eventType.startsWith("device."));
       if (!blocked) continue;
+      if (byDay.has(row.day)) byDay.set(row.day, (byDay.get(row.day) || 0) + row.count);
       const hostname = names.get(row.endpointId) || "";
-      for (let i = 0; i < row.count; i++) {
-        events.push({
-          type: row.eventType,
-          decision: row.decision,
-          actor: peopleLabel(row.actor, hostname),
-          endpointId: row.endpointId,
-          recordedAt: `${row.day}T00:00:00.000Z`,
-        });
-      }
+      const person = peopleLabel(row.actor, hostname);
+      users.set(person, (users.get(person) || 0) + row.count);
+      const computer = hostname || row.endpointId || "unknown";
+      computers.set(computer, (computers.get(computer) || 0) + row.count);
     }
-    return events;
+    const rank = (map: Map<string, number>) => [...map.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key)).slice(0, 10);
+    return {
+      events: [] as { type: string; decision: string; actor: string; endpointId?: string; recordedAt: string }[],
+      blockedByDay: [...byDay.entries()].map(([day, count]) => ({ day, count })),
+      topUsers: rank(users),
+      topEndpoints: rank(computers),
+    };
   }
 }
 
@@ -4229,6 +4319,10 @@ function noteUnlockFailure(endpointId: string) {
 function norm(value: string): string {
   const parsed = canonicalId(value);
   return parsed.ok ? parsed.id : clip(value, 8).toLowerCase();
+}
+
+function criticalSecurityEvent(type: string): boolean {
+  return type === "device.blocked" || type.startsWith("jit.") || type.startsWith("agent.update.") || type.startsWith("endpoint.");
 }
 
 function deviceBlank() {

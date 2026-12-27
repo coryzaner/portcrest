@@ -186,15 +186,6 @@ export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: 
     user: context?.user?.upn,
     groupIds: context?.user?.groupIds,
   });
-  if (dynamic) {
-    return withRemovable({
-      blockExecution: policy.removable?.blockExecution ?? false,
-      readOnly: policy.removable?.readOnly ?? false,
-      requireEncryption: policy.removable?.requireEncryption ?? false,
-      encryptionUnknown: policy.removable?.encryptionUnknown === "block" ? "block" as const : "readOnly" as const,
-      unencryptedAction: policy.removable?.unencryptedAction === "readOnly" ? "readOnly" as const : "block" as const,
-    }, device, dynamic);
-  }
   const rules = policy.usb?.rules ?? [];
   const removable = {
     blockExecution: policy.removable?.blockExecution ?? false,
@@ -245,6 +236,7 @@ export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: 
       readOnly: Boolean(chosen.rule.readOnly) && (action === "allow" || action === "audit"),
       noExec: false,
       reason: "usb rule",
+      ruleName: chosen.rule.comment || chosen.rule.id,
     };
   } else if (device.class === "storage") {
     decision = {
@@ -270,6 +262,8 @@ export function evaluate(policy: LoosePolicy, input: Device, context?: { user?: 
       ? { action: channel, ruleId: "", readOnly: false, noExec: false, reason: "channel policy" }
       : { action: "allow", ruleId: "", readOnly: false, noExec: false, reason: "default allow" };
   }
+  const staticBlock = decision.action === "block" && Boolean(decision.ruleId);
+  if (dynamic && !staticBlock) decision = dynamic;
   const compound = evaluateCompound((policy as PolicyDocument).compound, device, context?.user, context?.endpoint);
   if (compound) decision = compound;
   return withRemovable(removable, device, decision);

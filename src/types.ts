@@ -247,6 +247,7 @@ export type Decision = {
   readOnly: boolean;
   noExec: boolean;
   reason: string;
+  ruleName?: string;
 };
 
 export type IntuneState = "not_enrolled" | "compliant" | "noncompliant" | "unknown";

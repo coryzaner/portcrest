@@ -59,3 +59,25 @@ test("dynamic device rules honor type, subnet, and explicit deny wins", () => {
   const bluetooth = evaluateDynamicRules(rules, { ...device, class: "bluetooth", name: "CSR" }, {});
   assert.equal(bluetooth, null);
 });
+
+test("static USB block beats a dynamic allow or read-only rule", () => {
+  const doc = completePolicy({
+    ...emptyPolicy(),
+    usb: { defaultAction: "allow", rules: [{ id: "block-abc", action: "block", vendorId: "", productId: "", serial: "ABC", class: "", comment: "Block ABC" }] },
+    dynamicRules: [{ id: "allow-storage", name: "Allow storage", priority: 10, action: "allow", enabled: true, deviceType: "mass_storage", namePattern: "", vendorPattern: "", productPattern: "", serialPattern: "", userPatterns: [], groupIds: [], hostnamePatterns: [], ipCidrs: [], tags: [] }],
+  });
+  const decision = evaluate(doc, { vendorId: "0951", productId: "1666", serial: "ABC", class: "storage", name: "Kingston" });
+  assert.equal(decision.action, "block");
+  assert.equal(decision.ruleId, "block-abc");
+});
+
+test("IPv4-mapped IPv6 matches the IPv4 address", () => {
+  assert.equal(ipInCidr("::ffff:192.168.68.10", "192.168.68.0/24"), true);
+  assert.equal(ipInCidr("::ffff:192.168.69.10", "192.168.68.0/24"), false);
+});
+
+test("USB class wins over a flash keyword in the device name", async () => {
+  const { deviceTypeOf } = await import("../src/dynamic-policy.js");
+  assert.equal(deviceTypeOf({ class: "bluetooth", name: "Flash Radio" }), "bluetooth");
+  assert.equal(deviceTypeOf({ class: "", name: "Flash Drive" }), "mass_storage");
+});

@@ -99,6 +99,7 @@ export type Endpoint = {
   ipAddresses?: string[];
   clientIp?: string;
   domain?: string;
+  reportedDomain?: string;
   tags?: string[];
 };
 
@@ -159,6 +160,7 @@ export type ChainCheckpoint = {
   lastSeq: number;
   lastHash: string;
   prunedAt: string;
+  signature?: string;
 };
 
 export type EnrollToken = {
@@ -576,9 +578,11 @@ export async function openSqlite(dir: string): Promise<Store> {
       tenant_id TEXT PRIMARY KEY,
       last_seq INTEGER NOT NULL,
       last_hash TEXT NOT NULL,
-      pruned_at TEXT NOT NULL
+      pruned_at TEXT NOT NULL,
+      signature TEXT NOT NULL DEFAULT ''
     );
   `);
+  try { db.exec("ALTER TABLE event_chain_checkpoints ADD COLUMN signature TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
   const store = new SqliteStore(db);
   if (store.listTenants().length === 0 && process.env.USBC_DEMO !== "0") seedDemo(store);
   else repairSampleLabApprovers(store);
@@ -679,11 +683,11 @@ class SqliteStore implements Store {
     return { deleted: doomed.length, lastSeq: last.seq, lastHash: last.hash };
   }
   getChainCheckpoint(tenantId: string) {
-    const row = this.db.prepare("SELECT tenant_id AS tenantId, last_seq AS lastSeq, last_hash AS lastHash, pruned_at AS prunedAt FROM event_chain_checkpoints WHERE tenant_id = ?").get(tenantId) as ChainCheckpoint | undefined;
+    const row = this.db.prepare("SELECT tenant_id AS tenantId, last_seq AS lastSeq, last_hash AS lastHash, pruned_at AS prunedAt, signature FROM event_chain_checkpoints WHERE tenant_id = ?").get(tenantId) as ChainCheckpoint | undefined;
     return row;
   }
   putChainCheckpoint(row: ChainCheckpoint) {
-    this.db.prepare("INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at) VALUES (?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at").run(row.tenantId, row.lastSeq, row.lastHash, row.prunedAt);
+    this.db.prepare("INSERT INTO event_chain_checkpoints (tenant_id, last_seq, last_hash, pruned_at, signature) VALUES (?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, pruned_at = excluded.pruned_at, signature = excluded.signature").run(row.tenantId, row.lastSeq, row.lastHash, row.prunedAt, row.signature || "");
   }
   eventByClient(endpointId: string, clientEventId: string) {
     if (!clientEventId) return undefined;

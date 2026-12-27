@@ -178,6 +178,7 @@ type Decision struct {
 	ReadOnly bool   `json:"readOnly"`
 	NoExec   bool   `json:"noExec"`
 	Reason   string `json:"reason"`
+	RuleName string `json:"ruleName,omitempty"`
 }
 
 type Grant struct {
@@ -207,9 +208,7 @@ func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 			dynCtx.GroupIDs = ctx.User.GroupIDs
 		}
 	}
-	if decision, ok := EvaluateDynamicRules(doc.DynamicRules, device, dynCtx); ok {
-		return withRemovable(doc.Removable, device, decision)
-	}
+	dynamic, dynamicOK := EvaluateDynamicRules(doc.DynamicRules, device, dynCtx)
 	removable := doc.Removable
 	var best int
 	var matched []struct {
@@ -249,7 +248,7 @@ func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 			}
 		}
 		action := normAction(chosen.rule.Action)
-		decision = Decision{Action: action, RuleID: chosen.rule.ID, Reason: "usb rule"}
+		decision = Decision{Action: action, RuleID: chosen.rule.ID, RuleName: chosen.rule.Comment, Reason: "usb rule"}
 		if chosen.rule.ReadOnly && (action == Allow || action == Audit) {
 			decision.ReadOnly = true
 		}
@@ -271,6 +270,10 @@ func EvaluateWith(doc Document, input Device, ctx CompoundContext) Decision {
 		decision = Decision{Action: channel, Reason: "channel policy"}
 	} else {
 		decision = Decision{Action: Allow, Reason: "default allow"}
+	}
+	staticBlock := decision.Action == Block && decision.RuleID != ""
+	if dynamicOK && !staticBlock {
+		decision = dynamic
 	}
 	if compound, ok := EvaluateCompound(doc.Compound, device, ctx); ok {
 		decision = compound

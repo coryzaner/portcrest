@@ -63,11 +63,11 @@ func EvaluateDynamicRules(rules []DynamicRule, device Device, ctx DynamicContext
 	}
 	switch strings.ToLower(chosen.Action) {
 	case "block":
-		return Decision{Action: Block, RuleID: chosen.ID, Reason: name}, true
+		return Decision{Action: Block, RuleID: chosen.ID, RuleName: name, Reason: name}, true
 	case "read_only":
-		return Decision{Action: Allow, RuleID: chosen.ID, ReadOnly: true, Reason: name}, true
+		return Decision{Action: Allow, RuleID: chosen.ID, RuleName: name, ReadOnly: true, Reason: name}, true
 	default:
-		return Decision{Action: Allow, RuleID: chosen.ID, Reason: name}, true
+		return Decision{Action: Allow, RuleID: chosen.ID, RuleName: name, Reason: name}, true
 	}
 }
 

@@ -161,5 +161,7 @@ CREATE TABLE IF NOT EXISTS event_chain_checkpoints (
   tenant_id text PRIMARY KEY,
   last_seq integer NOT NULL,
   last_hash text NOT NULL,
-  pruned_at text NOT NULL
+  pruned_at text NOT NULL,
+  signature text NOT NULL DEFAULT ''
 );
+ALTER TABLE event_chain_checkpoints ADD COLUMN IF NOT EXISTS signature text NOT NULL DEFAULT '';

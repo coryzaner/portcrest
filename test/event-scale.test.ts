@@ -47,10 +47,13 @@ test("ingest coalesces repeats, throttles bursts, writes rollups, and prunes wit
   process.env.EVENT_ENDPOINT_MAX_PER_MIN = "2";
   const burst = [];
   for (let i = 0; i < 6; i++) {
-    burst.push({ ...event, clientEventId: `burst-${i}`, serial: `S${i}`, device: { ...event.device, serial: `S${i}` } });
+    burst.push({ ...event, type: "device.allowed", decision: "allow", clientEventId: `burst-${i}`, serial: `S${i}`, device: { ...event.device, serial: `S${i}` } });
   }
   const flooded = service.ingest(endpoint, burst);
-  assert.equal(flooded.accepted.some((row) => row.throttled), true);
+  assert.equal((flooded.throttled || []).length > 0, true);
+  assert.equal(flooded.accepted.some((row) => (flooded.throttled || []).includes(row.clientEventId)), false);
+  const blocked = service.ingest(endpoint, [{ ...event, clientEventId: "block-during-burst", serial: "BLOCK1", device: { ...event.device, serial: "BLOCK1" } }]);
+  assert.equal(blocked.accepted[0]?.clientEventId, "block-during-burst");
   delete process.env.EVENT_ENDPOINT_MAX_PER_MIN;
 
   const old = store.listEvents(endpoint.tenantId)[0];
@@ -59,6 +62,32 @@ test("ingest coalesces repeats, throttles bursts, writes rollups, and prunes wit
   const pruned = service.pruneEvents(endpoint.tenantId, actor);
   assert.ok(pruned.deleted >= 0);
   assert.equal(verifyTenantChain(store, endpoint.tenantId).intact, true);
+  if (pruned.deleted > 0) {
+    assert.equal(store.listEvents(endpoint.tenantId).some((row) => row.type === "events.pruned"), true);
+    const checkpoint = store.getChainCheckpoint(endpoint.tenantId);
+    assert.ok(checkpoint?.signature);
+    store.putChainCheckpoint({ ...checkpoint!, signature: "AAAA" });
+    assert.equal(verifyTenantChain(store, endpoint.tenantId).intact, false);
+  }
+});
+
+test("heartbeat tags and reported IPs cannot elevate dynamic targeting", () => {
+  const store = memoryDemo();
+  const service = new Service(store);
+  const endpoint = store.listEndpoints("ten_lab")[0];
+  const policy = store.listPolicies("ten_lab")[0];
+  policy.priority = 1;
+  policy.document = { ...policy.document, dynamicTarget: { enabled: true, matchMode: "all", hostnamePatterns: [], ipCidrs: ["192.168.68.0/24"], osPatterns: [], domainPatterns: [], tags: ["office"], groupIds: [] } };
+  store.updatePolicy(policy);
+  service.heartbeat(endpoint, { ipAddresses: ["192.168.68.10"], tags: ["office"], domain: "corp.example", clientIp: "203.0.113.9" });
+  const updated = store.getEndpoint(endpoint.id)!;
+  assert.deepEqual(updated.tags || [], []);
+  assert.equal(updated.clientIp, "203.0.113.9");
+  assert.equal(updated.reportedDomain, "corp.example");
+  const resolved = service.endpoints("ten_lab").find((row) => row.id === endpoint.id);
+  assert.notEqual(resolved?.policySource, "dynamic");
+  service.setEndpointTags("ten_lab", endpoint.id, ["office"], actor);
+  assert.deepEqual(store.getEndpoint(endpoint.id)?.tags, ["office"]);
 });
 
 test("add to policy enforces tenant isolation and policy write", () => {

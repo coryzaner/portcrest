@@ -1,5 +1,20 @@
 import { GENESIS, verifyChainFrom, type VerifyResult } from "./chain.js";
-import type { Store, StoredEvent } from "./store.js";
+import { signBytes, verifyBytes } from "./signing.js";
+import type { ChainCheckpoint, Store, StoredEvent } from "./store.js";
+
+export function checkpointPayload(row: Pick<ChainCheckpoint, "tenantId" | "lastSeq" | "lastHash" | "prunedAt">): string {
+  return [row.tenantId, String(row.lastSeq), row.lastHash, row.prunedAt].join("\n");
+}
+
+export function signCheckpoint(row: Pick<ChainCheckpoint, "tenantId" | "lastSeq" | "lastHash" | "prunedAt">): string {
+  return signBytes(checkpointPayload(row)).toString("base64");
+}
+
+export function checkpointValid(row: ChainCheckpoint | undefined): boolean {
+  if (!row) return true;
+  if (!row.signature) return false;
+  return verifyBytes(checkpointPayload(row), Buffer.from(row.signature, "base64"));
+}
 
 type CacheEntry = {
   seq: number;
@@ -25,6 +40,9 @@ export function resetChainCache(store?: Store): void {
 
 export function verifyTenantChain(store: Store, tenantId: string, batchSize = 1000): VerifyResult {
   const checkpoint = store.getChainCheckpoint(tenantId);
+  if (checkpoint && !checkpointValid(checkpoint)) {
+    return { intact: false, checked: 0, brokenAt: checkpoint.lastSeq, reason: "The prune checkpoint signature is missing or invalid." };
+  }
   let prev = checkpoint?.lastHash || GENESIS;
   let lastSeq = checkpoint?.lastSeq || 0;
   let checked = 0;

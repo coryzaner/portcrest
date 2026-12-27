@@ -38,3 +38,26 @@ func TestDynamicRulesDenyWins(t *testing.T) {
 		t.Fatalf("deny should win, got %+v", got)
 	}
 }
+
+func TestStaticUSBBlockBeatsDynamicAllow(t *testing.T) {
+	on := true
+	doc := Document{
+		USB: USB{DefaultAction: "allow", Rules: []Rule{{ID: "block-abc", Action: "block", Serial: "ABC"}}},
+		DynamicRules: []DynamicRule{
+			{ID: "allow-storage", Name: "Allow storage", Priority: 10, Action: "allow", Enabled: &on, DeviceType: "mass_storage"},
+		},
+	}
+	got := Evaluate(doc, Device{VendorID: "0951", ProductID: "1666", Serial: "ABC", Class: "storage", Name: "Kingston"})
+	if got.Action != Block || got.RuleID != "block-abc" {
+		t.Fatalf("static block should win, got %+v", got)
+	}
+}
+
+func TestMappedIPv6AndDeviceTypeParity(t *testing.T) {
+	if !IPInCIDR("::ffff:192.168.68.10", "192.168.68.0/24") {
+		t.Fatal("mapped ipv6 should match ipv4 cidr")
+	}
+	if DeviceTypeOf(Device{Class: "bluetooth", Name: "Flash Radio"}) != "bluetooth" {
+		t.Fatal("bluetooth class should win over flash in the name")
+	}
+}

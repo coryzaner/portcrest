@@ -44,6 +44,7 @@ type Event struct {
 	Type     string
 	Decision string
 	RuleID   string
+	RuleName string
 	Detail   string
 	ReadOnly bool
 	Device   policy.Device
@@ -265,7 +266,7 @@ func EventsFrom(doc policy.Document, grants []policy.Grant, devices []Observed, 
 			kind = "device.audited"
 		}
 		events = append(events, Event{
-			Type: kind, Decision: string(effect.Decision.Action), RuleID: effect.Decision.RuleID, Detail: effect.Decision.Reason, ReadOnly: effect.Decision.ReadOnly,
+			Type: kind, Decision: string(effect.Decision.Action), RuleID: effect.Decision.RuleID, RuleName: effect.Decision.RuleName, Detail: effect.Decision.Reason, ReadOnly: effect.Decision.ReadOnly,
 			Device: policy.Device{
 				VendorID: effect.Device.VendorID, ProductID: effect.Device.ProductID, Serial: effect.Device.Serial,
 				Class: effect.Device.Class, Name: effect.Device.Name, Encrypted: effect.Device.Encrypted, Baseline: effect.Device.Baseline,

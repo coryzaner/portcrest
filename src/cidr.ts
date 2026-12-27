@@ -8,10 +8,37 @@ export function cidrError(value: string): string | null {
 }
 
 export function parseIp(value: string): ParsedIp | null {
-  const text = (value || "").trim();
+  const text = stripObservedIp(value);
   if (!text || text.length > MAX_CIDR) return null;
-  if (text.includes(":")) return parseIpv6(text);
+  if (text.includes(":")) {
+    const mapped = ipv4Mapped(text);
+    if (mapped) return parseIpv4(mapped);
+    return parseIpv6(text);
+  }
   return parseIpv4(text);
+}
+
+export function observedClientIp(value: string): string {
+  const parsed = parseIp(value);
+  if (!parsed) return "";
+  if (parsed.family === 4) return parsed.bytes.join(".");
+  return stripObservedIp(value);
+}
+
+function stripObservedIp(value: string): string {
+  let text = (value || "").trim();
+  if (text.startsWith("[") && text.includes("]")) text = text.slice(1, text.indexOf("]"));
+  if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(text)) text = text.slice(0, text.lastIndexOf(":"));
+  return text;
+}
+
+function ipv4Mapped(text: string): string {
+  const lower = text.toLowerCase();
+  const marker = ":ffff:";
+  const at = lower.lastIndexOf(marker);
+  if (at < 0) return "";
+  const tail = text.slice(at + marker.length);
+  return tail.includes(".") ? tail : "";
 }
 
 export function parseCidr(value: string): { ip: ParsedIp; prefix: number } | null {

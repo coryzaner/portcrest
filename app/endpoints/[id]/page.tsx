@@ -44,6 +44,14 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
         <h2>Policy on this endpoint</h2>
         <p>Currently using <strong>{current?.name || "no policy"}</strong>{current ? ` · ${current.mode}` : ""}. {row.assignedPolicyId ? "This computer has a policy assigned directly." : row.policySource === "dynamic" ? `This computer matched dynamic targeting (${(row.policyMatch || []).join(", ") || "criteria"}).` : "This computer is using automatic matching."}</p>
         <QuickActions tenantId={ctx.tenant.id} readOnly={ctx.viewer.role === "auditor"} kind="endpoint" endpointId={row.id} />
+        {ctx.viewer.role !== "auditor" ? (
+          <form method="post" action="/api/v1/endpoints/tags" className="fields">
+            <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+            <input type="hidden" name="endpointId" value={row.id} />
+            <label className="field">Admin tags<input name="tags" defaultValue={(row.tags || []).join(", ")} placeholder="office, lab" /></label>
+            <button className="button" type="submit">Save tags</button>
+          </form>
+        ) : <p className="note">Tags: {(row.tags || []).join(", ") || "none"}</p>}
         <EndpointPolicyForm
           tenantId={ctx.tenant.id}
           endpointId={row.id}
