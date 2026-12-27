@@ -16,7 +16,7 @@ import { memoryDemo, storeFor } from "../src/store.js";
 import { Service, ServiceError } from "../src/service.js";
 
 const admin = { label: "Admin", kind: "person" as const, memberId: "admin", stage: "preview" as const, role: "admin" as const };
-const operator = { label: "Operator", kind: "person" as const, memberId: "op", stage: "preview" as const, role: "approver" as const };
+const operator = { label: "Operator", kind: "person" as const, memberId: "op", stage: "preview" as const, role: "operator" as const };
 const auditor = { label: "Auditor", kind: "person" as const, memberId: "auditor", stage: "preview" as const, role: "auditor" as const };
 const requester = { label: "Requester", kind: "person" as const, memberId: "req", stage: "preview" as const, role: "requester" as const };
 

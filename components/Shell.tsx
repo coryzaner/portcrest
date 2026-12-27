@@ -27,7 +27,7 @@ export function Shell({ product, viewer, tenants, tenant, path, counts, endpoint
   cloudflareAccess?: boolean;
   children: React.ReactNode;
 }) {
-  const readOnly = viewer.role === "auditor" || viewer.role === "requester";
+  const readOnly = viewer.role === "auditor" || viewer.role === "requester" || viewer.role === "viewer";
   const badge = signedInBadge(viewer, { entraLogin, cloudflareAccess });
   const body = <SidebarBody product={product} viewer={viewer} tenants={tenants} tenant={tenant} path={path} counts={counts} readOnly={readOnly} />;
   return (

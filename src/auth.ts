@@ -1,7 +1,7 @@
 import { getIdentity } from "../cursor/identity.js";
 import { sessionCookie, type EntraSession } from "./session.js";
 
-export type ConsoleRole = "admin" | "approver" | "auditor" | "manager" | "requester";
+export type ConsoleRole = "admin" | "approver" | "auditor" | "manager" | "requester" | "viewer" | "operator";
 
 export type Viewer = {
   label: string;
@@ -36,7 +36,8 @@ export function allowAllTenantUsers(env: NodeJS.ProcessEnv = process.env): boole
 
 export function roleAllows(role: ConsoleRole, need: "admin" | "approver"): boolean {
   if (role === "admin") return true;
-  return need === "approver" && role === "approver";
+  if (need === "admin") return false;
+  return role === "approver" || role === "operator";
 }
 
 function emailAllowlist(value: string | undefined): Set<string> {
@@ -54,9 +55,11 @@ export function cloudflareAccessRole(email: string, env: NodeJS.ProcessEnv = pro
 
 export function primaryRole(roles: ConsoleRole[]): ConsoleRole {
   if (roles.includes("admin")) return "admin";
+  if (roles.includes("operator")) return "operator";
   if (roles.includes("approver")) return "approver";
   if (roles.includes("manager")) return "manager";
   if (roles.includes("auditor")) return "auditor";
+  if (roles.includes("viewer")) return "viewer";
   if (roles.includes("requester")) return "requester";
   return "requester";
 }
