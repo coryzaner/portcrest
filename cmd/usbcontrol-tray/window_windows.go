@@ -13,12 +13,16 @@ import (
 )
 
 const (
-	wsOverlappedWindow = 0x00CF0000
-	swHide             = 0
-	swShow             = 5
-	swRestore          = 9
-	wmPaint            = 0x000F
-	wmSize             = 0x0005
+	wsOverlappedWindow  = 0x00CF0000
+	swHide              = 0
+	swShow              = 5
+	swRestore           = 9
+	wmPaint             = 0x000F
+	wmSize              = 0x0005
+	wmShowWindow        = 0x0018
+	wmWindowPosChanged  = 0x0047
+	webviewHTMLMaxBytes = 2 << 20
+	portcrestWindowBG   = 0x00140e0b // COLORREF for #0b0e14
 )
 
 var (
@@ -28,11 +32,20 @@ var (
 	webviewOK   bool
 	pendingPage string
 	uiReady     bool
+	navFailed   bool
 )
 
 func createMainWindow(instance uintptr) {
 	className := w("PortCrestWebView")
-	wc := wndClass{instance: instance, wndProc: mainProcRef, cursor: call(user32, "LoadCursorW", 0, 32512), icon: icon, smallIcon: iconSmall, class: className}
+	wc := wndClass{
+		instance:   instance,
+		wndProc:    mainProcRef,
+		cursor:     call(user32, "LoadCursorW", 0, 32512),
+		icon:       icon,
+		smallIcon:  iconSmall,
+		background: call(gdi32, "CreateSolidBrush", portcrestWindowBG),
+		class:      className,
+	}
 	wc.size = uint32(unsafe.Sizeof(wc))
 	call(user32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc)))
 	mainHwnd = call(user32, "CreateWindowExW", 0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(w("PortCrest"))), wsOverlappedWindow, 80, 60, 1180, 760, 0, 0, instance, 0)
@@ -56,6 +69,15 @@ func startWebView() error {
 	chromium.DataPath = webviewDataPath()
 	chromium.MessageCallback = onWebMessage
 	chromium.NavigationCompletedCallback = func(sender *edge.ICoreWebView2, args *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		success, status := navigationOutcome(args)
+		logTray("WebView2 NavigationCompleted success=%v WebErrorStatus=%d htmlBytes=%d", success, status, len(trayHTML))
+		watchWebViewProcessFailed(sender)
+		if !success {
+			navFailed = true
+			logTray("WebView2 navigation failed; the endpoint window may stay blank until the next show")
+			return
+		}
+		navFailed = false
 		pushSnapshot()
 		if pendingPage != "" {
 			evalJS("window.portcrestShow(" + jsonString(pendingPage) + ")")
@@ -72,11 +94,44 @@ func startWebView() error {
 		_ = settings.PutAreHostObjectsAllowed(false)
 		_ = settings.PutIsZoomControlEnabled(false)
 		_ = settings.PutAreBrowserAcceleratorKeysEnabled(false)
+	} else {
+		logTray("WebView2 settings unavailable: %s", err.Error())
 	}
+	applyWebViewChrome()
 	chromium.Init(`document.addEventListener("click",function(e){var a=e.target.closest("a"); if(a){e.preventDefault();}});`)
+	if len(trayHTML) == 0 || len(trayHTML) >= webviewHTMLMaxBytes {
+		return errString("tray HTML is empty or exceeds the WebView2 NavigateToString size limit")
+	}
+	logTray("WebView2 NavigateToString htmlBytes=%d", len(trayHTML))
 	chromium.NavigateToString(trayHTML)
-	chromium.Resize()
+	presentWebView()
 	return nil
+}
+
+func applyWebViewChrome() {
+	if chromium == nil {
+		return
+	}
+	controller := chromium.GetController()
+	if controller == nil {
+		return
+	}
+	if controller2 := controller.GetICoreWebView2Controller2(); controller2 != nil {
+		_ = controller2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 0x0b, G: 0x0e, B: 0x14})
+	}
+}
+
+func presentWebView() {
+	if chromium == nil || chromium.GetController() == nil {
+		return
+	}
+	if err := chromium.Show(); err != nil {
+		logTray("WebView2 Show failed: %s", err.Error())
+	}
+	chromium.Resize()
+	if err := chromium.NotifyParentWindowPositionChanged(); err != nil {
+		logTray("WebView2 NotifyParentWindowPositionChanged failed: %s", err.Error())
+	}
 }
 
 func webviewDataPath() string {
@@ -89,10 +144,20 @@ func webviewDataPath() string {
 func mainWndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 	switch msg {
 	case wmSize:
-		if chromium != nil && webviewOK {
-			chromium.Resize()
+		presentWebView()
+		return 0
+	case wmShowWindow:
+		if wp != 0 {
+			presentWebView()
+			if navFailed {
+				chromium.NavigateToString(trayHTML)
+			}
+			refreshMain()
 		}
 		return 0
+	case wmWindowPosChanged:
+		presentWebView()
+		return call(user32, "DefWindowProcW", h, uintptr(msg), wp, lp)
 	case wmRefresh:
 		refreshMain()
 		return 0
@@ -135,6 +200,10 @@ func showMainWindow() {
 	call(user32, "ShowWindow", mainHwnd, swRestore)
 	call(user32, "ShowWindow", mainHwnd, swShow)
 	call(user32, "SetForegroundWindow", mainHwnd)
+	presentWebView()
+	if navFailed && chromium != nil {
+		chromium.NavigateToString(trayHTML)
+	}
 	refreshMain()
 }
 

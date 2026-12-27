@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { BlockedTrendChart, ExceptionAgeChart, JitRatioChart } from "../components/ops/charts";
+import { DashboardKpis } from "../components/ops/dashboard-kpis";
 import { RecentActivity } from "../components/ops/recent-activity";
 import { consoleLock, loadConsole, ready } from "./lib/context";
 
@@ -46,17 +47,20 @@ export default async function HomePage() {
           </ol>
         </section>
       ) : null}
-      <section className="grid stats">
-        <article className="card stat"><strong>{ops.fleet.activeEndpoints}</strong><span>Active endpoints</span></article>
-        <article className="card stat"><strong>{ops.fleet.agentsBehind}</strong><span>Agents behind {ops.fleet.latestVersion}</span></article>
-        <article className="card stat"><strong>{ops.fleet.pendingJit}</strong><span>Pending JIT grants</span></article>
-        <article className="card stat"><strong>{ops.fleet.activeJit}</strong><span>Active JIT grants</span></article>
-      </section>
+      <DashboardKpis
+        activeEndpoints={ops.fleet.activeEndpoints}
+        agentsBehind={ops.fleet.agentsBehind}
+        latestVersion={ops.fleet.latestVersion}
+        pendingJit={ops.fleet.pendingJit}
+        activeJit={ops.fleet.activeJit}
+      />
       <p className="note">Health: {ops.health.online} online · {ops.health.stale} stale · {ops.health.offline} offline · {ops.drift} agents behind {ops.latestVersion} · {ops.detections7d} detections in 7 days · coverage {ops.coverage.enrolled} / {ops.coverage.directoryDevices} ({ops.coverage.coveragePct}%) · {blockedAttempts} blocked in 30 days</p>
       <section className="grid gap-3 lg:grid-cols-3">
         <Card><CardHeader><CardTitle>Exception age burn-down</CardTitle></CardHeader><CardContent><ExceptionAgeChart rows={summary.standing} /></CardContent></Card>
         <Card><CardHeader><CardTitle>JIT vs standing access</CardTitle></CardHeader><CardContent><JitRatioChart jit={summary.jit} standing={summary.standingTotal} /></CardContent></Card>
-        <Card><CardHeader><CardTitle>Blocked attempts</CardTitle></CardHeader><CardContent><BlockedTrendChart rows={summary.blockedByDay} /></CardContent></Card>
+        <Link href="/investigations" className="blocked-attempts-link" aria-label="Open investigations for blocked attempts">
+          <Card className="blocked-attempts-card"><CardHeader className="relative"><CardTitle>Blocked attempts</CardTitle><span className="stat-cue" aria-hidden="true">→</span></CardHeader><CardContent><BlockedTrendChart rows={summary.blockedByDay} /></CardContent></Card>
+        </Link>
       </section>
       <section className="grid split">
         <article className="card stack">

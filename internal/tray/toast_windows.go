@@ -4,8 +4,11 @@ package tray
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,7 +27,14 @@ var (
 	procWindowsCreateString            = combase.NewProc("WindowsCreateString")
 	procWindowsDeleteString            = combase.NewProc("WindowsDeleteString")
 	toastReady                         bool
+	toastOnce                          sync.Once
+	toastJobs                          chan toastJob
 )
+
+type toastJob struct {
+	xml    string
+	result chan error
+}
 
 var (
 	iidToastManagerStatics = windows.GUID{Data1: 0x50AC103F, Data2: 0xD235, Data3: 0x4598, Data4: [8]byte{0xBB, 0xEF, 0x98, 0xFE, 0x4D, 0x1A, 0x3A, 0xD4}}
@@ -32,23 +42,44 @@ var (
 	iidXmlDocumentIO       = windows.GUID{Data1: 0x6CD0E74E, Data2: 0xEE65, Data3: 0x4489, Data4: [8]byte{0x9E, 0xBF, 0xCA, 0x43, 0xE8, 0x7B, 0xA6, 0x37}}
 )
 
-func InitToastRuntime() { initToastRuntime() }
+func InitToastRuntime() { startToastWorker() }
 
-func initToastRuntime() {
-	if toastReady {
-		return
-	}
-	id, _ := windows.UTF16PtrFromString(appUserModelID)
-	_, _, _ = procSetCurrentProcessExplicitAUMID.Call(uintptr(unsafe.Pointer(id)))
-	_, _, _ = procRoInitialize.Call(1)
+func startToastWorker() {
+	toastOnce.Do(func() {
+		id, _ := windows.UTF16PtrFromString(appUserModelID)
+		_, _, _ = procSetCurrentProcessExplicitAUMID.Call(uintptr(unsafe.Pointer(id)))
+		toastJobs = make(chan toastJob)
+		ready := make(chan struct{})
+		go toastWorker(ready)
+		<-ready
+	})
+}
+
+// toastWorker owns WinRT toast COM on a dedicated MTA thread so the tray UI
+// thread can stay STA for WebView2.
+func toastWorker(ready chan struct{}) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_, _, _ = procRoInitialize.Call(1) // RO_INIT_MULTITHREADED
 	toastReady = true
+	close(ready)
+	for job := range toastJobs {
+		job.result <- showWinRTToast(job.xml)
+	}
 }
 
 // ShowBlockedToast raises a native Windows toast with a Request exception action.
 // The toast XML uses only escaped text; no shell command is interpolated.
 func ShowBlockedToast(title, body string, event ipc.TrayEvent) error {
-	initToastRuntime()
-	return showWinRTToast(toastXML(title, body, event))
+	startToastWorker()
+	result := make(chan error, 1)
+	toastJobs <- toastJob{xml: toastXML(title, body, event), result: result}
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(8 * time.Second):
+		return fmt.Errorf("toast worker timed out")
+	}
 }
 
 func toastXML(title, body string, event ipc.TrayEvent) string {

@@ -130,6 +130,59 @@ body {
   .stat { border-top: 2px solid #E5B84B; min-height: 108px; }
   .stat strong { display: block; font-size: 1.85rem; font-weight: 700; line-height: 1.25; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
   .stat span { color: #9CA3AF; font-size: 0.8125rem; }
+  a.stat-link {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    text-decoration: none;
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  }
+  a.stat-link:hover {
+    border-color: #E5B84B;
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  }
+  a.stat-link:focus-visible {
+    outline: 2px solid #E5B84B;
+    outline-offset: 2px;
+  }
+  a.stat-link .stat-cue {
+    position: absolute;
+    top: 0.85rem;
+    right: 0.95rem;
+    color: #E5B84B;
+    font-size: 1rem;
+    opacity: 0.55;
+  }
+  a.stat-link:hover .stat-cue, a.stat-link:focus-visible .stat-cue { opacity: 1; }
+  a.blocked-attempts-link {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+    cursor: pointer;
+    border-radius: 0.75rem;
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+  a.blocked-attempts-link .blocked-attempts-card { position: relative; transition: border-color 120ms ease, box-shadow 120ms ease; }
+  a.blocked-attempts-link .stat-cue {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    color: #E5B84B;
+    font-size: 1rem;
+    opacity: 0.55;
+  }
+  a.blocked-attempts-link:hover { transform: translateY(-2px); }
+  a.blocked-attempts-link:hover .blocked-attempts-card {
+    border-color: #E5B84B;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  }
+  a.blocked-attempts-link:hover .stat-cue, a.blocked-attempts-link:focus-visible .stat-cue { opacity: 1; }
+  a.blocked-attempts-link:focus-visible { outline: 2px solid #E5B84B; outline-offset: 2px; }
   h1, h2, h3 { font-weight: 650; letter-spacing: -0.02em; margin: 0; }
   main h1 { font-size: 1.65rem; line-height: 1.2; }
   main h2 { font-size: 1.125rem; line-height: 1.35; }
@@ -153,3 +206,9 @@ body {
 }
 
 @media (max-width: 480px) { .stats { grid-template-columns: minmax(0, 1fr); } }
+
+/* Unlayered so these beat Tailwind border utilities on the shadcn Card. */
+a.blocked-attempts-link:hover .blocked-attempts-card,
+a.blocked-attempts-link:focus-visible .blocked-attempts-card {
+  border-color: #E5B84B;
+}
