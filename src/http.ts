@@ -333,6 +333,11 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requirePermission(service, tenantId, actor, "rbac:manage");
     return json(service.listRoleAssignments(tenantId));
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/users") {
+    const tenantId = tenantIdFor(tenantOf(request, url));
+    requirePermission(service, tenantId, actor, "rbac:manage");
+    return json(service.listConsoleUsers(tenantId, actor));
+  }
   if (request.method === "GET" && url.pathname === "/api/v1/rbac/me") {
     const tenantId = tenantIdFor(tenantOf(request, url));
     return json(service.accessFor(tenantId, actor));
@@ -406,7 +411,7 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     requireRole(viewer, "admin", access);
   }
   if (url.pathname === "/api/v1/breakglass/issue") requireRole(viewer, "approver", access);
-  if (["/api/v1/grants/approve", "/api/v1/grants/deny"].includes(url.pathname)) requireNotAuditor(viewer, access);
+  if (["/api/v1/grants/approve", "/api/v1/grants/deny", "/api/v1/grants/revoke"].includes(url.pathname)) requireNotAuditor(viewer, access);
   if (["/api/v1/grants/issue", "/api/v1/reviews/decide", "/api/v1/policy/simulate"].includes(url.pathname)) requireRole(viewer, "approver", access);
   switch (url.pathname) {
     case "/api/v1/tenants": {
@@ -503,6 +508,9 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     case "/api/v1/rbac/assignments/delete": {
       return json(service.deleteRoleAssignment(tenantId, String(body.memberId || ""), actor));
     }
+    case "/api/v1/users/role": {
+      return json({ user: service.saveConsoleUserRole(tenantId, body, actor) });
+    }
     case "/api/v1/notifications/channels": {
       return json({ channel: service.saveNotifyChannel(tenantId, body, actor) });
     }
@@ -574,6 +582,10 @@ async function consoleApi(request: Request, url: URL): Promise<Response> {
     }
     case "/api/v1/grants/deny": {
       const grant = await service.deny(tenantId, String(body.grantId || ""), actor, viewer.stage, String(body.comment || ""));
+      return done(request, "/access", { grant });
+    }
+    case "/api/v1/grants/revoke": {
+      const grant = await service.revokeGrant(tenantId, String(body.grantId || ""), actor, String(body.reason || body.comment || ""));
       return done(request, "/access", { grant });
     }
     case "/api/v1/grants/issue": {
@@ -1294,12 +1306,12 @@ function scopeTargetFromBody(service: Service, tenantId: string, body: Record<st
 
 function permissionForPath(pathname: string): Permission | null {
   if (pathname.startsWith("/api/v1/policies") || pathname.startsWith("/api/v1/exceptions") || pathname === "/api/v1/quick/policy" || pathname === "/api/v1/quick/device" || pathname === "/api/v1/dlp/save" || pathname.startsWith("/api/v1/scan-exceptions")) return "policy:write";
-  if (pathname === "/api/v1/grants/approve" || pathname === "/api/v1/grants/deny" || pathname === "/api/v1/grants/issue" || pathname === "/api/v1/breakglass/issue") return "approvals:decide";
+  if (pathname === "/api/v1/grants/approve" || pathname === "/api/v1/grants/deny" || pathname === "/api/v1/grants/revoke" || pathname === "/api/v1/grants/issue" || pathname === "/api/v1/breakglass/issue") return "approvals:decide";
   if (pathname === "/api/v1/endpoints/sync" || pathname === "/api/v1/endpoints/update") return null;
   if (pathname.startsWith("/api/v1/endpoints") || pathname === "/api/v1/quick/endpoint") return "endpoints:manage";
   if (pathname.startsWith("/api/v1/patches")) return "patches:manage";
   if (pathname.startsWith("/api/v1/notifications")) return "webhooks:manage";
-  if (pathname.startsWith("/api/v1/rbac")) return "rbac:manage";
+  if (pathname.startsWith("/api/v1/rbac") || pathname.startsWith("/api/v1/users")) return "rbac:manage";
   return null;
 }
 
@@ -1506,6 +1518,8 @@ const FORM_FALLBACK: Record<string, string> = {
   "/api/v1/tokens/revoke": "/setup",
   "/api/v1/grants/approve": "/access",
   "/api/v1/grants/deny": "/access",
+  "/api/v1/grants/revoke": "/access",
+  "/api/v1/users/role": "/users",
   "/api/v1/grants/issue": "/devices",
   "/api/v1/policies": "/policies",
   "/api/v1/policies/archive": "/policies",

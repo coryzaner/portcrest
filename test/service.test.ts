@@ -52,7 +52,7 @@ test("an Active Directory approver group can allow temporary access", async () =
   assert.ok(policy);
   policy.document.jit.approverGroupId = GROUP_AD_APPROVERS;
   store.updatePolicy(policy);
-  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, { ...actor, memberId: "stranger" }, "production"), /approvers group/);
+  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, { ...actor, memberId: "stranger", role: "approver" }, "production"), /approvers group/);
   const grant = await service.approve("ten_northwind", "gr_pending", 30, actor, "production");
   assert.equal(grant.status, "approved");
 });
@@ -138,7 +138,7 @@ test("approving a request writes the chain and an offline code", async () => {
 test("a person outside the approvers group cannot approve", async () => {
   const store = memoryDemo();
   const service = new Service(store);
-  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, { ...actor, memberId: "stranger" }, "production"), /approvers group/);
+  await assert.rejects(() => service.approve("ten_northwind", "gr_pending", 30, { ...actor, memberId: "stranger", role: "approver" }, "production"), /approvers group/);
 });
 
 test("expired access is recorded once", async () => {

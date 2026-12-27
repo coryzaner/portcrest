@@ -37,7 +37,7 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
           </div>
           <p>{grant.reason}</p>
           <p className="note">{grant.subjectUpn || grant.subjectSid || "No person named"} · {ago(grant.requestedAt)} · {grant.vendorId}:{grant.productId} {grant.serial}{riskLabel(directory?.users || [], grant.subjectUpn || "")}</p>
-          {ctx.viewer.role === "auditor" ? <p className="note">This account can review requests and cannot approve them.</p> : (
+          {!ctx.access.permissions.includes("approvals:decide") ? <p className="note">This account can review requests and cannot approve them.</p> : (
           <div className="row">
             <form method="post" action="/api/v1/grants/approve">
               <input type="hidden" name="tenantId" value={ctx.tenant.id} />
@@ -75,7 +75,14 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
                 <tr key={grant.id}>
                   <td>{grant.deviceName}<div className="note">{grant.hostname} · {grant.reason}</div></td>
                   <td>{grant.subjectUpn || grant.subjectSid || "—"}<div className="note">{grant.expiresAt ? `Until ${grant.expiresAt.slice(0, 16).replace("T", " ")}` : ""}</div></td>
-                  <td>{grant.status === "approved" ? "Approved" : grant.status === "denied" ? "Denied" : "Expired"}<div className="note">{grant.approver}</div></td>
+                  <td>{grant.status === "approved" ? "Approved" : grant.status === "denied" ? "Denied" : "Expired"}<div className="note">{grant.approver}</div>{grant.status === "approved" && ctx.access.permissions.includes("approvals:decide") ? (
+                    <form method="post" action="/api/v1/grants/revoke">
+                      <input type="hidden" name="tenantId" value={ctx.tenant.id} />
+                      <input type="hidden" name="grantId" value={grant.id} />
+                      <input type="hidden" name="reason" value="Revoked from Temporary Access" />
+                      <button className="button copper" type="submit">Revoke</button>
+                    </form>
+                  ) : null}</td>
                 </tr>
               ))}
             </tbody>

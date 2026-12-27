@@ -29,3 +29,11 @@ test("requester navigation stays on My Access", () => {
   assert.equal(requesterMayOpen("/directory"), false);
   assert.equal(managerMayOpen("/approvals"), true);
 });
+
+test("admin navigation includes Users and hides it from viewers", () => {
+  const admin = visibleNav("admin").flatMap((group) => group.items.map((item) => item.href));
+  const viewer = visibleNav("viewer").flatMap((group) => group.items.map((item) => item.href));
+  assert.equal(admin.includes("/users"), true);
+  assert.equal(viewer.includes("/users"), false);
+  assert.equal(isCurrent("/users", "/users"), true);
+});
